@@ -1,0 +1,193 @@
+#include "sp/SessionOptions.h"
+
+#include <QJsonValue>
+#include <QRegularExpression>
+
+namespace sp {
+
+namespace {
+
+constexpr int kServerDefaultBitrateMbps = 8;   // server video_bit_rate default is 8000000 bps (PROTO §A.3)
+
+QString codecName(SessionOptions::Codec c)
+{
+    switch (c) {
+    case SessionOptions::Codec::H265: return QStringLiteral("h265");
+    case SessionOptions::Codec::AV1: return QStringLiteral("av1");
+    case SessionOptions::Codec::H264: break;
+    }
+    return QStringLiteral("h264");
+}
+
+QString keyboardName(SessionOptions::Keyboard k)
+{
+    return k == SessionOptions::Keyboard::Uhid ? QStringLiteral("uhid") : QStringLiteral("sdk");
+}
+
+void readInt(const QJsonObject& o, const char* key, int& out)
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isDouble())
+        out = v.toInt(out);
+}
+
+void readBool(const QJsonObject& o, const char* key, bool& out)
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isBool())
+        out = v.toBool();
+}
+
+void readString(const QJsonObject& o, const char* key, QString& out)
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isString())
+        out = v.toString();
+}
+
+} // namespace
+
+QStringList SessionOptions::toServerArgs(quint32 scid, bool tunnelForward) const
+{
+    QStringList args{
+        QStringLiteral("scid=%1").arg(scid, 8, 16, QLatin1Char('0')),
+        QStringLiteral("log_level=info"),
+        QStringLiteral("audio=false"),   // server default is true; it would wait for an audio socket we never open
+    };
+    if (codec != Codec::H264)
+        args << QStringLiteral("video_codec=") + codecName(codec);
+    if (maxSize != 0)
+        args << QStringLiteral("max_size=%1").arg(maxSize);
+    if (bitrateMbps != kServerDefaultBitrateMbps)
+        args << QStringLiteral("video_bit_rate=%1").arg(qint64(bitrateMbps) * 1000000);
+    if (maxFps != 0)
+        args << QStringLiteral("max_fps=%1").arg(maxFps);
+    if (tunnelForward)
+        args << QStringLiteral("tunnel_forward=true");
+    if (viewOnly)
+        args << QStringLiteral("control=false");
+    if (showTouches)
+        args << QStringLiteral("show_touches=true");
+    if (stayAwake)
+        args << QStringLiteral("stay_awake=true");
+    // Must follow any audio_encoder key: the server's audio_encoder case falls through into this one (PROTO §A.4 note 3).
+    if (powerOffOnClose)
+        args << QStringLiteral("power_off_on_close=true");
+    if (!clipboardAutosync)
+        args << QStringLiteral("clipboard_autosync=false");
+    if (orientation != -1)
+        args << QStringLiteral("capture_orientation=%1").arg(orientation);
+    if (!crop.isEmpty())
+        args << QStringLiteral("crop=") + crop;
+    // turnScreenOff is deliberately absent: it is not a server option; the client sends SET_DISPLAY_POWER after connect.
+    return args;
+}
+
+QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWireless) const
+{
+    QStringList args;
+    if (isWirelessSerial(serial))
+        args << QStringLiteral("--tcpip=") + serial;
+    else if (forceWireless)
+        args << QStringLiteral("--tcpip");
+    else
+        args << QStringLiteral("--serial") << serial;
+
+    args << QStringLiteral("--no-audio");
+    if (stayAwake)
+        args << QStringLiteral("--stay-awake");
+    if (showTouches)
+        args << QStringLiteral("--show-touches");
+    if (turnScreenOff)
+        args << QStringLiteral("--turn-screen-off");
+    args << QStringLiteral("--video-bit-rate") << QStringLiteral("%1M").arg(bitrateMbps);
+    if (maxSize != 0)
+        args << QStringLiteral("--max-size") << QString::number(maxSize);
+    if (fullscreen)
+        args << QStringLiteral("--fullscreen");
+    if (alwaysOnTop)
+        args << QStringLiteral("--always-on-top");
+    if (borderless)
+        args << QStringLiteral("--window-borderless");
+    if (viewOnly)
+        args << QStringLiteral("--no-control");
+    if (keyboard == Keyboard::Uhid)
+        args << QStringLiteral("--keyboard=uhid");
+    if (maxFps != 0)
+        args << QStringLiteral("--max-fps=%1").arg(maxFps);
+    if (orientation != -1)
+        args << QStringLiteral("--capture-orientation=%1").arg(orientation);
+    if (!crop.isEmpty())
+        args << QStringLiteral("--crop=") + crop;
+    if (recordEnabled && !recordPath.isEmpty())
+        args << QStringLiteral("--record=") + recordPath;
+    return args;
+}
+
+QJsonObject SessionOptions::toJson() const
+{
+    return QJsonObject{
+        {QStringLiteral("codec"), codecName(codec)},
+        {QStringLiteral("bitrateMbps"), bitrateMbps},
+        {QStringLiteral("maxSize"), maxSize},
+        {QStringLiteral("maxFps"), maxFps},
+        {QStringLiteral("stayAwake"), stayAwake},
+        {QStringLiteral("showTouches"), showTouches},
+        {QStringLiteral("turnScreenOff"), turnScreenOff},
+        {QStringLiteral("viewOnly"), viewOnly},
+        {QStringLiteral("keyboard"), keyboardName(keyboard)},
+        {QStringLiteral("orientation"), orientation},
+        {QStringLiteral("crop"), crop},
+        {QStringLiteral("fullscreen"), fullscreen},
+        {QStringLiteral("alwaysOnTop"), alwaysOnTop},
+        {QStringLiteral("borderless"), borderless},
+        {QStringLiteral("autoReconnect"), autoReconnect},
+        {QStringLiteral("powerOffOnClose"), powerOffOnClose},
+        {QStringLiteral("clipboardAutosync"), clipboardAutosync},
+        {QStringLiteral("recordEnabled"), recordEnabled},
+        {QStringLiteral("recordPath"), recordPath},
+    };
+}
+
+SessionOptions SessionOptions::fromJson(const QJsonObject& o, const SessionOptions& base)
+{
+    SessionOptions s = base;
+
+    const QString codec = o.value(QLatin1String("codec")).toString();
+    for (const Codec c : {Codec::H264, Codec::H265, Codec::AV1}) {
+        if (codec == codecName(c))
+            s.codec = c;
+    }
+    const QString keyboard = o.value(QLatin1String("keyboard")).toString();
+    for (const Keyboard k : {Keyboard::Sdk, Keyboard::Uhid}) {
+        if (keyboard == keyboardName(k))
+            s.keyboard = k;
+    }
+
+    readInt(o, "bitrateMbps", s.bitrateMbps);
+    readInt(o, "maxSize", s.maxSize);
+    readInt(o, "maxFps", s.maxFps);
+    readBool(o, "stayAwake", s.stayAwake);
+    readBool(o, "showTouches", s.showTouches);
+    readBool(o, "turnScreenOff", s.turnScreenOff);
+    readBool(o, "viewOnly", s.viewOnly);
+    readInt(o, "orientation", s.orientation);
+    readString(o, "crop", s.crop);
+    readBool(o, "fullscreen", s.fullscreen);
+    readBool(o, "alwaysOnTop", s.alwaysOnTop);
+    readBool(o, "borderless", s.borderless);
+    readBool(o, "autoReconnect", s.autoReconnect);
+    readBool(o, "powerOffOnClose", s.powerOffOnClose);
+    readBool(o, "clipboardAutosync", s.clipboardAutosync);
+    readBool(o, "recordEnabled", s.recordEnabled);
+    readString(o, "recordPath", s.recordPath);
+    return s;
+}
+
+bool SessionOptions::isWirelessSerial(const QString& serial)
+{
+    static const QRegularExpression re(QStringLiteral(R"(^\d+\.\d+\.\d+\.\d+:\d+$)"));
+    return re.match(serial).hasMatch();
+}
+
+} // namespace sp

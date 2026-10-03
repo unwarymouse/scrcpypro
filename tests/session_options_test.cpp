@@ -1,0 +1,262 @@
+#include "sp/SessionOptions.h"
+
+#include <QJsonObject>
+#include <QtTest>
+
+using sp::SessionOptions;
+
+class SessionOptionsTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void defaults_server_args()
+    {
+        const SessionOptions o;
+        const QStringList expected{"scid=1a2b3c4d", "log_level=info",   "audio=false",    "max_size=1080",
+                                   "tunnel_forward=true", "show_touches=true", "stay_awake=true"};
+        QCOMPARE(o.toServerArgs(0x1a2b3c4d, true), expected);
+    }
+
+    void scid_zero_padded()
+    {
+        const SessionOptions o;
+        QCOMPARE(o.toServerArgs(0x2a, false).value(0), QStringLiteral("scid=0000002a"));
+        QVERIFY(!o.toServerArgs(0x2a, false).contains(QStringLiteral("tunnel_forward=true")));
+    }
+
+    void bitrate_not_default()
+    {
+        SessionOptions o;
+        o.bitrateMbps = 4;
+        const QStringList args = o.toServerArgs(1, false);
+        QVERIFY(args.contains(QStringLiteral("video_bit_rate=4000000")));
+        QVERIFY(!args.contains(QStringLiteral("video_bit_rate=8000000")));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("video_bit_rate")));
+    }
+
+    void h265_codec()
+    {
+        SessionOptions o;
+        o.codec = SessionOptions::Codec::H265;
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("video_codec=h265")));
+        o.codec = SessionOptions::Codec::AV1;
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("video_codec=av1")));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("video_codec")));
+    }
+
+    void max_size_zero_omitted()
+    {
+        SessionOptions o;
+        o.maxSize = 0;
+        QVERIFY(!o.toServerArgs(1, false).join(' ').contains(QStringLiteral("max_size")));
+    }
+
+    void max_fps()
+    {
+        SessionOptions o;
+        o.maxFps = 60;
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("max_fps=60")));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("max_fps")));
+    }
+
+    void view_only()
+    {
+        SessionOptions o;
+        o.viewOnly = true;
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("control=false")));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("control=")));
+    }
+
+    void turn_screen_off_not_a_server_option()
+    {
+        SessionOptions o;
+        o.turnScreenOff = true;
+        QVERIFY(!o.toServerArgs(1, false).join(' ').contains(QStringLiteral("screen")));
+    }
+
+    void clipboard_autosync_off()
+    {
+        SessionOptions o;
+        o.clipboardAutosync = false;
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("clipboard_autosync=false")));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("clipboard_autosync")));
+    }
+
+    void orientation_90()
+    {
+        SessionOptions o;
+        o.orientation = 90;
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("capture_orientation=90")));
+        o.orientation = -1;
+        QVERIFY(!o.toServerArgs(1, false).join(' ').contains(QStringLiteral("capture_orientation")));
+    }
+
+    void crop_passthrough()
+    {
+        SessionOptions o;
+        o.crop = QStringLiteral("1080:1920:0:0");
+        const QStringList args = o.toServerArgs(1, false);
+        QCOMPARE(args.value(args.size() - 1), QStringLiteral("crop=1080:1920:0:0"));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("crop")));
+    }
+
+    void power_off_after_everything()
+    {
+        SessionOptions o;
+        o.powerOffOnClose = true;
+        const QStringList args = o.toServerArgs(1, false);
+        const qsizetype powerOff = args.indexOf(QStringLiteral("power_off_on_close=true"));
+        QVERIFY(powerOff >= 0);
+        QVERIFY(powerOff > args.indexOf(QStringLiteral("stay_awake=true")));
+        QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("power_off_on_close")));
+    }
+
+    void full_server_order()
+    {
+        SessionOptions o;
+        o.codec = SessionOptions::Codec::AV1;
+        o.maxSize = 720;
+        o.bitrateMbps = 12;
+        o.maxFps = 30;
+        o.viewOnly = true;
+        o.powerOffOnClose = true;
+        o.clipboardAutosync = false;
+        o.orientation = 270;
+        o.crop = QStringLiteral("100:200:10:20");
+        const QStringList expected{"scid=00000001",       "log_level=info",          "audio=false",
+                                   "video_codec=av1",     "max_size=720",            "video_bit_rate=12000000",
+                                   "max_fps=30",          "tunnel_forward=true",     "control=false",
+                                   "show_touches=true",   "stay_awake=true",         "power_off_on_close=true",
+                                   "clipboard_autosync=false", "capture_orientation=270", "crop=100:200:10:20"};
+        QCOMPARE(o.toServerArgs(1, true), expected);
+    }
+
+    void cli_wireless()
+    {
+        const QStringList args = SessionOptions().toScrcpyCliArgs(QStringLiteral("192.168.1.5:5555"), false);
+        QCOMPARE(args.value(0), QStringLiteral("--tcpip=192.168.1.5:5555"));
+        const QStringList expected{"--tcpip=192.168.1.5:5555", "--no-audio", "--stay-awake", "--show-touches",
+                                   "--turn-screen-off", "--video-bit-rate", "8M", "--max-size", "1080"};
+        QCOMPARE(args, expected);
+    }
+
+    void cli_usb_force_wireless()
+    {
+        const QStringList args = SessionOptions().toScrcpyCliArgs(QStringLiteral("ABC123"), true);
+        QCOMPARE(args.value(0), QStringLiteral("--tcpip"));
+        QVERIFY(!args.contains(QStringLiteral("--serial")));
+    }
+
+    void cli_usb_plain()
+    {
+        const QStringList args = SessionOptions().toScrcpyCliArgs(QStringLiteral("ABC123"), false);
+        QCOMPARE(args.mid(0, 2), (QStringList{"--serial", "ABC123"}));
+    }
+
+    void cli_everything()
+    {
+        SessionOptions o;
+        o.stayAwake = false;
+        o.showTouches = false;
+        o.turnScreenOff = false;
+        o.bitrateMbps = 20;
+        o.maxSize = 0;
+        o.fullscreen = o.alwaysOnTop = o.borderless = true;
+        o.viewOnly = true;
+        o.keyboard = SessionOptions::Keyboard::Uhid;
+        o.maxFps = 60;
+        o.orientation = 180;
+        o.crop = QStringLiteral("1:2:3:4");
+        o.recordEnabled = true;
+        o.recordPath = QStringLiteral("C:/r.mp4");
+        const QStringList expected{"--serial",          "ABC123",           "--no-audio",
+                                   "--video-bit-rate",  "20M",              "--fullscreen",
+                                   "--always-on-top",   "--window-borderless", "--no-control",
+                                   "--keyboard=uhid",   "--max-fps=60",     "--capture-orientation=180",
+                                   "--crop=1:2:3:4",    "--record=C:/r.mp4"};
+        QCOMPARE(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false), expected);
+    }
+
+    void cli_record()
+    {
+        SessionOptions o;
+        o.recordEnabled = true;
+        o.recordPath = QStringLiteral("C:/x.mkv");
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--record=C:/x.mkv")));
+        o.recordEnabled = false;
+        QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).join(' ').contains(QStringLiteral("--record")));
+    }
+
+    void json_roundtrip()
+    {
+        SessionOptions o;
+        o.codec = SessionOptions::Codec::H265;
+        o.bitrateMbps = 16;
+        o.maxSize = 1440;
+        o.maxFps = 90;
+        o.stayAwake = false;
+        o.showTouches = false;
+        o.turnScreenOff = false;
+        o.viewOnly = true;
+        o.keyboard = SessionOptions::Keyboard::Uhid;
+        o.orientation = 270;
+        o.crop = QStringLiteral("10:20:30:40");
+        o.fullscreen = o.alwaysOnTop = o.borderless = true;
+        o.autoReconnect = false;
+        o.powerOffOnClose = true;
+        o.clipboardAutosync = false;
+        o.recordEnabled = true;
+        o.recordPath = QStringLiteral("D:/clips/a.mkv");
+        QVERIFY(!(o == SessionOptions()));
+        QCOMPARE(SessionOptions::fromJson(o.toJson(), {}), o);
+    }
+
+    void json_keys_and_enum_strings()
+    {
+        SessionOptions o;
+        o.codec = SessionOptions::Codec::AV1;
+        o.keyboard = SessionOptions::Keyboard::Uhid;
+        const QJsonObject j = o.toJson();
+        QCOMPARE(j.size(), 19);   // one key per field
+        QCOMPARE(j.value("codec").toString(), QStringLiteral("av1"));
+        QCOMPARE(j.value("keyboard").toString(), QStringLiteral("uhid"));
+        QCOMPARE(j.value("bitrateMbps").toInt(), 8);
+        QCOMPARE(SessionOptions().toJson().value("codec").toString(), QStringLiteral("h264"));
+        QCOMPARE(SessionOptions().toJson().value("keyboard").toString(), QStringLiteral("sdk"));
+    }
+
+    void json_sparse()
+    {
+        SessionOptions base;
+        base.codec = SessionOptions::Codec::H265;
+        base.crop = QStringLiteral("1:1:0:0");
+        SessionOptions expected = base;
+        expected.bitrateMbps = 3;
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"bitrateMbps", 3}}, base), expected);
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{}, base), base);
+    }
+
+    void json_wrong_types_keep_base()
+    {
+        SessionOptions base;
+        base.maxSize = 720;
+        const QJsonObject bad{{"maxSize", "big"}, {"stayAwake", 1}, {"crop", 5}, {"codec", "vp9"}, {"keyboard", true}};
+        QCOMPARE(SessionOptions::fromJson(bad, base), base);
+    }
+
+    void is_wireless_serial()
+    {
+        QVERIFY(SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:5555")));
+        QVERIFY(SessionOptions::isWirelessSerial(QStringLiteral("10.0.0.1:37123")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("ABC123")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("adb-ABC123-xyz._adb-tls-connect._tcp")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("x192.168.1.5:5555")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QString()));
+    }
+};
+
+QTEST_MAIN(SessionOptionsTest)
+#include "session_options_test.moc"
