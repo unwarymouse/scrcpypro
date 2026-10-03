@@ -1,0 +1,13 @@
+# build outputs
+build/
+build-*/
+out/
+*.user
+CMakeUserPresets.json
+# large reference clones and downloaded SDKs (see docs/research/toolchain.md to recreate)
+reference/
+third_party/
+!third_party/README.md
+# scratch
+_verify/
+*.log
