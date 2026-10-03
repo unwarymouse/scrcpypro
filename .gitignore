@@ -11,3 +11,4 @@ third_party/
 # scratch
 _verify/
 *.log
+.superpowers/
