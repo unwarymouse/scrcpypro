@@ -15,6 +15,7 @@ add_library(scrcpy_core STATIC
     include/sp/protocol/FrameHeader.h
     include/sp/video/Decoder.h
     include/sp/video/FrameMailbox.h
+    include/sp/video/VideoStreamReader.h
     src/DeviceRecord.cpp
     src/DeviceStore.cpp
     src/JsonFile.cpp
@@ -31,6 +32,7 @@ add_library(scrcpy_core STATIC
     src/protocol/FrameHeader.cpp
     src/video/Decoder.cpp
     src/video/FrameMailbox.cpp
+    src/video/VideoStreamReader.cpp
 )
 target_include_directories(scrcpy_core PUBLIC include)
 target_link_libraries(scrcpy_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent FFmpeg::FFmpeg)
