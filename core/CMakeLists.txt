@@ -8,6 +8,8 @@ add_library(scrcpy_core STATIC
     include/sp/protocol/ControlMessage.h
     include/sp/protocol/DeviceMessage.h
     include/sp/protocol/FrameHeader.h
+    include/sp/video/Decoder.h
+    include/sp/video/FrameMailbox.h
     src/VideoFrame.cpp
     src/protocol/Constants.cpp
     src/protocol/ControlMessage.cpp
@@ -17,6 +19,8 @@ add_library(scrcpy_core STATIC
     include/sp/adb/AdbParse.h
     src/adb/AdbClient.cpp
     src/adb/AdbParse.cpp
+    src/video/Decoder.cpp
+    src/video/FrameMailbox.cpp
 )
 target_include_directories(scrcpy_core PUBLIC include)
-target_link_libraries(scrcpy_core PUBLIC Qt6::Core Qt6::Network Qt6::Concurrent FFmpeg::FFmpeg)
+target_link_libraries(scrcpy_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent FFmpeg::FFmpeg)

@@ -10,7 +10,7 @@ set(CMAKE_AUTOUIC OFF)
 option(SP_BUILD_TESTS "Build tests" ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
-find_package(Qt6 REQUIRED COMPONENTS Core Network Concurrent Widgets OpenGLWidgets Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Concurrent Widgets OpenGLWidgets Test)
 find_package(FFmpeg REQUIRED)   # cmake/FindFFmpeg.cmake -> FFmpeg::FFmpeg, FFMPEG_BIN_DIR
 
 if(MSVC)
