@@ -369,13 +369,22 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(h.exits.size(), 1, 6000);
         QCOMPARE(h.exits.first(), 0);
         QVERIFY(h.failures.isEmpty());
+
+        // The session is over: start() works again without an explicit stop().
+        h.sockets.reset();
+        h.deployer->start(SessionOptions{});
+        QTRY_VERIFY_WITH_TIMEOUT(h.sockets.has_value() || !h.failures.isEmpty(), 5000);
+        QVERIFY2(h.failures.isEmpty(), qPrintable(h.failures.join(QLatin1Char('|'))));
+        QCOMPARE(h.sockets->deviceName, kFixtureName);
+        QTRY_COMPARE_WITH_TIMEOUT(h.exits.size(), 2, 6000);
     }
 
     void stop_before_connected_cleans_up()
     {
         qputenv("FAKE_ADB_SCENARIO", "basic");  // reverse mode: the worker blocks in accept()
         const quint16 port = freePort();
-        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(freePort()));
+        QVERIFY(port > 1024 && port < 65535);
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(port + 1));  // never the tunnel port itself
         Harness h;
         h.deployer->stop();  // before start: no-op
         h.deployer->setPortRange(port, port);
@@ -400,6 +409,48 @@ private slots:
         // The listener is gone: the port can be bound again.
         net::Socket rebind;
         QVERIFY(rebind.listen(QStringLiteral("127.0.0.1"), port, 1));
+    }
+
+    // stop() (or destruction) while `adb reverse`/`adb forward` is still running: when the
+    // command later succeeds, its tunnel is removed again and nothing else happens.
+    void stop_while_tunnel_command_in_flight_undoes_it()
+    {
+        for (const bool destroy : {false, true}) {
+            QFile::remove(m_log);
+            qputenv("FAKE_ADB_SCENARIO", "slowtunnel");
+            const quint16 port = freePort();
+            QVERIFY(port != 0);
+            Harness h;
+            h.deployer->setPortRange(port, port);
+            h.deployer->start(SessionOptions{});
+            const QString reverse = QStringLiteral("-s %1 reverse localabstract:scrcpy_").arg(kSerial);
+            QTRY_VERIFY_WITH_TIMEOUT(indexOfPrefix(readLog(m_log), reverse) >= 0, 5000);  // started, sleeping 1 s
+            if (destroy)
+                h.deployer.reset();
+            else
+                h.deployer->stop();
+            const QString remove = QStringLiteral("-s %1 reverse --remove localabstract:scrcpy_").arg(kSerial);
+            QTRY_VERIFY_WITH_TIMEOUT(countPrefix(readLog(m_log), remove) == 1, 5000);
+            QTest::qWait(300);
+            const QStringList calls = readLog(m_log);
+            QVERIFY2(indexOfPrefix(calls, remove) > indexOfPrefix(calls, reverse), qPrintable(calls.join(QLatin1Char('|'))));
+            QCOMPARE(countPrefix(calls, QStringLiteral("-s %1 shell").arg(kSerial)), 0);
+            QCOMPARE(countPrefix(calls, QStringLiteral("-s %1 forward").arg(kSerial)), 0);
+            QVERIFY(h.failures.isEmpty());
+            QVERIFY(!h.sockets.has_value());
+            if (!destroy)
+                QVERIFY(h.deployer->serverProcess() == nullptr);
+        }
+    }
+
+    void missing_adb_client_fails_asynchronously()
+    {
+        ServerDeployer deployer(nullptr, kSerial, kJar);
+        QSignalSpy failed(&deployer, &ServerDeployer::failed);
+        deployer.start(SessionOptions{});
+        QCOMPARE(failed.count(), 0);  // never inside start()
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 2000);
+        QVERIFY(failed.first().first().toString().contains(QStringLiteral("adb")));
     }
 };
 

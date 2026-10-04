@@ -134,9 +134,24 @@ bool parseHost(const QString& host, sockaddr_in& addr, quint16 port)
     return ::inet_pton(AF_INET, ascii.constData(), &addr.sin_addr) == 1;
 }
 
+// Child processes must not inherit our sockets (scrcpy util/net.c does the same). QProcess on
+// Windows creates children with bInheritHandles=TRUE, so every adb process started while a socket
+// is open would hold a duplicate handle: close()/shutdown() then neither reach the peer nor wake a
+// blocked accept()/recv() until that child exits (a long-running `adb shell` never does).
+void makeNonInheritable(Native s)
+{
+#ifdef _WIN32
+    ::SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+#else
+    ::fcntl(s, F_SETFD, ::fcntl(s, F_GETFD) | FD_CLOEXEC);
+#endif
+}
+
 Native newTcpSocket()
 {
     Native s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s != kInvalid)
+        makeNonInheritable(s);
 #ifdef __APPLE__
     if (s != kInvalid) {
         int one = 1;
@@ -375,6 +390,7 @@ std::optional<Socket> Socket::accept(int timeoutMs)
             setError(QStringLiteral("interrupted"));
             return std::nullopt;
         }
+        makeNonInheritable(c);
         Socket accepted;
         accepted.m_fd.store(fromNative(c));
         return accepted;

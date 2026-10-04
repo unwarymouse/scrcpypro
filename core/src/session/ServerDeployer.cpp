@@ -28,7 +28,6 @@ constexpr int kForwardRetryDelayMs = 100;
 constexpr int kConnectAttemptMs = 1000;  // one loopback connect to adb's forward listener
 constexpr int kDummyByteMs = 2000;
 constexpr int kReapAfterKillMs = 2000;
-constexpr int kAcceptSliceMs = 100;  // reverse mode: stop-flag poll interval while accepting
 
 QString describe(const AdbResult& r)
 {
@@ -56,7 +55,7 @@ int remainingMs(const QDeadlineTimer& deadline, int cap)
 // so none of them can race a shutdown(). The worker reaches the deployer only through post(),
 // which holds `mutex` while `owner` is set; releaseRun() clears `owner` under the same lock
 // before the deployer can be destroyed.
-struct ServerDeployer::Run
+struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
 {
     // Fixed at start().
     QString adbProgram;
@@ -148,8 +147,8 @@ struct ServerDeployer::Run
 
     void postLog(const QString& line)
     {
-        post([this, line](ServerDeployer* d) {
-            if (d->m_run.get() == this)
+        post([self = shared_from_this(), line](ServerDeployer* d) {
+            if (d->m_run == self)
                 emit d->log(line);
         });
     }
@@ -164,14 +163,8 @@ struct ServerDeployer::Run
     {
         const QDeadlineTimer deadline(kSocketDeadlineMs);
         auto acceptInto = [&](net::Socket& slot, const QString& what) {
-            // Short slices: on Windows shutdown() does not wake an accept() waiting with a
-            // timeout (select() on a listening socket closed by another thread), so poll the flag.
-            std::optional<net::Socket> s;
-            while (!s && !deadline.hasExpired() && !stopping()) {
-                s = listener.accept(remainingMs(deadline, kAcceptSliceMs));
-                if (!s && !listener.lastError().contains(QLatin1String("timed out")))
-                    break;
-            }
+            // requestStop() wakes this through listener.shutdown().
+            std::optional<net::Socket> s = listener.accept(remainingMs(deadline, kSocketDeadlineMs));
             if (!s) {
                 error = interruptedOr(deadline.hasExpired()
                                           ? QStringLiteral("timed out after %1 s waiting for the server to connect "
@@ -236,6 +229,10 @@ struct ServerDeployer::Run
     {
         if (wantControl)
             control.setNoDelay(true);
+        if (stopping()) {  // releaseRun() removes the tunnel; return without another blocking call
+            error = QStringLiteral("interrupted");
+            return false;
+        }
         if (!tunnelClaimed.exchange(true)) {
             AdbClient adb(adbProgram, adbPrefix);  // this thread's own client: the GUI one may be gone
             const QStringList args = removeTunnelArgs();
@@ -298,7 +295,7 @@ QProcess* ServerDeployer::serverProcess() const
 
 void ServerDeployer::start(const SessionOptions& options)
 {
-    if (m_state != State::Idle && m_state != State::Failed && m_state != State::Stopped) {
+    if (m_state != State::Idle && m_state != State::Failed && m_state != State::Stopped && m_state != State::Ended) {
         emit log(QStringLiteral("start() ignored: a deployment is already running"));
         return;
     }
@@ -328,8 +325,15 @@ void ServerDeployer::start(const SessionOptions& options)
     }
     m_run = run;
     m_state = State::Pushing;
-    if (!m_adb) {
-        fail(QStringLiteral("no adb client"));
+    if (!m_adb) {  // report it asynchronously, like every other failure
+        QPointer<ServerDeployer> self(this);
+        QMetaObject::invokeMethod(
+            this,
+            [self, run] {
+                if (self && self->isCurrent(run, State::Pushing))
+                    self->fail(QStringLiteral("no adb client"));
+            },
+            Qt::QueuedConnection);
         return;
     }
     push();
@@ -579,11 +583,9 @@ void ServerDeployer::onServerFinished(int exitCode, QProcess::ExitStatus status)
     }
     const int code = status == QProcess::NormalExit ? exitCode : -1;
     if (m_state == State::Connecting) {
-        QString reason = QStringLiteral("the server exited (code %1) before connecting").arg(code);
-        if (!m_lastLines.isEmpty())
-            reason += QStringLiteral(":\n") + m_lastLines.join(QLatin1Char('\n'));
-        fail(reason);
+        fail(QStringLiteral("the server exited (code %1) before connecting").arg(code));
     } else if (m_state == State::Connected) {
+        m_state = State::Ended;  // start() may run again
         emit log(QStringLiteral("the server exited (code %1)").arg(code));
         emit serverExited(code);
     }
@@ -591,8 +593,14 @@ void ServerDeployer::onServerFinished(int exitCode, QProcess::ExitStatus status)
 
 void ServerDeployer::fail(const QString& reason)
 {
-    if (m_state == State::Idle || m_state == State::Failed || m_state == State::Stopped)
+    if (m_state == State::Idle || m_state == State::Failed || m_state == State::Stopped || m_state == State::Ended)
         return;
+    QString message = reason;
+    if (m_state == State::Connecting && m_process) {
+        onServerReadyRead();  // the server's last words usually carry the real reason
+        if (!m_lastLines.isEmpty())
+            message += QStringLiteral(":\n") + m_lastLines.join(QLatin1Char('\n'));
+    }
     m_state = State::Failed;
     releaseRun(false);
     if (m_process) {
@@ -600,8 +608,7 @@ void ServerDeployer::fail(const QString& reason)
         if (m_process->state() != QProcess::NotRunning)
             m_process->kill();
     }
-    emit log(QStringLiteral("failed: ") + reason);
-    emit failed(reason);
+    emit failed(message);
 }
 
 void ServerDeployer::releaseRun(bool waitForWorker)

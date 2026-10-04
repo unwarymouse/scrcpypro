@@ -6,6 +6,7 @@ Scenario via env FAKE_ADB_SCENARIO (default "basic"):
   noreverse    `reverse ...` exits 1 (forces the forward-tunnel fallback)
   pushfail     `push ...` prints "adb: error: failed to copy" and exits 1
   servercrash  `shell CLASSPATH=... app_process ...` prints "[server] ERROR: boom" and exits 1
+  slowtunnel   `reverse X Y` / `forward X Y` (not --remove) take 1 s, then succeed
 
 Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces).
 Env FAKE_SCRCPY_PORT / FAKE_SCRCPY_FLAGS: port and extra flags for fake_scrcpy_server.py, which the
@@ -89,6 +90,9 @@ def main(argv):
         if scenario == "pushfail":
             return out("adb: error: failed to copy '%s' to '%s'" % (args[1], args[2]), 1, err=True)
         return out(args[1] + ": 1 file pushed")
+    if cmd in ("forward", "reverse") and scenario == "slowtunnel" and "--remove" not in args:
+        time.sleep(1.0)
+        return 0
     if cmd == "forward" and len(args) >= 2:
         return 0
     if cmd == "reverse" and len(args) >= 2:

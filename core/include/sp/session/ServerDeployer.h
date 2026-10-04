@@ -39,7 +39,8 @@ struct ServerSockets
 // Lives on the GUI thread. Only the blocking socket phase runs on a QtConcurrent worker; its
 // result comes back through a queued call. Exactly one of connected()/failed() per start(),
 // unless stop() comes first (after stop() only log() may still fire). start() again after
-// failed() or stop() for a fresh attempt (new scid, re-push).
+// failed(), serverExited() or stop() for a fresh attempt (new scid, re-push). While connecting,
+// failed() quotes the server's last output lines.
 //
 // The reverse tunnel's port walk also falls back to forward when no port in the range can be
 // bound (stock adb_tunnel.c behaviour), not only when `adb reverse` itself fails.
@@ -85,7 +86,7 @@ signals:
     void serverExited(int exitCode);          // after connected(): the adb shell process ended (= session over)
 
 private:
-    enum class State { Idle, Pushing, Tunneling, Connecting, Connected, Failed, Stopped };
+    enum class State { Idle, Pushing, Tunneling, Connecting, Connected, Ended, Failed, Stopped };  // Ended: server exited after connected()
     struct Run;  // one start()'s shared state with the socket worker (defined in the .cpp)
 
     QStringList serialArgs(const QStringList& args) const;
