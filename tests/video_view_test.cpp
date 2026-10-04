@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QWheelEvent>
 #include <QtTest>
@@ -246,6 +247,19 @@ private slots:
         QVERIFY2(near(at(350, 200), 0, 0, 0), qPrintable(QString::number(at(350, 200), 16)));   // right bar
     }
 
+    void forced_gl_failure_still_paints()
+    {
+        // Offscreen has no GL, so initializeGL never runs here; this guards that the hook leaves the
+        // fallback quiet and painting. The real forced-failure path is checked by hand (task report).
+        qputenv("SP_VIDEOVIEW_FORCE_GL_FAIL", "1");
+        const auto restore = qScopeGuard([] { qunsetenv("SP_VIDEOVIEW_FORCE_GL_FAIL"); });
+        showView();
+        m_view->present(makeFrame(100, 200, 63, 102, 240));
+        const QImage img = m_view->grab().toImage();
+        const QPoint centre = (QPointF(200, 200) * img.devicePixelRatio()).toPoint();
+        QVERIFY2(near(img.pixel(centre), 255, 0, 0), qPrintable(QString::number(img.pixel(centre), 16)));
+    }
+
     void shaders_embedded()
     {
         showView();
@@ -441,6 +455,50 @@ private slots:
         QCOMPARE(key.count(), 0);
     }
 
+    void disable_input_mid_press_lifts_finger_and_keys()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy touch(m_view.get(), &VideoView::touch);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::ControlModifier, QPoint(120, 40));
+        sendKey(QEvent::KeyPress, Qt::Key_A, QStringLiteral("a"));
+        QCOMPARE(touch.count(), 2);
+        QCOMPARE(key.count(), 1);
+
+        m_view->setInputEnabled(false);
+        QCOMPARE(touch.count(), 4);
+        QCOMPARE(action(touch.at(2)), MotionAction::Up);
+        QCOMPARE(pointer(touch.at(2)), kPointerGenericFinger);
+        QCOMPARE(pos(touch.at(2)), QPoint(10, 20));
+        QCOMPARE(action(touch.at(3)), MotionAction::Up);
+        QCOMPARE(pointer(touch.at(3)), kPointerVirtualFinger);
+        QCOMPARE(pos(touch.at(3)), QPoint(90, 180));
+        QCOMPARE(key.count(), 2);
+        QCOMPARE(key.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(key.at(1).at(1).value<qint32>(), akey::A);
+
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(120, 40));
+        QCOMPARE(touch.count(), 4);   // nothing more once disabled
+    }
+
+    void focus_out_mid_drag_lifts_finger()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy touch(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(220, 240), Qt::NoButton, Qt::LeftButton);
+        QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+        QApplication::sendEvent(m_view.get(), &out);
+        QCOMPARE(touch.count(), 3);
+        QCOMPARE(action(touch.at(2)), MotionAction::Up);
+        QCOMPARE(pos(touch.at(2)), QPoint(60, 120));   // last finger position
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(240, 260), Qt::NoButton, Qt::LeftButton);
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(240, 260));
+        QCOMPARE(touch.count(), 3);   // the gesture is over
+    }
+
     void key_a_emits_keycode_down_up()
     {
         showView();
@@ -493,6 +551,23 @@ private slots:
         // SessionTab sends it after SET_CLIPBOARD.
         for (const QList<QVariant>& k : key)
             QCOMPARE(k.at(1).value<qint32>(), akey::CtrlLeft);
+    }
+
+    void ctrl_shift_v_is_a_normal_key()
+    {
+        showView();
+        QSignalSpy paste(m_view.get(), &VideoView::pasteRequested);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QTest::keyClick(m_view.get(), Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(paste.count(), 0);
+        int vDown = 0;
+        for (const QList<QVariant>& k : key)
+            if (k.at(1).value<qint32>() == akey::A + 21 && k.at(0).value<KeyAction>() == KeyAction::Down) {
+                ++vDown;
+                QCOMPARE(k.at(2).value<qint32>(),
+                         ameta::ShiftOn | ameta::ShiftLeftOn | ameta::CtrlOn | ameta::CtrlLeftOn);
+            }
+        QCOMPARE(vDown, 1);
     }
 
     void focus_out_releases_held_keys()

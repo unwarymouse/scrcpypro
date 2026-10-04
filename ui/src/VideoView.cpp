@@ -9,10 +9,13 @@
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QOpenGLPaintDevice>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
 #include <QPainter>
 #include <QWheelEvent>
+
+#include <atomic>
 
 // The shaders live in a static library's qrc; an unreferenced resource object would be dropped
 // by the linker, so register it explicitly. Q_INIT_RESOURCE must be used outside any namespace.
@@ -60,8 +63,9 @@ constexpr GLfloat kQuad[] = {
 // installed only around that base constructor: it swallows exactly that message and records it,
 // which doubles as the support check because it is Qt's own capability test.
 constexpr char kUnsupportedMessage[] = "QOpenGLWidget is not supported on this platform.";
-QtMessageHandler g_previousHandler = nullptr;
-bool g_unsupportedSeen = false;
+// Atomics: a worker thread may log while the filter is installed.
+std::atomic<QtMessageHandler> g_previousHandler{nullptr};
+std::atomic<bool> g_unsupportedSeen{false};
 
 void unsupportedFilter(QtMsgType type, const QMessageLogContext& context, const QString& message)
 {
@@ -69,20 +73,21 @@ void unsupportedFilter(QtMsgType type, const QMessageLogContext& context, const 
         g_unsupportedSeen = true;
         return;
     }
-    g_previousHandler(type, context, message);
+    if (const QtMessageHandler previous = g_previousHandler.load())   // null only in the install window
+        previous(type, context, message);
 }
 
 QWidget* beginSupportProbe(QWidget* parent)
 {
     g_unsupportedSeen = false;
-    g_previousHandler = qInstallMessageHandler(unsupportedFilter);
+    g_previousHandler.store(qInstallMessageHandler(unsupportedFilter));
     return parent;
 }
 
 bool endSupportProbe()   // true when OpenGL widgets are unsupported on this platform
 {
-    qInstallMessageHandler(g_previousHandler);
-    return g_unsupportedSeen;
+    qInstallMessageHandler(g_previousHandler.exchange(nullptr));
+    return g_unsupportedSeen.load();
 }
 
 } // namespace
@@ -90,8 +95,10 @@ bool endSupportProbe()   // true when OpenGL widgets are unsupported on this pla
 VideoView::VideoView(QWidget* parent)
     : QOpenGLWidget(beginSupportProbe(parent))
 {
-    if (endSupportProbe())
+    if (endSupportProbe()) {
+        m_glUnsupported = true;
         useFallback("OpenGL is not supported on this platform");
+    }
     initUiResources();
     setFocusPolicy(Qt::StrongFocus);
     setContextMenuPolicy(Qt::NoContextMenu);   // right button is BACK
@@ -147,8 +154,7 @@ VideoFrame VideoView::lastFrame() const
 void VideoView::setInputEnabled(bool enabled)
 {
     if (!enabled) {   // finish what the device has seen start, so nothing stays pressed
-        if (m_fingerDown)
-            emitFinger(MotionAction::Up, m_lastFingerPos);
+        liftFinger();
         releaseHeldKeys();
     }
     m_inputEnabled = enabled;
@@ -182,17 +188,17 @@ bool VideoView::event(QEvent* e)
     }
     // Without OpenGL, QOpenGLWidget's own handlers would try (and loudly fail) to create a
     // context on Show/Resize/Paint; plain QWidget dispatch still reaches our overrides.
-    return m_glFailed ? QWidget::event(e) : QOpenGLWidget::event(e);
+    return m_glUnsupported ? QWidget::event(e) : QOpenGLWidget::event(e);
 }
 
 QPaintDevice* VideoView::redirected(QPoint* offset) const
 {
-    return m_glFailed ? QWidget::redirected(offset) : QOpenGLWidget::redirected(offset);
+    return m_glUnsupported ? QWidget::redirected(offset) : QOpenGLWidget::redirected(offset);
 }
 
 void VideoView::resizeEvent(QResizeEvent* e)
 {
-    if (m_glFailed)
+    if (m_glUnsupported)
         QWidget::resizeEvent(e);
     else
         QOpenGLWidget::resizeEvent(e);
@@ -207,14 +213,28 @@ void VideoView::showEvent(QShowEvent* e)
 
 void VideoView::paintEvent(QPaintEvent* e)
 {
-    if (!m_glFailed) {
-        QOpenGLWidget::paintEvent(e);   // initializeGL once, then paintGL
-        if (!isValid() && !m_glFailed)
-            useFallback("could not create an OpenGL context");
-        if (!m_glFailed)
-            return;
+    if (m_glUnsupported) {
+        paintFallback(this);   // plain widget: QPainter goes to the backing store (see redirected())
+        return;
     }
-    paintFallback();
+    QOpenGLWidget::paintEvent(e);   // initializeGL once, then paintGL (which also draws the runtime fallback)
+    if (!isValid() && !m_contextChecked && isVisible() && !size().isEmpty())
+        checkContextCreation();
+}
+
+// !isValid() after a paint can be transient (e.g. a view added to an already-shown window), so
+// one sample proves nothing. Decide by actually attempting a context with the same format, once.
+void VideoView::checkContextCreation()
+{
+    m_contextChecked = true;
+    QOpenGLContext probe;
+    probe.setFormat(format());
+    if (probe.create())
+        return;
+    // No context at all: best effort is plain widget painting (QOpenGLWidget can never paint).
+    m_glUnsupported = true;
+    useFallback("could not create an OpenGL context");
+    update();
 }
 
 void VideoView::focusInEvent(QFocusEvent* e)
@@ -225,6 +245,7 @@ void VideoView::focusInEvent(QFocusEvent* e)
 
 void VideoView::focusOutEvent(QFocusEvent* e)
 {
+    liftFinger();
     releaseHeldKeys();
     QOpenGLWidget::focusOutEvent(e);
 }
@@ -326,6 +347,12 @@ void VideoView::emitFinger(MotionAction action, QPoint framePos)
         emit touch(action, kPointerVirtualFinger, mirrored(framePos), frameSize, pressure, 0, 0);
 }
 
+void VideoView::liftFinger()
+{
+    if (m_fingerDown)
+        emitFinger(MotionAction::Up, m_lastFingerPos);
+}
+
 // Ctrl: both axes (pinch/rotate); Shift: x only; Ctrl+Shift: y only.
 QPoint VideoView::mirrored(QPoint framePos) const
 {
@@ -358,7 +385,8 @@ void VideoView::keyPressEvent(QKeyEvent* e)
         return;
     }
     const Qt::KeyboardModifiers mods = e->modifiers();
-    if (e->key() == Qt::Key_V && mods.testFlag(Qt::ControlModifier) && !mods.testFlag(Qt::AltModifier)) {
+    constexpr Qt::KeyboardModifiers chordMods = Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier;
+    if (e->key() == Qt::Key_V && (mods & chordMods) == Qt::ControlModifier) {   // Ctrl+Shift+V is a normal key
         // Host clipboard goes to the device first; SessionTab then forwards the key.
         if (!e->isAutoRepeat())
             emit pasteRequested(QGuiApplication::clipboard()->text());
@@ -414,10 +442,10 @@ void VideoView::useFallback(const char* reason)
     }
 }
 
-void VideoView::paintFallback()
+void VideoView::paintFallback(QPaintDevice* device)
 {
-    QPainter p(this);
-    p.fillRect(rect(), Qt::black);
+    QPainter p(device);
+    p.fillRect(QRectF(QPointF(0, 0), QSizeF(size())), Qt::black);
     if (!hasFrame())
         return;
     if (m_fallbackImageStale) {
@@ -432,6 +460,7 @@ void VideoView::paintFallback()
 
 void VideoView::initializeGL()
 {
+    m_glFailed = false;   // a recreated context (reparenting) gets a fresh attempt
     QOpenGLContext* ctx = context();
     if (ctx->isOpenGLES()) {
         useFallback("OpenGL ES is not supported by the YUV shaders");
@@ -448,11 +477,14 @@ void VideoView::initializeGL()
     m_program = std::make_unique<QOpenGLShaderProgram>();
     m_program->bindAttributeLocation("aPos", 0);
     m_program->bindAttributeLocation("aTex", 1);
-    if (!m_program->addShaderFromSourceFile(QOpenGLShader::Vertex, base + QStringLiteral(".vert"))
+    // Test hook: SP_VIDEOVIEW_FORCE_GL_FAIL=1 takes the shader-failure path without compiling.
+    const bool forceFail = qEnvironmentVariableIntValue("SP_VIDEOVIEW_FORCE_GL_FAIL") == 1;
+    if (forceFail || !m_program->addShaderFromSourceFile(QOpenGLShader::Vertex, base + QStringLiteral(".vert"))
         || !m_program->addShaderFromSourceFile(QOpenGLShader::Fragment, base + QStringLiteral(".frag"))
         || !m_program->link()) {
         releaseGl();
-        useFallback("the YUV shader failed to build");
+        useFallback(forceFail ? "YUV shader failure forced by SP_VIDEOVIEW_FORCE_GL_FAIL"
+                              : "the YUV shader failed to build");
         return;
     }
     m_program->bind();
@@ -484,7 +516,17 @@ void VideoView::initializeGL()
 
 void VideoView::paintGL()
 {
-    if (m_glFailed || !m_program)
+    if (m_glFailed) {
+        // Valid context, no YUV shader: QPainter on the GL paint engine. An explicit paint device
+        // targets the widget's bound FBO; QPainter(this) would follow QWidget::grab()'s redirection
+        // into the grab pixmap, which the (then black) FBO is composited over.
+        const qreal dpr = devicePixelRatioF();
+        QOpenGLPaintDevice device((QSizeF(size()) * dpr).toSize());
+        device.setDevicePixelRatio(dpr);
+        paintFallback(&device);
+        return;
+    }
+    if (!m_program)
         return;
     QOpenGLFunctions* f = context()->functions();
     f->glClearColor(0.f, 0.f, 0.f, 1.f);
@@ -538,6 +580,7 @@ void VideoView::uploadTextures()
         f->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, m_frame.planes[i].constData());
     }
     f->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    f->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);   // back to the GL default for other GL users (QPainter)
     f->glBindTexture(GL_TEXTURE_2D, 0);
     m_textureSize = size;
     m_texturesStale = false;

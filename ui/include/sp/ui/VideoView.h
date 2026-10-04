@@ -49,6 +49,8 @@ signals:
     // All positions in FRAME pixels; frameSize = presentedFrameSize() at the time (RENDER §3.2 rule 2).
     void touch(sp::proto::MotionAction action, quint64 pointerId, QPoint pos, QSize frameSize, float pressure,
                qint32 actionButton, qint32 buttons);
+    // hscroll/vscroll are in wheel notches (1.0 = one detent; + = away from the user / right). The
+    // consumer must divide by 16 before proto::injectScroll (ControlMessage.h fixed-point contract).
     void scroll(QPoint pos, QSize frameSize, float hscroll, float vscroll);
     void key(sp::proto::KeyAction action, qint32 keycode, qint32 metaState, quint32 repeat);
     void text(const QString& text);
@@ -56,7 +58,7 @@ signals:
     void homeKey(sp::proto::KeyAction action);          // middle button
     void appSwitchKey(sp::proto::KeyAction action);     // X1
     void notificationPanel();                           // X2
-    void pasteRequested(const QString& hostClipboardText);   // Ctrl+V: SessionTab sends SET_CLIPBOARD, then the key
+    void pasteRequested(const QString& hostClipboardText);   // Ctrl+V (not Ctrl+Shift+V): SessionTab sends SET_CLIPBOARD, then the key
     void focusGained();
 
 protected:
@@ -66,7 +68,8 @@ protected:
     void resizeEvent(QResizeEvent* e) override;
     void showEvent(QShowEvent* e) override;
     bool event(QEvent* e) override;
-    // QOpenGLWidget sends QPainter to its GL paint device; the fallback needs the backing store.
+    // Unsupported platform only: QOpenGLWidget sends QPainter to its GL paint device, while the
+    // plain-widget fallback needs the backing store.
     QPaintDevice* redirected(QPoint* offset) const override;
 
     // Mouse: left = finger (kPointerGenericFinger); Ctrl/Shift+left adds kPointerVirtualFinger at
@@ -86,9 +89,11 @@ private:
     FrameMapper mapper() const;
     QPoint mirrored(QPoint framePos) const;
     void emitFinger(sp::proto::MotionAction action, QPoint framePos);
+    void liftFinger();   // Up for an active finger (and virtual finger) at its last position
     void releaseHeldKeys();
     void useFallback(const char* reason);
-    void paintFallback();
+    void checkContextCreation();
+    void paintFallback(QPaintDevice* device);   // black + converted frame in the letterbox rect
     void uploadTextures();
     void releaseGl();
 
@@ -104,8 +109,12 @@ private:
     quint32 m_repeat = 0;
     QHash<quint32, qint32> m_heldKeys;   // scan code (or Qt key) -> keycode whose Down was sent
 
-    // QPainter fallback
+    // QPainter fallback. Unsupported = no GL at construction, or no context can be created at all:
+    // plain QWidget dispatch and painting. Failed = valid context but no YUV shader (GLES, build
+    // failure): stays on the QOpenGLWidget path and draws with QPainter inside paintGL.
+    bool m_glUnsupported = false;
     bool m_glFailed = false;
+    bool m_contextChecked = false;
     QImage m_fallbackImage;
     bool m_fallbackImageStale = true;
 
