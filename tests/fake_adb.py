@@ -1,0 +1,106 @@
+"""Canned `adb` for tests: python fake_adb.py <adb args...>
+
+Scenario via env FAKE_ADB_SCENARIO (default "basic"):
+  basic        everything succeeds
+  offline      `connect X` sleeps 10 s, then prints "failed to connect to X" (exercises client timeouts)
+  noreverse    `reverse ...` exits 1 (forces the forward-tunnel fallback)
+  pushfail     `push ...` prints "adb: error: failed to copy" and exits 1
+  servercrash  `shell CLASSPATH=... app_process ...` prints "[server] ERROR: boom" and exits 1
+
+Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces).
+Env FAKE_SCRCPY_PORT / FAKE_SCRCPY_FLAGS: port and extra flags for fake_scrcpy_server.py, which the
+`app_process` branch runs in this same process (so killing the "adb shell" also kills the server).
+"""
+import os
+import runpy
+import shlex
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+DEVICES_L = (
+    "List of devices attached\n"
+    "192.168.1.190:5555      device product:husky model:Pixel_8_Pro device:husky transport_id:3\n"
+    "2B141FDH2004G3     unauthorized\n"
+    "\n"
+)
+MDNS = (
+    "List of discovered mdns services\n"
+    "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-connect._tcp\t192.168.1.190:41234\n"
+    "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-pairing._tcp\t192.168.1.190:37001\n"
+)
+
+
+def out(text, code=0, err=False):
+    stream = sys.stderr if err else sys.stdout
+    stream.write(text if text.endswith("\n") else text + "\n")
+    stream.flush()
+    return code
+
+
+def run_server():
+    server = os.path.join(HERE, "fake_scrcpy_server.py")
+    if not os.path.exists(server):
+        return out("fake_adb: no fake server", 1, err=True)
+    port = os.environ.get("FAKE_SCRCPY_PORT", "27183")
+    fixture = os.path.join(HERE, "fixtures", "scrcpy-3.3.4-h264-480p.bin")
+    sys.argv = [server, port, fixture, "--forward", "--control"]
+    sys.argv += shlex.split(os.environ.get("FAKE_SCRCPY_FLAGS", ""))
+    try:
+        runpy.run_path(server, run_name="__main__")
+    except SystemExit as e:
+        if e.code is None:
+            return 0
+        if isinstance(e.code, int):
+            return e.code
+        return out(str(e.code), 1, err=True)
+    return 0
+
+
+def main(argv):
+    log = os.environ.get("FAKE_ADB_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(" ".join(argv) + "\n")
+
+    scenario = os.environ.get("FAKE_ADB_SCENARIO", "basic")
+    args = list(argv)
+    if len(args) >= 2 and args[0] == "-s":
+        args = args[2:]
+    if not args:
+        return out("fake_adb: unhandled", 1, err=True)
+    cmd = args[0]
+
+    if args == ["devices", "-l"]:
+        return out(DEVICES_L)
+    if cmd == "connect" and len(args) == 2:
+        if scenario == "offline":
+            time.sleep(10)
+            return out("failed to connect to " + args[1], 1)
+        return out("connected to " + args[1])
+    if args == ["shell", "getprop", "ro.product.model"]:
+        return out("Pixel 8 Pro")
+    if args == ["shell", "dumpsys", "battery"]:
+        return out("Current Battery Service state:\n  AC powered: false\n  level: 87\n  scale: 100")
+    if cmd == "push" and len(args) == 3:
+        if scenario == "pushfail":
+            return out("adb: error: failed to copy '%s' to '%s'" % (args[1], args[2]), 1, err=True)
+        return out(args[1] + ": 1 file pushed")
+    if cmd == "forward" and len(args) >= 2:
+        return 0
+    if cmd == "reverse" and len(args) >= 2:
+        if scenario == "noreverse":
+            return out("adb: error: reverse is not supported", 1, err=True)
+        return 0
+    if args == ["mdns", "services"]:
+        return out(MDNS)
+    if cmd == "shell" and len(args) >= 3 and args[1].startswith("CLASSPATH=") and args[2] == "app_process":
+        if scenario == "servercrash":
+            return out("[server] ERROR: boom", 1, err=True)
+        return run_server()
+    return out("fake_adb: unhandled", 1, err=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
