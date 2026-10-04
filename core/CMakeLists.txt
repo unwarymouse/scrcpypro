@@ -13,6 +13,7 @@ add_library(scrcpy_core STATIC
     include/sp/protocol/ControlMessage.h
     include/sp/protocol/DeviceMessage.h
     include/sp/protocol/FrameHeader.h
+    include/sp/session/ServerDeployer.h
     include/sp/video/Decoder.h
     include/sp/video/FrameMailbox.h
     include/sp/video/VideoStreamReader.h
@@ -30,6 +31,7 @@ add_library(scrcpy_core STATIC
     src/protocol/ControlMessage.cpp
     src/protocol/DeviceMessage.cpp
     src/protocol/FrameHeader.cpp
+    src/session/ServerDeployer.cpp
     src/video/Decoder.cpp
     src/video/FrameMailbox.cpp
     src/video/VideoStreamReader.cpp
