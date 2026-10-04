@@ -4,9 +4,12 @@
 # because the linker drops an unreferenced resource object from a static library.
 add_library(scrcpy_ui STATIC
     include/sp/ui/ConsoleWidget.h
+    include/sp/ui/DeviceRow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
     include/sp/ui/KeyMap.h
+    include/sp/ui/SettingsDialog.h
+    include/sp/ui/Sidebar.h
     include/sp/ui/Theme.h
     include/sp/ui/Toast.h
     include/sp/ui/TrayController.h
@@ -14,9 +17,12 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/YuvToRgb.h
     resources/ui.qrc
     src/ConsoleWidget.cpp
+    src/DeviceRow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp
     src/KeyMap.cpp
+    src/SettingsDialog.cpp
+    src/Sidebar.cpp
     src/Theme.cpp
     src/Toast.cpp
     src/TrayController.cpp
