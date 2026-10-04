@@ -35,3 +35,4 @@ endfunction()
 
 sp_add_test(smoke_test smoke_test.cpp)
 sp_add_test(protocol_test protocol_test.cpp)
+sp_add_test(decoder_test decoder_test.cpp)
