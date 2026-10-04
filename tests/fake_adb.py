@@ -31,6 +31,12 @@ MDNS = (
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-pairing._tcp\t192.168.1.190:37001\n"
 )
 
+GETPROP = {
+    "ro.product.manufacturer": "Google",
+    "ro.build.version.release": "16",
+    "ro.serialno": "2B141FDH2004G3",
+}
+
 
 def out(text, code=0, err=False):
     stream = sys.stderr if err else sys.stdout
@@ -81,6 +87,8 @@ def main(argv):
         return out("connected to " + args[1])
     if args == ["shell", "getprop", "ro.product.model"]:
         return out("Pixel 8 Pro")
+    if len(args) == 3 and args[:2] == ["shell", "getprop"] and args[2] in GETPROP:
+        return out(GETPROP[args[2]])
     if args == ["shell", "dumpsys", "battery"]:
         return out("Current Battery Service state:\n  AC powered: false\n  level: 87\n  scale: 100")
     if cmd == "push" and len(args) == 3:
