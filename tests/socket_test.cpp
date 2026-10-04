@@ -10,6 +10,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtTest>
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 
@@ -159,6 +160,7 @@ private slots:
 
         char buf[4] = {};
         QFuture<bool> f = QtConcurrent::run([&] { return p.client.recvAll(buf, 4, 5000); });
+        auto waitGuard = qScopeGuard([&] { p.client.shutdown(); f.waitForFinished(); p.teardown(); });
 
         p.peer->write("ab");
         QVERIFY(p.peer->waitForBytesWritten(2000));
@@ -220,6 +222,7 @@ private slots:
 
         char buf[4] = {};
         QFuture<bool> f = QtConcurrent::run([&] { return p.client.recvAll(buf, 4); });
+        auto waitGuard = qScopeGuard([&] { p.client.shutdown(); f.waitForFinished(); p.teardown(); });
         QThread::msleep(200);
         QVERIFY2(!f.isFinished(), "recvAll did not block");
 
@@ -240,6 +243,7 @@ private slots:
 
         char buf[4] = {};
         QFuture<int> f = QtConcurrent::run([&] { return p.client.recvSome(buf, 4, 10000); });
+        auto waitGuard = qScopeGuard([&] { p.client.shutdown(); f.waitForFinished(); p.teardown(); });
         QThread::msleep(200);
         QVERIFY(!f.isFinished());
         p.client.shutdown();
@@ -256,11 +260,102 @@ private slots:
         QVERIFY(listener.listen(QStringLiteral("127.0.0.1"), port, 4));
 
         QFuture<bool> f = QtConcurrent::run([&] { return listener.accept(-1).has_value(); });
+        auto waitGuard = qScopeGuard([&] { listener.shutdown(); f.waitForFinished(); listener.close(); });
         QThread::msleep(200);
         QVERIFY(!f.isFinished());
         listener.shutdown();
         QVERIFY2(waitFinished(f, 1000), "shutdown() did not wake the blocked accept");
         QVERIFY(!f.result());
+    }
+
+    // The controller pattern: one thread only recvSome()s, another only sendAll()s, on one socket.
+    void concurrent_recv_and_send_then_shutdown_wakes_both()
+    {
+        Pair p;
+        auto guard = qScopeGuard([&] { p.teardown(); });
+        QVERIFY(p.open());
+
+        std::atomic<bool> recvOk{true};
+        QFuture<qint64> receiver = QtConcurrent::run([&] {
+            qint64 total = 0;
+            char buf[256];
+            for (;;) {
+                const int n = p.client.recvSome(buf, sizeof buf);
+                if (n <= 0)
+                    return total;
+                for (int i = 0; i < n; ++i)  // echo preserves order: byte k is '0' + k % 10
+                    if (buf[i] != char('0' + (total + i) % 10))
+                        recvOk = false;
+                total += n;
+            }
+        });
+        QFuture<qint64> sender = QtConcurrent::run([&] {
+            qint64 total = 0;
+            while (p.client.sendAll("0123456789", 10)) {
+                total += 10;
+                QThread::msleep(2);
+            }
+            return total;
+        });
+        auto waitGuard = qScopeGuard([&] {
+            p.client.shutdown();
+            receiver.waitForFinished();
+            sender.waitForFinished();
+            p.teardown();
+        });
+
+        QElapsedTimer echoTimer;  // peer echoes on the test thread
+        echoTimer.start();
+        while (echoTimer.elapsed() < 400) {
+            if (p.peer->waitForReadyRead(20)) {
+                p.peer->write(p.peer->readAll());
+                p.peer->waitForBytesWritten(1000);
+            }
+        }
+        QVERIFY(!receiver.isFinished());
+        QVERIFY(!sender.isFinished());
+
+        QElapsedTimer timer;
+        timer.start();
+        p.client.shutdown();
+        QVERIFY2(waitFinished(receiver, 1000), "shutdown() did not wake the recvSome loop");
+        QVERIFY2(waitFinished(sender, 1000), "shutdown() did not stop the sendAll loop");
+        QVERIFY(timer.elapsed() < 1000);
+        QVERIFY(receiver.result() > 0);
+        QVERIFY(sender.result() > 0);
+        QVERIFY(recvOk.load());
+    }
+
+    void shutdown_from_other_thread_unblocks_timed_connect()
+    {
+        Socket s;
+        // Non-routable address: the SYN goes unanswered, so connect waits for its 5 s timeout.
+        QFuture<bool> f =
+            QtConcurrent::run([&] { return s.connect(QStringLiteral("10.255.255.1"), 9, 5000); });
+        auto waitGuard = qScopeGuard([&] { s.shutdown(); f.waitForFinished(); });
+        QThread::msleep(200);
+        if (f.isFinished())
+            QSKIP("10.255.255.1 fails fast on this network; cannot hold a connect in progress");
+
+        QElapsedTimer timer;
+        timer.start();
+        s.shutdown();
+        QVERIFY2(waitFinished(f, 1000), "shutdown() did not wake the timed connect");
+        QVERIFY(!f.result());
+        QVERIFY(timer.elapsed() < 1000);
+        QVERIFY(!s.isOpen());
+    }
+
+    void negative_lengths_fail()
+    {
+        Pair p;
+        auto guard = qScopeGuard([&] { p.teardown(); });
+        QVERIFY(p.open());
+        char buf[4] = {};
+        QVERIFY(!p.client.recvAll(buf, -1, 100));
+        QVERIFY(!p.client.sendAll(buf, -1));
+        QVERIFY(p.client.recvAll(buf, 0, 100));  // zero bytes is trivially complete
+        QVERIFY(p.client.sendAll(buf, 0));
     }
 
     void shutdown_is_sticky_close_is_not()
@@ -378,6 +473,7 @@ private slots:
         // Blocking mode: a timeout-less recvAll waits for the late write instead of failing.
         char buf[2] = {};
         QFuture<bool> f = QtConcurrent::run([&] { return adopted.recvAll(buf, 2); });
+        auto waitGuard = qScopeGuard([&] { adopted.shutdown(); f.waitForFinished(); });
         QThread::msleep(100);
         QVERIFY(!f.isFinished());
         peer.write("ok");

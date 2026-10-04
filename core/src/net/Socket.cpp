@@ -253,8 +253,8 @@ bool Socket::connect(const QString& host, quint16 port, int timeoutMs)
         return false;
     }
 
-    auto fail = [this](const char* what, int code) {
-        if (m_interrupted.load())
+    auto fail = [this](const char* what, int code) {  // code 0 == interrupted / handle gone
+        if (m_interrupted.load() || code == 0)
             setError(QStringLiteral("interrupted"));
         else
             setError(QStringLiteral("%1: %2").arg(QLatin1String(what), qt_error_string(code)));
@@ -275,6 +275,9 @@ bool Socket::connect(const QString& host, quint16 port, int timeoutMs)
             const int w = waitFor(s, Wait::Write, timeoutMs);
             if (w == 0)
                 return fail("connect", kTimeoutError);
+            // shutdown() may have closed `s` to wake the wait (Windows/macOS): never touch it again.
+            if (m_interrupted.load() || m_fd.load() != fromNative(s))
+                return fail("connect", 0);
             if (w < 0)
                 return fail("connect wait", lastErrno());
             int soError = 0;
@@ -350,6 +353,10 @@ std::optional<Socket> Socket::accept(int timeoutMs)
                 setError(QStringLiteral("accept: timed out"));
                 return std::nullopt;
             }
+            if (m_interrupted.load() || m_fd.load() != fromNative(s)) {  // woken by shutdown()
+                setError(QStringLiteral("interrupted"));
+                return std::nullopt;
+            }
             if (w < 0) {
                 setSystemError("accept wait");
                 return std::nullopt;
@@ -392,6 +399,10 @@ int Socket::recvSome(void* buf, int maxLen, int timeoutMs)
                 setError(QStringLiteral("recv: timed out"));
                 return -1;
             }
+            if (m_interrupted.load() || m_fd.load() != fromNative(s)) {  // woken by shutdown()
+                setError(QStringLiteral("interrupted"));
+                return -1;
+            }
             if (w < 0) {
                 setSystemError("recv wait");
                 return -1;
@@ -418,6 +429,10 @@ int Socket::recvSome(void* buf, int maxLen, int timeoutMs)
 
 bool Socket::recvAll(void* buf, int len, int timeoutMs)
 {
+    if (len < 0) {
+        setError(QStringLiteral("recv: bad length"));
+        return false;
+    }
     const bool hasDeadline = timeoutMs >= 0;
     const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(hasDeadline ? timeoutMs : 0);
     auto* p = static_cast<char*>(buf);
@@ -437,6 +452,10 @@ bool Socket::recvAll(void* buf, int len, int timeoutMs)
 
 bool Socket::sendAll(const void* buf, int len)
 {
+    if (len < 0) {
+        setError(QStringLiteral("send: bad length"));
+        return false;
+    }
     const auto* p = static_cast<const char*>(buf);
     int sent = 0;
     while (sent < len) {

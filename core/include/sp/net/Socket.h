@@ -12,11 +12,16 @@ namespace sp::net {
 
 // Blocking IPv4 TCP socket for worker threads (raw Winsock / BSD sockets, no Qt event loop).
 //
-// Movable, not copyable. Exactly one thread drives I/O on each direction, but shutdown() and
-// close() may be called from ANY thread: they wake a recvAll/recvSome/accept/connect blocked in
-// another thread (scrcpy-client-flow.md §10 step 3). recv and send paths share nothing mutable
-// except the descriptor (an atomic) and lastError (mutex-guarded), so one thread may recvSome()
-// while another sendAll()s on the same socket.
+// Movable, not copyable. Threading model:
+//  - Exactly one thread drives each direction: one thread may recvSome()/recvAll() while another
+//    sendAll()s on the same socket. They share the descriptor (an atomic) and m_lastError
+//    (mutex-guarded, shared by recv and send: it holds whichever path failed last).
+//  - Waking a call blocked in another thread is shutdown()'s job ONLY. It wakes recvAll/recvSome/
+//    accept/connect/sendAll (scrcpy-client-flow.md §10 step 3). On Linux it is
+//    shutdown(SHUT_RDWR); on Windows and macOS it closes the descriptor, like scrcpy's
+//    SC_SOCKET_CLOSE_ON_INTERRUPT, because shutdown() does not wake blocked calls there.
+//  - close() and the destructor release the descriptor; the caller must make sure every other
+//    thread has returned from its calls first (shutdown(), then join, then close/destroy).
 //
 // shutdown() is sticky: the object is spent and every later call fails fast (make a new Socket).
 // close() just releases the descriptor; connect()/listen() may be called again afterwards.
@@ -47,8 +52,8 @@ public:
     bool sendAll(const void* buf, int len);
     void setNoDelay(bool on);
 
-    void shutdown();  // wake blocked calls in other threads; sticky
-    void close();     // release the descriptor (also wakes blocked calls); not sticky
+    void shutdown();  // the only cross-thread wake: unblocks calls in other threads; sticky
+    void close();     // release the descriptor (other threads must have returned); not sticky
 
     bool isOpen() const;
     QString lastError() const;
@@ -64,7 +69,7 @@ private:
     std::atomic<bool> m_interrupted{false};
     std::mutex m_closeMutex;  // serializes shutdown()/close() only; never held across blocking I/O
     mutable std::mutex m_errorMutex;
-    mutable QString m_lastError;
+    mutable QString m_lastError;  // shared by the recv and send paths (last failure wins)
 };
 
 }  // namespace sp::net
