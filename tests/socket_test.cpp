@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QFuture>
 #include <QHostAddress>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -13,6 +14,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <optional>
 
 using sp::net::Socket;
 
@@ -265,6 +267,64 @@ private slots:
         QVERIFY(!f.isFinished());
         listener.shutdown();
         QVERIFY2(waitFinished(f, 1000), "shutdown() did not wake the blocked accept");
+        QVERIFY(!f.result());
+    }
+
+    void shutdown_from_other_thread_unblocks_timed_accept()
+    {
+        const quint16 port = freePort();
+        QVERIFY(port != 0);
+        Socket listener;
+        auto guard = qScopeGuard([&] { listener.shutdown(); listener.close(); });
+        QVERIFY(listener.listen(QStringLiteral("127.0.0.1"), port, 4));
+
+        QFuture<bool> f = QtConcurrent::run([&] { return listener.accept(5000).has_value(); });
+        auto waitGuard = qScopeGuard([&] { listener.shutdown(); f.waitForFinished(); listener.close(); });
+        QThread::msleep(200);
+        QVERIFY(!f.isFinished());
+        listener.shutdown();
+        QVERIFY2(waitFinished(f, 1000), "shutdown() did not wake an accept waiting with a timeout");
+        QVERIFY(!f.result());
+    }
+
+    // A child process started while our sockets are open must not inherit them (QProcess on
+    // Windows passes bInheritHandles=TRUE): an inherited handle keeps the socket alive in the
+    // child, so close() would not reach the peer and shutdown() would not wake accept().
+    void sockets_are_not_inherited_by_child_processes()
+    {
+        const quint16 port = freePort();
+        QVERIFY(port != 0);
+        Socket listener;
+        auto guard = qScopeGuard([&] { listener.shutdown(); listener.close(); });
+        QVERIFY(listener.listen(QStringLiteral("127.0.0.1"), port, 4));
+        Socket client;
+        QVERIFY(client.connect(QStringLiteral("127.0.0.1"), port, 2000));
+        std::optional<Socket> accepted = listener.accept(2000);
+        QVERIFY(accepted.has_value());
+
+        QProcess child;
+        child.start(QStringLiteral("python"), {QStringLiteral("-c"), QStringLiteral("import time; time.sleep(10)")});
+        QVERIFY(child.waitForStarted(5000));
+        auto childGuard = qScopeGuard([&] {
+            child.kill();
+            child.waitForFinished(3000);
+        });
+
+        // Closing our end must reach the peer (EOF) while the child is alive.
+        client.close();
+        char byte = 0;
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(accepted->recvSome(&byte, 1, 2000), 0);
+        QVERIFY2(timer.elapsed() < 1000, qPrintable(QString::number(timer.elapsed())));
+
+        // shutdown() must wake an accept() waiting with a timeout while the child is alive.
+        QFuture<bool> f = QtConcurrent::run([&] { return listener.accept(5000).has_value(); });
+        auto waitGuard = qScopeGuard([&] { listener.shutdown(); f.waitForFinished(); });
+        QThread::msleep(200);
+        QVERIFY(!f.isFinished());
+        listener.shutdown();
+        QVERIFY2(waitFinished(f, 1000), "shutdown() did not wake the accept while a child process runs");
         QVERIFY(!f.result());
     }
 
