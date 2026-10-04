@@ -130,8 +130,11 @@ DeviceRecord DeviceStore::remember(const QString& endpointIn, const QString& hwS
                 }
                 // fold the endpoint-only record into the hardware record
                 appendMissing(rec.endpoints, other.endpoints);
-                if (rec.nickname.isEmpty())
-                    rec.nickname = other.nickname;
+                for (auto field : {&DeviceRecord::nickname, &DeviceRecord::model,
+                                   &DeviceRecord::manufacturer, &DeviceRecord::android,
+                                   &DeviceRecord::usbSerial})
+                    if ((rec.*field).isEmpty())
+                        rec.*field = other.*field;
                 if (rec.optionsOverride.isEmpty())
                     rec.optionsOverride = other.optionsOverride;
                 if (created) {
@@ -201,12 +204,12 @@ void DeviceStore::rename(const QString& id, const QString& nickname)
     emit changed();
 }
 
-int DeviceStore::importLegacy(const QString& legacySettingsJson)
+int DeviceStore::importLegacy(const QString& legacySettingsPath)
 {
     static const QRegularExpression kIpPort(QStringLiteral(R"(^\d+\.\d+\.\d+\.\d+:\d+$)"));
 
     QJsonObject root;
-    if (jsonfile::readObject(legacySettingsJson, root) != jsonfile::ReadStatus::Ok)
+    if (jsonfile::readObject(legacySettingsPath, root) != jsonfile::ReadStatus::Ok)
         return 0;
 
     int added = 0;

@@ -24,7 +24,7 @@ public:
 
     QString filePath() const { return m_path; }
     bool load();                 // missing file -> current values kept, true; malformed -> false, untouched
-    bool save() const;           // atomic: write <file>.tmp then rename
+    bool save() const;           // atomic (QSaveFile); creates the directory if missing
 
     SessionOptions defaultOptions;        // sidebar state persists here
     QString uiFontFamily = "Consolas"; int uiFontSize = 9; QString uiFontColor = "#ffffff";

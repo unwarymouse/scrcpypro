@@ -83,6 +83,13 @@ private slots:
         // the plain endpoint is seen first (e.g. a legacy import), and the user names it
         store.remember("192.168.1.5:5555");
         store.rename("ep:192.168.1.5:5555", "Living room");
+        {
+            sp::DeviceRecord ep = *store.byId("ep:192.168.1.5:5555");
+            ep.autoConnect = false;
+            ep.autoMirror = true;
+            ep.optionsOverride = QJsonObject{{"bitrateMbps", 2}};
+            store.upsert(ep);
+        }
         QCOMPARE(store.devices().size(), 1);
 
         // then the same endpoint answers with its hardware serial
@@ -96,17 +103,38 @@ private slots:
         QCOMPARE(r.model, QStringLiteral("Pixel 8 Pro"));
         QCOMPARE(r.manufacturer, QStringLiteral("Google"));
         QCOMPARE(r.android, QStringLiteral("15"));
+        QVERIFY(!r.autoConnect);   // a freshly created hw record takes the ep record's flags
+        QVERIFY(r.autoMirror);
+        QCOMPARE(r.optionsOverride, (QJsonObject{{"bitrateMbps", 2}}));
         QVERIFY(!store.byId("ep:192.168.1.5:5555").has_value());
         QCOMPARE(store.byEndpoint("192.168.1.5:5555")->id, QStringLiteral("HW123"));
 
-        // an existing hw record absorbs an ep record and keeps both endpoint lists
+        // an existing hw record absorbs an ep record, keeps both endpoint lists, and fills the
+        // fields it lacks from the ep record
         store.remember("10.0.0.2:5555", "HW999");
         store.remember("10.0.0.3:5555");
+        {
+            sp::DeviceRecord ep = *store.byId("ep:10.0.0.3:5555");
+            ep.nickname = "Kitchen";
+            ep.model = "Pixel 7";
+            ep.manufacturer = "Google";
+            ep.android = "14";
+            ep.usbSerial = "USB-OLD";
+            ep.optionsOverride = QJsonObject{{"maxSize", 720}};
+            store.upsert(ep);
+        }
         QCOMPARE(store.devices().size(), 3);
         const sp::DeviceRecord merged = store.remember("10.0.0.3:5555", "HW999");
         QCOMPARE(store.devices().size(), 2);
         QCOMPARE(merged.id, QStringLiteral("HW999"));
         QCOMPARE(merged.endpoints, (QStringList{"10.0.0.3:5555", "10.0.0.2:5555"}));
+        QCOMPARE(merged.nickname, QStringLiteral("Kitchen"));
+        QCOMPARE(merged.model, QStringLiteral("Pixel 7"));
+        QCOMPARE(merged.manufacturer, QStringLiteral("Google"));
+        QCOMPARE(merged.android, QStringLiteral("14"));
+        QCOMPARE(merged.usbSerial, QStringLiteral("USB-OLD"));
+        QCOMPARE(merged.optionsOverride, (QJsonObject{{"maxSize", 720}}));
+        QVERIFY(merged.autoConnect);   // an existing hw record keeps its own flags
         QVERIFY(!store.byId("ep:10.0.0.3:5555").has_value());
     }
 
@@ -310,8 +338,7 @@ private slots:
         QVERIFY(QFileInfo::exists(path));
         QVERIFY(!QFileInfo::exists(path + ".tmp"));
 
-        // overwriting an existing file (and a stale tmp from an earlier crash) works too
-        writeFile(path + ".tmp", "stale");
+        // overwriting an existing file works too
         store.remember("10.0.0.3:5555", "HW2");
         QVERIFY(store.save());
         QVERIFY(!QFileInfo::exists(path + ".tmp"));
@@ -323,6 +350,24 @@ private slots:
         sp::DeviceStore reloaded(path);
         QVERIFY(reloaded.load());
         QCOMPARE(reloaded.devices().size(), 2);
+    }
+
+    void save_fails_in_unwritable_location_keeps_old_file()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("devices.json");
+        sp::DeviceStore first(path);
+        first.remember("10.0.0.2:5555", "HW1");
+        QVERIFY(first.save());
+        const QByteArray saved = readFile(path);
+        QVERIFY(!saved.isEmpty());
+
+        // the parent of this path is the regular file saved above, so the save must fail
+        sp::DeviceStore second(path + "/devices.json");
+        second.remember("10.0.0.3:5555", "HW2");
+        QVERIFY(!second.save());
+        QCOMPARE(readFile(path), saved);
+        QVERIFY(QFileInfo(path).isFile());
     }
 
     void malformed_file_keeps_store()

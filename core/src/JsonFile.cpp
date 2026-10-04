@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QSaveFile>
 
 namespace sp::jsonfile {
 
@@ -28,29 +29,15 @@ bool writeObjectAtomic(const QString& path, const QJsonObject& object)
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return false;
 
-    const QString tmp = path + QStringLiteral(".tmp");
+    // QSaveFile writes a temporary file beside the target and commit() replaces the target in one
+    // step; on any failure the target is untouched and the temporary file is discarded.
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
     const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Indented);
-    {
-        QFile f(tmp);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            return false;
-        const bool written = f.write(bytes) == bytes.size() && f.flush();
-        f.close();
-        if (!written || f.error() != QFileDevice::NoError) {
-            QFile::remove(tmp);
-            return false;
-        }
-    }
-    // QFile::rename refuses to overwrite an existing target (always so on Windows): remove it
-    // and retry. The target is only gone between those two calls; the data is safe in .tmp.
-    if (!QFile::rename(tmp, path)) {
-        QFile::remove(path);
-        if (!QFile::rename(tmp, path)) {
-            QFile::remove(tmp);
-            return false;
-        }
-    }
-    return true;
+    if (f.write(bytes) != bytes.size())
+        return false;   // ~QSaveFile discards the uncommitted temporary file
+    return f.commit();
 }
 
 } // namespace sp::jsonfile
