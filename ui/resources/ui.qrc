@@ -1,0 +1,9 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/sp">
+        <file>shaders/yuv.vert</file>
+        <file>shaders/yuv.frag</file>
+        <file>shaders/yuv_120.vert</file>
+        <file>shaders/yuv_120.frag</file>
+    </qresource>
+</RCC>

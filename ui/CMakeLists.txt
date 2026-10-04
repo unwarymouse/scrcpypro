@@ -1,6 +1,16 @@
-# Qt Widgets layer. It has no sources yet and CMake refuses a STATIC library without any,
-# so it starts as an INTERFACE library; the first task that adds a ui/src/*.cpp turns this
-# into add_library(scrcpy_ui STATIC <sources>) with target_include_directories(PUBLIC include)
-# and PUBLIC links.
-add_library(scrcpy_ui INTERFACE)
-target_link_libraries(scrcpy_ui INTERFACE Qt6::Widgets Qt6::OpenGLWidgets scrcpy_core)
+# Qt Widgets layer (namespace sp::ui). Shaders are embedded through resources/ui.qrc (AUTORCC);
+# VideoView calls Q_INIT_RESOURCE(ui) because the linker drops an unreferenced resource object
+# from a static library.
+add_library(scrcpy_ui STATIC
+    include/sp/ui/FrameMapper.h
+    include/sp/ui/KeyMap.h
+    include/sp/ui/VideoView.h
+    include/sp/ui/YuvToRgb.h
+    src/FrameMapper.cpp
+    src/KeyMap.cpp
+    src/VideoView.cpp
+    src/YuvToRgb.cpp
+    resources/ui.qrc
+)
+target_include_directories(scrcpy_ui PUBLIC include)
+target_link_libraries(scrcpy_ui PUBLIC Qt6::Widgets Qt6::OpenGLWidgets scrcpy_core)
