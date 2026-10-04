@@ -15,7 +15,6 @@ add_library(scrcpy_core STATIC
     src/protocol/FrameHeader.cpp
     include/sp/adb/AdbClient.h
     include/sp/adb/AdbParse.h
-    src/VideoFrame.cpp
     src/adb/AdbClient.cpp
     src/adb/AdbParse.cpp
 )
