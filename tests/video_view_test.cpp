@@ -1,0 +1,642 @@
+#include "sp/VideoFrame.h"
+#include "sp/protocol/Constants.h"
+#include "sp/ui/FrameMapper.h"
+#include "sp/ui/KeyMap.h"
+#include "sp/ui/VideoView.h"
+#include "sp/ui/YuvToRgb.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QWheelEvent>
+#include <QtTest>
+
+using namespace sp;
+using namespace sp::proto;
+using namespace sp::ui;
+
+namespace {
+
+// A YUV420P frame with constant planes; `pad` extra bytes per row exercise strides > width.
+VideoFrame makeFrame(int w, int h, uchar y = 16, uchar u = 128, uchar v = 128, int pad = 0)
+{
+    VideoFrame f;
+    f.width = w;
+    f.height = h;
+    const int cw = (w + 1) / 2, ch = (h + 1) / 2;
+    f.strides = {w + pad, cw + pad, cw + pad};
+    f.planes[0] = QByteArray(f.strides[0] * h, char(y));
+    f.planes[1] = QByteArray(f.strides[1] * ch, char(u));
+    f.planes[2] = QByteArray(f.strides[2] * ch, char(v));
+    return f;
+}
+
+void sendMouse(QWidget* w, QEvent::Type type, QPoint pos, Qt::MouseButton button, Qt::MouseButtons buttons,
+               Qt::KeyboardModifiers mods = Qt::NoModifier)
+{
+    QMouseEvent e(type, QPointF(pos), QPointF(w->mapToGlobal(pos)), button, buttons, mods);
+    QApplication::sendEvent(w, &e);
+}
+
+bool near(QRgb c, int r, int g, int b, int tol = 3)
+{
+    return qAbs(qRed(c) - r) <= tol && qAbs(qGreen(c) - g) <= tol && qAbs(qBlue(c) - b) <= tol;
+}
+
+} // namespace
+
+class VideoViewTest : public QObject
+{
+    Q_OBJECT
+
+    std::unique_ptr<VideoView> m_view;
+
+    // Touch signal argument accessors.
+    static MotionAction action(const QList<QVariant>& a) { return a.at(0).value<MotionAction>(); }
+    static quint64 pointer(const QList<QVariant>& a) { return a.at(1).value<quint64>(); }
+    static QPoint pos(const QList<QVariant>& a) { return a.at(2).toPoint(); }
+    static QSize size(const QList<QVariant>& a) { return a.at(3).toSize(); }
+
+private slots:
+    void init()
+    {
+        // Pristine output: no Qt warnings at all (in particular no "Failed to create context" spam).
+        QTest::failOnWarning(QRegularExpression(QStringLiteral(".*")));
+    }
+
+    void cleanup() { m_view.reset(); }
+
+    // ---- FrameMapper -------------------------------------------------------------------------
+
+    void letterbox_wide_widget()
+    {
+        const FrameMapper m{QSize(1080, 2400), QSizeF(1000, 1000)};
+        QCOMPARE(m.videoRect(), QRectF(275, 0, 450, 1000));
+    }
+
+    void letterbox_tall_widget()
+    {
+        const FrameMapper m{QSize(2400, 1080), QSizeF(1000, 1000)};
+        QCOMPARE(m.videoRect(), QRectF(0, 275, 1000, 450));
+    }
+
+    void to_frame_center()
+    {
+        const FrameMapper m{QSize(1080, 2400), QSizeF(1000, 1000)};
+        QCOMPARE(m.toFrame(QPointF(500, 500), false), std::optional<QPoint>(QPoint(540, 1200)));
+    }
+
+    void outside_without_clamp_nullopt()
+    {
+        const FrameMapper m{QSize(1080, 2400), QSizeF(1000, 1000)};
+        QVERIFY(!m.toFrame(QPointF(10, 500), false).has_value());     // left black bar
+        QVERIFY(!m.toFrame(QPointF(990, 500), false).has_value());    // right black bar
+        QVERIFY(!m.toFrame(QPointF(500, -1), false).has_value());     // above the widget
+        QVERIFY(!m.toFrame(QPointF(725, 500), false).has_value());    // exactly the right edge (exclusive)
+    }
+
+    void outside_with_clamp_edge()
+    {
+        const FrameMapper m{QSize(1080, 2400), QSizeF(1000, 1000)};
+        QCOMPARE(m.toFrame(QPointF(10, 500), true), std::optional<QPoint>(QPoint(0, 1200)));
+        QCOMPARE(m.toFrame(QPointF(990, -5), true), std::optional<QPoint>(QPoint(1079, 0)));
+        QCOMPARE(m.toFrame(QPointF(500, 2000), true), std::optional<QPoint>(QPoint(540, 2399)));
+    }
+
+    void empty_sizes_nullopt()
+    {
+        const FrameMapper noFrame{QSize(), QSizeF(1000, 1000)};
+        const FrameMapper zeroWidget{QSize(1080, 2400), QSizeF(0, 0)};
+        const FrameMapper nullWidget{QSize(1080, 2400), QSizeF()};
+        QVERIFY(noFrame.videoRect().isEmpty());
+        QVERIFY(zeroWidget.videoRect().isEmpty());
+        QVERIFY(!noFrame.toFrame(QPointF(500, 500), true).has_value());
+        QVERIFY(!zeroWidget.toFrame(QPointF(0, 0), true).has_value());
+        QVERIFY(!nullWidget.toFrame(QPointF(0, 0), true).has_value());
+    }
+
+    // ---- KeyMap ------------------------------------------------------------------------------
+
+    void enter_backspace_arrows()
+    {
+        const auto raw = [](int key) { return mapKey(key, Qt::NoModifier, QString()); };
+        QCOMPARE(raw(Qt::Key_Return).keycode, akey::Enter);
+        QCOMPARE(raw(Qt::Key_Enter).keycode, akey::NumpadEnter);
+        QCOMPARE(raw(Qt::Key_Backspace).keycode, akey::Del);
+        QCOMPARE(raw(Qt::Key_Delete).keycode, akey::ForwardDel);
+        QCOMPARE(raw(Qt::Key_Escape).keycode, akey::Escape);
+        QCOMPARE(raw(Qt::Key_Tab).keycode, akey::Tab);
+        QCOMPARE(raw(Qt::Key_Left).keycode, akey::DpadLeft);
+        QCOMPARE(raw(Qt::Key_Up).keycode, akey::DpadUp);
+        QCOMPARE(raw(Qt::Key_Right).keycode, akey::DpadRight);
+        QCOMPARE(raw(Qt::Key_Down).keycode, akey::DpadDown);
+        QCOMPARE(raw(Qt::Key_Home).keycode, akey::MoveHome);
+        QCOMPARE(raw(Qt::Key_End).keycode, akey::MoveEnd);
+        QCOMPARE(raw(Qt::Key_PageUp).keycode, akey::PageUp);
+        QCOMPARE(raw(Qt::Key_PageDown).keycode, akey::PageDown);
+        QCOMPARE(raw(Qt::Key_Shift).keycode, akey::ShiftLeft);
+        QCOMPARE(raw(Qt::Key_Control).keycode, akey::CtrlLeft);
+        QVERIFY(!raw(Qt::Key_Return).isTextKey);
+        // Enter carries "\r" as text but must still be a raw key.
+        QCOMPARE(mapKey(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r")).keycode, akey::Enter);
+        QVERIFY(!mapKey(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r")).isTextKey);
+    }
+
+    void letters_raw()
+    {
+        const KeyMapping a = mapKey(Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QCOMPARE(a.keycode, akey::A);
+        QVERIFY(!a.isTextKey);
+        QCOMPARE(mapKey(Qt::Key_Z, Qt::ShiftModifier, QStringLiteral("Z")).keycode, akey::A + 25);
+        QVERIFY(!mapKey(Qt::Key_Z, Qt::ShiftModifier, QStringLiteral("Z")).isTextKey);
+        QCOMPARE(mapKey(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" ")).keycode, akey::Space);
+        QVERIFY(!mapKey(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" ")).isTextKey);
+    }
+
+    void digit_is_text()
+    {
+        const KeyMapping d = mapKey(Qt::Key_5, Qt::NoModifier, QStringLiteral("5"));
+        QVERIFY(d.isTextKey);
+        QVERIFY(mapKey(Qt::Key_Comma, Qt::NoModifier, QStringLiteral(",")).isTextKey);
+        QVERIFY(mapKey(Qt::Key_Exclam, Qt::ShiftModifier, QStringLiteral("!")).isTextKey);
+        // Unmapped, non-printable: nothing to send.
+        const KeyMapping f1 = mapKey(Qt::Key_F1, Qt::NoModifier, QString());
+        QCOMPARE(f1.keycode, 0);
+        QVERIFY(!f1.isTextKey);
+    }
+
+    void ctrl_letter_raw_not_text()
+    {
+        const KeyMapping c = mapKey(Qt::Key_C, Qt::ControlModifier, QStringLiteral("\x03"));
+        QCOMPARE(c.keycode, akey::A + 2);
+        QVERIFY(!c.isTextKey);
+        // With Ctrl, digits/punctuation go raw too (no text event for a chord).
+        QCOMPARE(mapKey(Qt::Key_5, Qt::ControlModifier, QString()).keycode, akey::Digit0 + 5);
+        QVERIFY(!mapKey(Qt::Key_5, Qt::ControlModifier, QString()).isTextKey);
+        QCOMPARE(mapKey(Qt::Key_Minus, Qt::ControlModifier, QString()).keycode, akey::Minus);
+        // Windows AltGr arrives as Ctrl+Alt with printable text: that is typing, not a chord.
+        QVERIFY(mapKey(Qt::Key_At, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("@")).isTextKey);
+    }
+
+    void meta_state_shift_ctrl()
+    {
+        QCOMPARE(metaState(Qt::ShiftModifier | Qt::ControlModifier),
+                 ameta::ShiftOn | ameta::ShiftLeftOn | ameta::CtrlOn | ameta::CtrlLeftOn);
+        QCOMPARE(metaState(Qt::AltModifier), ameta::AltOn | ameta::AltLeftOn);
+        QCOMPARE(metaState(Qt::MetaModifier), ameta::MetaOn | ameta::MetaLeftOn);
+        QCOMPARE(metaState(Qt::NoModifier), 0);
+        QCOMPARE(metaState(Qt::KeypadModifier), 0);
+    }
+
+    // ---- YUV -> RGB (QPainter fallback) ------------------------------------------------------
+
+    void yuv_to_rgb_limited_range()
+    {
+        QCOMPARE(yuv420ToImage(makeFrame(4, 4, 16, 128, 128)).pixel(1, 1), qRgb(0, 0, 0));
+        QCOMPARE(yuv420ToImage(makeFrame(4, 4, 235, 128, 128)).pixel(1, 1), qRgb(255, 255, 255));
+        const QImage red = yuv420ToImage(makeFrame(3, 3, 63, 102, 240, 5));   // odd size + padded strides
+        QCOMPARE(red.size(), QSize(3, 3));
+        QVERIFY2(near(red.pixel(2, 2), 255, 0, 0), qPrintable(QString::number(red.pixel(2, 2), 16)));
+        QVERIFY(yuv420ToImage(VideoFrame{}).isNull());
+        VideoFrame truncated = makeFrame(4, 4);
+        truncated.planes[2].chop(1);
+        QVERIFY(yuv420ToImage(truncated).isNull());
+    }
+
+    // ---- VideoView (offscreen) ---------------------------------------------------------------
+
+    void present_updates_frame_size_and_rect()
+    {
+        showView();
+        QVERIFY(!m_view->hasFrame());
+        QCOMPARE(m_view->presentedFrameSize(), QSize(0, 0));
+        m_view->present(makeFrame(100, 200));
+        QVERIFY(m_view->hasFrame());
+        QCOMPARE(m_view->presentedFrameSize(), QSize(100, 200));
+        QCOMPARE(m_view->displayedVideoRect(), QRect(100, 0, 200, 400));
+        QCOMPARE(m_view->lastFrame().size(), QSize(100, 200));
+        m_view->present(makeFrame(200, 100));   // rotation
+        QCOMPARE(m_view->presentedFrameSize(), QSize(200, 100));
+        QCOMPARE(m_view->displayedVideoRect(), QRect(0, 100, 400, 200));
+    }
+
+    void view_widget_setup()
+    {
+        showView();
+        QCOMPARE(m_view->focusPolicy(), Qt::StrongFocus);
+        QCOMPARE(m_view->contextMenuPolicy(), Qt::NoContextMenu);
+        QVERIFY(!m_view->hasMouseTracking());
+        m_view->setCursorHidden(true);
+        QCOMPARE(m_view->cursor().shape(), Qt::BlankCursor);
+        m_view->setCursorHidden(false);
+        QCOMPARE(m_view->cursor().shape(), Qt::ArrowCursor);
+    }
+
+    void fallback_paints_frame_in_video_rect()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200, 63, 102, 240));   // BT.709 limited red
+        const QImage img = m_view->grab().toImage();
+        QVERIFY(!img.isNull());
+        const auto at = [&img](int x, int y) {   // logical -> device pixels
+            return img.pixel((QPointF(x, y) * img.devicePixelRatio()).toPoint());
+        };
+        QVERIFY2(near(at(200, 200), 255, 0, 0), qPrintable(QString::number(at(200, 200), 16)));
+        QVERIFY2(near(at(50, 200), 0, 0, 0), qPrintable(QString::number(at(50, 200), 16)));     // left bar
+        QVERIFY2(near(at(350, 200), 0, 0, 0), qPrintable(QString::number(at(350, 200), 16)));   // right bar
+    }
+
+    void forced_gl_failure_still_paints()
+    {
+        // Offscreen has no GL, so initializeGL never runs here; this guards that the hook leaves the
+        // fallback quiet and painting. The real forced-failure path is checked by hand (task report).
+        qputenv("SP_VIDEOVIEW_FORCE_GL_FAIL", "1");
+        const auto restore = qScopeGuard([] { qunsetenv("SP_VIDEOVIEW_FORCE_GL_FAIL"); });
+        showView();
+        m_view->present(makeFrame(100, 200, 63, 102, 240));
+        const QImage img = m_view->grab().toImage();
+        const QPoint centre = (QPointF(200, 200) * img.devicePixelRatio()).toPoint();
+        QVERIFY2(near(img.pixel(centre), 255, 0, 0), qPrintable(QString::number(img.pixel(centre), 16)));
+    }
+
+    void shaders_embedded()
+    {
+        showView();
+        for (const char* name : {"yuv.vert", "yuv.frag", "yuv_120.vert", "yuv_120.frag"}) {
+            QFile f(QStringLiteral(":/sp/shaders/") + QLatin1String(name));
+            QVERIFY2(f.open(QIODevice::ReadOnly), name);
+            const QByteArray src = f.readAll();
+            QVERIFY2(src.startsWith(QByteArray(name).contains("120") ? "#version 120" : "#version 330 core"), name);
+        }
+        QFile frag(QStringLiteral(":/sp/shaders/yuv.frag"));
+        QVERIFY(frag.open(QIODevice::ReadOnly));
+        const QByteArray src = frag.readAll();
+        for (const char* k : {"1.1644", "1.7927", "0.2132", "0.5329", "2.1124", "0.0625"})
+            QVERIFY2(src.contains(k), k);
+    }
+
+    void left_press_emits_touch_down_in_frame_coords()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(spy.count(), 1);
+        const QList<QVariant> a = spy.at(0);
+        QCOMPARE(action(a), MotionAction::Down);
+        QCOMPARE(pointer(a), kPointerGenericFinger);
+        QCOMPARE(pos(a), QPoint(50, 100));
+        QCOMPARE(size(a), QSize(100, 200));
+        QCOMPARE(a.at(4).toFloat(), 1.0f);
+        QCOMPARE(a.at(5).value<qint32>(), kButtonPrimary);
+        QCOMPARE(a.at(6).value<qint32>(), kButtonPrimary);
+
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(action(spy.at(1)), MotionAction::Up);
+        QCOMPARE(pointer(spy.at(1)), kPointerGenericFinger);
+        QCOMPARE(spy.at(1).at(4).toFloat(), 0.0f);
+        QCOMPARE(spy.at(1).at(6).value<qint32>(), 0);
+    }
+
+    void press_in_letterbox_ignored()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(50, 200));
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(200, 200), Qt::NoButton, Qt::LeftButton);
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(spy.count(), 0);
+    }
+
+    void press_without_frame_ignored()
+    {
+        showView();
+        QSignalSpy spy(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(spy.count(), 0);
+    }
+
+    void drag_outside_clamped()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(-50, 500), Qt::NoButton, Qt::LeftButton);
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(action(spy.at(1)), MotionAction::Move);
+        QCOMPARE(pointer(spy.at(1)), kPointerGenericFinger);
+        QCOMPARE(pos(spy.at(1)), QPoint(0, 199));
+        QCOMPARE(size(spy.at(1)), QSize(100, 200));
+        QCOMPARE(spy.at(1).at(4).toFloat(), 1.0f);
+        QCOMPARE(spy.at(1).at(6).value<qint32>(), kButtonPrimary);
+        sendMouse(m_view.get(), QEvent::MouseButtonRelease, QPoint(500, -20), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(action(spy.at(2)), MotionAction::Up);
+        QCOMPARE(pos(spy.at(2)), QPoint(99, 0));
+    }
+
+    void right_button_emits_back()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy back(m_view.get(), &VideoView::backOrScreenOn);
+        QSignalSpy touch(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(back.at(0).at(0).value<KeyAction>(), KeyAction::Down);
+        QCOMPARE(back.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(touch.count(), 0);
+    }
+
+    void other_buttons_emit_system_keys()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy home(m_view.get(), &VideoView::homeKey);
+        QSignalSpy apps(m_view.get(), &VideoView::appSwitchKey);
+        QSignalSpy panel(m_view.get(), &VideoView::notificationPanel);
+        for (Qt::MouseButton b : {Qt::MiddleButton, Qt::BackButton, Qt::ForwardButton}) {
+            QTest::mousePress(m_view.get(), b, Qt::NoModifier, QPoint(200, 200));
+            QTest::mouseRelease(m_view.get(), b, Qt::NoModifier, QPoint(200, 200));
+        }
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(home.at(0).at(0).value<KeyAction>(), KeyAction::Down);
+        QCOMPARE(home.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(apps.count(), 2);
+        QCOMPARE(apps.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(panel.count(), 1);
+    }
+
+    void wheel_emits_scroll_one_notch()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::scroll);
+        QWheelEvent e(QPointF(200, 200), QPointF(m_view->mapToGlobal(QPoint(200, 200))), QPoint(), QPoint(0, 120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(m_view.get(), &e);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0).toPoint(), QPoint(50, 100));
+        QCOMPARE(spy.at(0).at(1).toSize(), QSize(100, 200));
+        QCOMPARE(spy.at(0).at(2).toFloat(), 0.0f);
+        QCOMPARE(spy.at(0).at(3).toFloat(), 1.0f);
+    }
+
+    void ctrl_click_adds_virtual_finger()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::touch);
+        // Frame (10,20) is widget (100 + 10*2, 20*2); Ctrl mirrors both axes about the centre.
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::ControlModifier, QPoint(120, 40));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(action(spy.at(0)), MotionAction::Down);
+        QCOMPARE(pointer(spy.at(0)), kPointerGenericFinger);
+        QCOMPARE(pos(spy.at(0)), QPoint(10, 20));
+        QCOMPARE(action(spy.at(1)), MotionAction::Down);
+        QCOMPARE(pointer(spy.at(1)), kPointerVirtualFinger);
+        QCOMPARE(pos(spy.at(1)), QPoint(90, 180));
+        QCOMPARE(size(spy.at(1)), QSize(100, 200));
+        QCOMPARE(spy.at(1).at(4).toFloat(), 1.0f);
+        QCOMPARE(spy.at(1).at(5).value<qint32>(), 0);
+        QCOMPARE(spy.at(1).at(6).value<qint32>(), 0);
+
+        // The virtual finger follows every move, mirrored, even after Ctrl is released.
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(140, 60), Qt::NoButton, Qt::LeftButton);
+        QCOMPARE(spy.count(), 4);
+        QCOMPARE(pointer(spy.at(2)), kPointerGenericFinger);
+        QCOMPARE(pos(spy.at(2)), QPoint(20, 30));
+        QCOMPARE(pointer(spy.at(3)), kPointerVirtualFinger);
+        QCOMPARE(action(spy.at(3)), MotionAction::Move);
+        QCOMPARE(pos(spy.at(3)), QPoint(80, 170));
+
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(140, 60));
+        QCOMPARE(spy.count(), 6);
+        QCOMPARE(action(spy.at(4)), MotionAction::Up);
+        QCOMPARE(pointer(spy.at(4)), kPointerGenericFinger);
+        QCOMPARE(action(spy.at(5)), MotionAction::Up);
+        QCOMPARE(pointer(spy.at(5)), kPointerVirtualFinger);
+        QCOMPARE(spy.at(5).at(4).toFloat(), 0.0f);
+    }
+
+    void shift_and_ctrl_shift_mirror_one_axis()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::ShiftModifier, QPoint(120, 40));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(pos(spy.at(1)), QPoint(90, 20));    // Shift: invert x only
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::ShiftModifier, QPoint(120, 40));
+        spy.clear();
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, QPoint(120, 40));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(pos(spy.at(1)), QPoint(10, 180));   // Ctrl+Shift: invert y only
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(120, 40));
+    }
+
+    void input_disabled_emits_nothing()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        m_view->setInputEnabled(false);
+        QSignalSpy touch(m_view.get(), &VideoView::touch);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        sendKey(QEvent::KeyPress, Qt::Key_A, QStringLiteral("a"));
+        QCOMPARE(touch.count(), 0);
+        QCOMPARE(key.count(), 0);
+    }
+
+    void disable_input_mid_press_lifts_finger_and_keys()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy touch(m_view.get(), &VideoView::touch);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::ControlModifier, QPoint(120, 40));
+        sendKey(QEvent::KeyPress, Qt::Key_A, QStringLiteral("a"));
+        QCOMPARE(touch.count(), 2);
+        QCOMPARE(key.count(), 1);
+
+        m_view->setInputEnabled(false);
+        QCOMPARE(touch.count(), 4);
+        QCOMPARE(action(touch.at(2)), MotionAction::Up);
+        QCOMPARE(pointer(touch.at(2)), kPointerGenericFinger);
+        QCOMPARE(pos(touch.at(2)), QPoint(10, 20));
+        QCOMPARE(action(touch.at(3)), MotionAction::Up);
+        QCOMPARE(pointer(touch.at(3)), kPointerVirtualFinger);
+        QCOMPARE(pos(touch.at(3)), QPoint(90, 180));
+        QCOMPARE(key.count(), 2);
+        QCOMPARE(key.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(key.at(1).at(1).value<qint32>(), akey::A);
+
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(120, 40));
+        QCOMPARE(touch.count(), 4);   // nothing more once disabled
+    }
+
+    void focus_out_mid_drag_lifts_finger()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy touch(m_view.get(), &VideoView::touch);
+        QTest::mousePress(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(220, 240), Qt::NoButton, Qt::LeftButton);
+        QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+        QApplication::sendEvent(m_view.get(), &out);
+        QCOMPARE(touch.count(), 3);
+        QCOMPARE(action(touch.at(2)), MotionAction::Up);
+        QCOMPARE(pos(touch.at(2)), QPoint(60, 120));   // last finger position
+        sendMouse(m_view.get(), QEvent::MouseMove, QPoint(240, 260), Qt::NoButton, Qt::LeftButton);
+        QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(240, 260));
+        QCOMPARE(touch.count(), 3);   // the gesture is over
+    }
+
+    void key_a_emits_keycode_down_up()
+    {
+        showView();
+        QSignalSpy spy(m_view.get(), &VideoView::key);
+        QSignalSpy text(m_view.get(), &VideoView::text);
+        QTest::keyClick(m_view.get(), Qt::Key_A);
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.at(0).at(0).value<KeyAction>(), KeyAction::Down);
+        QCOMPARE(spy.at(0).at(1).value<qint32>(), akey::A);
+        QCOMPARE(spy.at(0).at(2).value<qint32>(), 0);
+        QCOMPARE(spy.at(0).at(3).value<quint32>(), 0u);
+        QCOMPARE(spy.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(spy.at(1).at(1).value<qint32>(), akey::A);
+        QCOMPARE(text.count(), 0);
+    }
+
+    void key_autorepeat_counts_up()
+    {
+        showView();
+        QSignalSpy spy(m_view.get(), &VideoView::key);
+        sendKey(QEvent::KeyPress, Qt::Key_A, QStringLiteral("a"));
+        sendKey(QEvent::KeyPress, Qt::Key_A, QStringLiteral("a"), Qt::NoModifier, true);
+        sendKey(QEvent::KeyPress, Qt::Key_A, QStringLiteral("a"), Qt::NoModifier, true);
+        sendKey(QEvent::KeyRelease, Qt::Key_A, QStringLiteral("a"));
+        QCOMPARE(spy.count(), 4);
+        QCOMPARE(spy.at(1).at(3).value<quint32>(), 1u);
+        QCOMPARE(spy.at(2).at(3).value<quint32>(), 2u);
+        QCOMPARE(spy.at(3).at(0).value<KeyAction>(), KeyAction::Up);
+    }
+
+    void key_digit_emits_text()
+    {
+        showView();
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QSignalSpy text(m_view.get(), &VideoView::text);
+        QTest::keyClick(m_view.get(), Qt::Key_5);
+        QCOMPARE(text.count(), 1);
+        QCOMPARE(text.at(0).at(0).toString(), QStringLiteral("5"));
+        QCOMPARE(key.count(), 0);   // no stray Up for a text key either
+    }
+
+    void ctrl_v_requests_paste()
+    {
+        showView();
+        QSignalSpy paste(m_view.get(), &VideoView::pasteRequested);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QTest::keyClick(m_view.get(), Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(paste.count(), 1);
+        // QTest also clicks Ctrl itself (forwarded as CtrlLeft); V is not forwarded by the view,
+        // SessionTab sends it after SET_CLIPBOARD.
+        for (const QList<QVariant>& k : key)
+            QCOMPARE(k.at(1).value<qint32>(), akey::CtrlLeft);
+    }
+
+    void ctrl_shift_v_is_a_normal_key()
+    {
+        showView();
+        QSignalSpy paste(m_view.get(), &VideoView::pasteRequested);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QTest::keyClick(m_view.get(), Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(paste.count(), 0);
+        int vDown = 0;
+        for (const QList<QVariant>& k : key)
+            if (k.at(1).value<qint32>() == akey::A + 21 && k.at(0).value<KeyAction>() == KeyAction::Down) {
+                ++vDown;
+                QCOMPARE(k.at(2).value<qint32>(),
+                         ameta::ShiftOn | ameta::ShiftLeftOn | ameta::CtrlOn | ameta::CtrlLeftOn);
+            }
+        QCOMPARE(vDown, 1);
+    }
+
+    void focus_out_releases_held_keys()
+    {
+        showView();
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        sendKey(QEvent::KeyPress, Qt::Key_Shift, QString(), Qt::ShiftModifier);
+        QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+        QApplication::sendEvent(m_view.get(), &out);
+        QCOMPARE(key.count(), 2);
+        QCOMPARE(key.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(key.at(1).at(1).value<qint32>(), akey::ShiftLeft);
+        sendKey(QEvent::KeyRelease, Qt::Key_Shift, QString());
+        QCOMPARE(key.count(), 2);   // already released
+    }
+
+    void focus_in_emits_focus_gained()
+    {
+        showView();
+        QSignalSpy spy(m_view.get(), &VideoView::focusGained);
+        QFocusEvent in(QEvent::FocusIn, Qt::MouseFocusReason);
+        QApplication::sendEvent(m_view.get(), &in);
+        QCOMPARE(spy.count(), 1);
+    }
+
+    void tab_not_swallowed_by_focus()
+    {
+        showView();
+        QSignalSpy spy(m_view.get(), &VideoView::key);
+        QTest::keyClick(m_view.get(), Qt::Key_Tab);
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.at(0).at(1).value<qint32>(), akey::Tab);
+    }
+
+    void capture_accepts_shortcut_override_except_escape_chord()
+    {
+        showView();
+        QKeyEvent ctrlW(QEvent::ShortcutOverride, Qt::Key_W, Qt::ControlModifier, QStringLiteral("\x17"));
+        ctrlW.ignore();
+        QApplication::sendEvent(m_view.get(), &ctrlW);
+        QVERIFY(!ctrlW.isAccepted());   // capture off: application shortcuts win
+
+        m_view->setCaptureKeyboard(true);
+        ctrlW.ignore();
+        QApplication::sendEvent(m_view.get(), &ctrlW);
+        QVERIFY(ctrlW.isAccepted());    // capture on: the key goes to the device
+
+        QKeyEvent chord(QEvent::ShortcutOverride, Qt::Key_Escape, Qt::ControlModifier | Qt::AltModifier);
+        chord.ignore();
+        QApplication::sendEvent(m_view.get(), &chord);
+        QVERIFY(!chord.isAccepted());   // the reserved release chord is never captured
+    }
+
+private:
+    void showView()
+    {
+        m_view = std::make_unique<VideoView>();
+        m_view->resize(400, 400);
+        m_view->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_view.get()));
+    }
+
+    void sendKey(QEvent::Type type, int key, const QString& text, Qt::KeyboardModifiers mods = Qt::NoModifier,
+                 bool autoRepeat = false)
+    {
+        QKeyEvent e(type, key, mods, text, autoRepeat);
+        QApplication::sendEvent(m_view.get(), &e);
+    }
+};
+
+QTEST_MAIN(VideoViewTest)
+#include "video_view_test.moc"

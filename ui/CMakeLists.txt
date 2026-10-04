@@ -11,6 +11,19 @@ add_library(scrcpy_ui STATIC
     src/Theme.cpp
     src/Toast.cpp
     src/TrayController.cpp
+# Qt Widgets layer (namespace sp::ui). Shaders are embedded through resources/ui.qrc (AUTORCC);
+# VideoView calls Q_INIT_RESOURCE(ui) because the linker drops an unreferenced resource object
+# from a static library.
+add_library(scrcpy_ui STATIC
+    include/sp/ui/FrameMapper.h
+    include/sp/ui/KeyMap.h
+    include/sp/ui/VideoView.h
+    include/sp/ui/YuvToRgb.h
+    src/FrameMapper.cpp
+    src/KeyMap.cpp
+    src/VideoView.cpp
+    src/YuvToRgb.cpp
+    resources/ui.qrc
 )
 target_include_directories(scrcpy_ui PUBLIC include)
 target_link_libraries(scrcpy_ui PUBLIC Qt6::Widgets Qt6::OpenGLWidgets scrcpy_core)
