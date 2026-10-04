@@ -4,7 +4,8 @@
 #
 # Links Qt6::Test + scrcpy_core (+ scrcpy_ui with UI), defines TESTS_DIR="<abs path of tests/>",
 # and sets QT_QPA_PLATFORM=offscreen (a missing platform plugin hangs forever) plus, on Windows,
-# PATH = Qt bin + FFMPEG_BIN_DIR + the configure-time PATH so the DLLs resolve.
+# PATH = Qt bin + FFMPEG_BIN_DIR + the configure-time PATH so the DLLs resolve, and
+# QT_QPA_FONTDIR = the Windows font folder.
 
 add_custom_target(test_all
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --timeout 180
@@ -18,6 +19,10 @@ if(WIN32)
     # ENVIRONMENT is a ;-list, so the semicolons inside PATH must be escaped.
     string(REPLACE ";" "\\;" _escaped_path "${_qt_bin_dir};${_ffmpeg_bin_dir};$ENV{PATH}")
     list(APPEND SP_TEST_ENVIRONMENT "PATH=${_escaped_path}")
+    # The offscreen platform looks for fonts in <Qt>/lib/fonts (absent) and warns on the first text
+    # it draws; point it at the system fonts so UI tests are quiet and render real Consolas/Arial.
+    file(TO_CMAKE_PATH "$ENV{WINDIR}/Fonts" _win_fonts)
+    list(APPEND SP_TEST_ENVIRONMENT "QT_QPA_FONTDIR=${_win_fonts}")
 endif()
 
 function(sp_add_test name)
@@ -41,3 +46,4 @@ sp_add_test(decoder_test decoder_test.cpp)
 sp_add_test(socket_test socket_test.cpp)
 sp_add_test(device_store_test device_store_test.cpp)
 sp_add_test(settings_test settings_test.cpp)
+sp_add_test(console_test console_test.cpp UI)
