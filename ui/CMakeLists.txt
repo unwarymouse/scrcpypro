@@ -3,11 +3,13 @@
 # Shaders are embedded through resources/ui.qrc (AUTORCC); VideoView calls Q_INIT_RESOURCE(ui)
 # because the linker drops an unreferenced resource object from a static library.
 add_library(scrcpy_ui STATIC
+    include/sp/ui/AppController.h
     include/sp/ui/ConsoleWidget.h
     include/sp/ui/DeviceRow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
     include/sp/ui/KeyMap.h
+    include/sp/ui/MainWindow.h
     include/sp/ui/SettingsDialog.h
     include/sp/ui/Sidebar.h
     include/sp/ui/Theme.h
@@ -16,11 +18,13 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/VideoView.h
     include/sp/ui/YuvToRgb.h
     resources/ui.qrc
+    src/AppController.cpp
     src/ConsoleWidget.cpp
     src/DeviceRow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp
     src/KeyMap.cpp
+    src/MainWindow.cpp
     src/SettingsDialog.cpp
     src/Sidebar.cpp
     src/Theme.cpp

@@ -1,0 +1,1053 @@
+#include "sp/ui/AppController.h"
+
+#include "sp/DeviceStore.h"
+#include "sp/Settings.h"
+#include "sp/Version.h"
+#include "sp/adb/AdbClient.h"
+#include "sp/session/ExternalSession.h"
+#include "sp/ui/ConsoleWidget.h"
+#include "sp/ui/Fonts.h"
+#include "sp/ui/MainWindow.h"
+#include "sp/ui/SettingsDialog.h"
+#include "sp/ui/Sidebar.h"
+#include "sp/ui/Theme.h"
+#include "sp/ui/Toast.h"
+#include "sp/ui/TrayController.h"
+
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMessageBox>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTabWidget>
+#include <QTimer>
+
+#include <algorithm>
+#include <vector>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
+namespace sp::ui {
+
+namespace {
+
+constexpr int kAdbServerTimeoutMs = 10000;
+constexpr int kAdbShortTimeoutMs = 5000;
+constexpr int kScreencapTimeoutMs = 15000;
+constexpr int kMaxReconnects = 3;
+constexpr int kReconnectDelayMs = 2000;
+constexpr int kShutdownGraceMs = 4000;   // ExternalSession::stop() kills after 3 s
+constexpr int kTcpipPort = 5555;
+
+QString exeName(const QString& base)
+{
+#ifdef Q_OS_WIN
+    return base + QStringLiteral(".exe");
+#else
+    return base;
+#endif
+}
+
+QString native(const QString& path)
+{
+    return QDir::toNativeSeparators(path);
+}
+
+// "adb (C:\...\adb.exe)" for a bare program name resolved through PATH, the native path otherwise.
+QString describeProgram(const QString& program)
+{
+    const QFileInfo fi(program);
+    if (fi.isAbsolute() || program.contains(QLatin1Char('/')) || program.contains(QLatin1Char('\\')))
+        return fi.exists() ? native(program) : native(program) + QStringLiteral(" (missing)");
+    const QString resolved = QStandardPaths::findExecutable(program);
+    return resolved.isEmpty() ? program + QStringLiteral(" (not found on PATH)")
+                              : QStringLiteral("%1 (%2)").arg(program, native(resolved));
+}
+
+QString existingIn(const QString& dir, const QString& file)
+{
+    if (dir.isEmpty())
+        return {};
+    const QString path = QDir(dir).filePath(file);
+    return QFileInfo::exists(path) ? QDir::cleanPath(path) : QString();
+}
+
+QString legacyDir()
+{
+    const QString legacy = Settings::legacySettingsPath();
+    return legacy.isEmpty() ? QString() : QFileInfo(legacy).absolutePath();
+}
+
+QString bundledServerPath()
+{
+    const QString dir = QCoreApplication::applicationDirPath();
+    for (const QString& name : {QStringLiteral("scrcpy-server"), QStringLiteral("scrcpy-server-v%1").arg(QLatin1String(kServerVersion))}) {
+        const QString path = existingIn(dir, name);
+        if (!path.isEmpty())
+            return path;
+    }
+    return {};
+}
+
+QString resultText(const AdbResult& r, int timeoutMs)
+{
+    if (r.failedToStart)
+        return QStringLiteral("adb failed to start");
+    if (r.timedOut)
+        return QStringLiteral("timed out after %1 s").arg(timeoutMs / 1000);
+    return r.combined();
+}
+
+// First launch keeps the chosen path; each reconnect gets a -reconnectN suffix.
+QString recordPathForAttempt(const QString& base, int attempt)
+{
+    if (base.isEmpty() || attempt <= 0)
+        return base;
+    const QFileInfo fi(base);
+    const QString suffix = fi.suffix().isEmpty() ? QString() : QLatin1Char('.') + fi.suffix();
+    return QDir(fi.path()).filePath(QStringLiteral("%1-reconnect%2%3").arg(fi.completeBaseName()).arg(attempt).arg(suffix));
+}
+
+bool sameDevice(const DeviceRecord& r, const DiscoveredDevice& d)
+{
+    return (!d.hwSerial.isEmpty() && d.hwSerial == r.id) || r.endpoints.contains(d.entry.serial)
+        || (!r.usbSerial.isEmpty() && r.usbSerial == d.entry.serial);
+}
+
+// "Android 16 · 87%"-style details of an online device.
+QStringList detailParts(const DiscoveredDevice& d)
+{
+    QStringList parts;
+    if (!d.android.isEmpty())
+        parts << QStringLiteral("Android %1").arg(d.android);
+    if (d.battery >= 0)
+        parts << QStringLiteral("%1%").arg(d.battery);
+    return parts;
+}
+
+void hideConsoleWindow(QProcess* proc)
+{
+#ifdef Q_OS_WIN
+    proc->setCreateProcessArgumentsModifier(
+        [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NO_WINDOW; });
+#else
+    Q_UNUSED(proc);
+#endif
+}
+
+} // namespace
+
+// One external-window session (the Python launcher's Session + its _run loop state).
+struct AppController::Session {
+    QString serial, ip;
+    QColor color;
+    SessionOptions options;
+    QString recordBase;           // chosen recording file, "" = not recording
+    bool wireless = false;
+    bool autoReconnect = false;
+    bool userStopped = false;
+    int attempt = 0;
+    quint64 token = 0;            // tells this session from a later one on the same serial
+    QPointer<ExternalSession> proc;
+};
+
+AppController::AppController(const QString& configDir, QObject* parent)
+    : QObject(parent)
+    , m_configDir(configDir)
+{
+    const QDir dir(configDir);
+    const QString settingsPath = dir.filePath(QStringLiteral("settings.json"));
+    const QString storePath = dir.filePath(QStringLiteral("devices.json"));
+    m_storeExisted = QFileInfo::exists(storePath);
+
+    m_settings = std::make_unique<Settings>(settingsPath);
+    if (QFileInfo::exists(settingsPath)) {
+        if (!m_settings->load())
+            m_startupNotes << QStringLiteral("WARNING: %1 is unreadable — using default settings.").arg(native(settingsPath));
+    } else if (const QString legacy = Settings::legacySettingsPath(); !legacy.isEmpty()) {
+        // First run: carry the Python launcher's fonts, paths and window geometry over.
+        QFile f(legacy);
+        const QJsonDocument doc = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()) : QJsonDocument();
+        if (doc.isObject()) {
+            m_settings->applyJson(doc.object());
+            m_settings->save();
+            m_startupNotes << QStringLiteral("Imported settings from %1").arg(native(legacy));
+        }
+    }
+    m_store = std::make_unique<DeviceStore>(storePath);
+    if (!m_store->load())
+        m_startupNotes << QStringLiteral("WARNING: %1 is unreadable — starting with no remembered devices.").arg(native(storePath));
+    m_adbOverrideInUse = m_settings->adbPathOverride;
+
+    m_fonts = std::make_unique<Fonts>();
+    m_fonts->apply(*m_settings);
+    m_window = std::make_unique<MainWindow>(m_settings.get(), m_fonts.get());
+    m_tray = new TrayController(m_window.get(), this);
+
+    Sidebar* sidebar = m_window->sidebar();
+    sidebar->setOptions(m_settings->defaultOptions);
+    sidebar->setForceWireless(m_settings->forceWirelessAdb);
+    m_window->console()->applyLogStyle(*m_settings);
+    m_tray->setAutoMinimize(m_settings->minimizeToTray);
+
+    connect(sidebar, &Sidebar::detectRequested, this, &AppController::detect);
+    connect(sidebar, &Sidebar::connectRequested, this, &AppController::connectTo);
+    connect(sidebar, &Sidebar::deviceAction, this, &AppController::onDeviceAction);
+    connect(sidebar, &Sidebar::screenshotRequested, this, &AppController::takeAdbScreenshot);
+    connect(sidebar, &Sidebar::optionsChanged, this, [this](const SessionOptions& options) {
+        m_settings->defaultOptions = options;
+        m_settings->save();
+    });
+    connect(sidebar, &Sidebar::forceWirelessChanged, this, [this](bool on) {
+        m_settings->forceWirelessAdb = on;
+        m_settings->save();
+    });
+
+    connect(m_window.get(), &MainWindow::settingsRequested, this, &AppController::openSettings);
+    connect(m_window.get(), &MainWindow::quitRequested, this, &AppController::shutdown);
+    connect(m_window.get(), &MainWindow::tabCloseRequested, this, [this](int index) {
+        // Session tabs arrive with native mode (next task); until then just drop the page.
+        QWidget* page = m_window->tabs()->widget(index);
+        m_window->tabs()->removeTab(index);
+        if (page)
+            page->deleteLater();
+    });
+    connect(m_tray, &TrayController::quitRequested, m_window.get(), &QWidget::close);
+    connect(m_settings.get(), &Settings::changed, this, &AppController::applySettings);
+}
+
+AppController::~AppController()
+{
+    m_shuttingDown = m_shutdownDone = true;
+    for (auto& [serial, s] : m_sessions) {
+        if (s->proc) {
+            disconnect(s->proc, nullptr, this, nullptr);
+            delete s->proc;   // kills a still-running scrcpy
+        }
+    }
+    m_sessions.clear();
+    m_window.reset();
+}
+
+void AppController::setAdbClient(AdbClient* adb)
+{
+    m_adb = adb;
+    m_ownedAdb.reset();
+    m_discovery.reset();   // Discovery is bound to one AdbClient
+}
+
+void AppController::setExternalPrefixArgsForTests(const QStringList& prefixArgs)
+{
+    m_externalPrefix = prefixArgs;
+}
+
+MainWindow* AppController::window()
+{
+    return m_window.get();
+}
+
+Settings* AppController::settings()
+{
+    return m_settings.get();
+}
+
+DeviceStore* AppController::store()
+{
+    return m_store.get();
+}
+
+bool AppController::hasSession(const QString& serial) const
+{
+    return m_sessions.count(serial) > 0;
+}
+
+AdbClient* AppController::adb()
+{
+    if (!m_adb) {
+        QString program = m_settings->adbPathOverride.trimmed();
+        if (program.isEmpty()) {
+            program = AdbClient::locateBundledAdb();
+            // Not bundled and not on PATH: the Python launcher's rule, adb next to scrcpy.
+            if (program == QLatin1String("adb") && QStandardPaths::findExecutable(program).isEmpty()) {
+                const QFileInfo scrcpy(scrcpyPath());
+                const QString scrcpyDir = scrcpy.isAbsolute() ? scrcpy.absolutePath() : QString();
+                for (const QString& dir : {scrcpyDir, legacyDir()}) {
+                    const QString found = existingIn(dir, exeName(QStringLiteral("adb")));
+                    if (!found.isEmpty()) {
+                        program = found;
+                        break;
+                    }
+                }
+            }
+        }
+        m_ownedAdb = std::make_unique<AdbClient>(program);
+        m_adb = m_ownedAdb.get();
+    }
+    return m_adb;
+}
+
+Discovery* AppController::discovery()
+{
+    if (!m_discovery) {
+        m_discovery = std::make_unique<Discovery>(adb(), m_store.get());
+        connect(m_discovery.get(), &Discovery::log, this, [this](const QString& line) { log(line); });
+        connect(m_discovery.get(), &Discovery::finished, this, &AppController::onDiscoveryFinished);
+    }
+    return m_discovery.get();
+}
+
+void AppController::log(const QString& text, const QString& prefix, const QColor& color)
+{
+    m_window->console()->append(text, prefix, color);
+}
+
+QString AppController::scrcpyPath() const
+{
+    const QString override = m_settings->scrcpyPathOverride.trimmed();
+    if (!override.isEmpty())
+        return override;
+    for (const QString& dir : {QCoreApplication::applicationDirPath(), legacyDir()}) {
+        const QString found = existingIn(dir, exeName(QStringLiteral("scrcpy")));
+        if (!found.isEmpty())
+            return found;
+    }
+    return QStringLiteral("scrcpy");
+}
+
+// ── startup / shutdown ───────────────────────────────────────────────────────
+
+void AppController::startup()
+{
+    m_window->show();
+    logPaths();
+    for (const QString& note : std::as_const(m_startupNotes))
+        log(note);
+    m_startupNotes.clear();
+    importLegacyDevices();
+    if (m_settings->restartAdbOnLaunch)
+        restartAdbServer();
+    else
+        detect();
+}
+
+void AppController::logPaths()
+{
+    log(QStringLiteral("Using adb: %1").arg(describeProgram(adb()->program())));
+    log(QStringLiteral("Using scrcpy: %1").arg(describeProgram(scrcpyPath())));
+    const QString server = bundledServerPath();
+    log(server.isEmpty() ? QStringLiteral("Using server: scrcpy-server not bundled next to the app (needed for in-app tabs)")
+                         : QStringLiteral("Using server: %1").arg(native(server)));
+    log(QStringLiteral("Config: %1").arg(native(QDir(m_configDir).absolutePath())));
+}
+
+void AppController::importLegacyDevices()
+{
+    if (m_storeExisted)
+        return;
+    m_storeExisted = true;   // once per run, even if the save below fails
+    const QString legacy = Settings::legacySettingsPath();
+    if (legacy.isEmpty())
+        return;
+    const int added = m_store->importLegacy(legacy);
+    m_store->save();
+    log(QStringLiteral("Imported %1 known device(s) from %2").arg(added).arg(native(legacy)));
+}
+
+// Port of _restart_adb_server: a fresh server so wireless devices are reachable right after a
+// reboot. kill-server's result does not matter (no server running is fine).
+void AppController::restartAdbServer()
+{
+    log(QStringLiteral("Restarting ADB server…"));
+    QPointer<AppController> self(this);
+    adb()->run({QStringLiteral("kill-server")}, kAdbServerTimeoutMs, [self](const AdbResult&) {
+        if (!self)
+            return;
+        self->adb()->run({QStringLiteral("start-server")}, kAdbServerTimeoutMs, [self](const AdbResult& r) {
+            if (!self)
+                return;
+            if (r.ok())
+                self->log(QStringLiteral("ADB server ready."));
+            else
+                self->log(QStringLiteral("ERROR: adb start-server failed: %1").arg(resultText(r, kAdbServerTimeoutMs)));
+            self->enableTcpipForLastDevice();
+        });
+    });
+}
+
+// With "force wireless" on, put the USB-attached device back into TCP/IP mode on the port of the
+// most recently seen device (only USB devices are attached right after the restart).
+void AppController::enableTcpipForLastDevice()
+{
+    QString port;
+    if (m_settings->forceWirelessAdb) {
+        for (const DeviceRecord& r : m_store->devices()) {
+            const auto it = std::find_if(r.endpoints.cbegin(), r.endpoints.cend(), SessionOptions::isWirelessSerial);
+            if (it != r.endpoints.cend()) {
+                port = it->section(QLatin1Char(':'), -1);
+                break;
+            }
+        }
+    }
+    if (port.isEmpty()) {
+        detect();
+        return;
+    }
+    log(QStringLiteral("Enabling TCP/IP on port %1 (adb tcpip %1)…").arg(port));
+    QPointer<AppController> self(this);
+    adb()->run({QStringLiteral("tcpip"), port}, kAdbShortTimeoutMs, [self](const AdbResult& r) {
+        if (!self)
+            return;
+        const QString out = resultText(r, kAdbShortTimeoutMs);
+        self->log(QStringLiteral("  → %1").arg(out.isEmpty() ? QStringLiteral("(done)") : out));
+        QTimer::singleShot(1000, self, &AppController::detect);   // adbd restarts on the device
+    });
+}
+
+void AppController::shutdown()
+{
+    if (m_shuttingDown)
+        return;
+    m_shuttingDown = true;
+
+    Sidebar* sidebar = m_window->sidebar();
+    m_settings->defaultOptions = sidebar->options();
+    m_settings->forceWirelessAdb = sidebar->forceWireless();
+    m_settings->save();
+    m_store->save();
+
+    std::vector<QString> idle;
+    for (auto& [serial, s] : m_sessions) {
+        s->userStopped = true;   // no reconnect on the way out
+        if (s->proc && s->proc->isRunning())
+            s->proc->stop();     // graceful first, so a recording is finalised
+        else
+            idle.push_back(serial);
+    }
+    for (const QString& serial : idle)
+        endSession(serial);
+
+    if (m_sessions.empty())
+        finishShutdown();
+    else
+        QTimer::singleShot(kShutdownGraceMs, this, &AppController::finishShutdown);
+}
+
+void AppController::finishShutdown()
+{
+    if (m_shutdownDone)
+        return;
+    m_shutdownDone = true;
+    emit shutdownFinished();
+}
+
+// ── settings ─────────────────────────────────────────────────────────────────
+
+void AppController::openSettings()
+{
+    if (m_settingsDialog) {
+        m_settingsDialog->raise();
+        m_settingsDialog->activateWindow();
+        return;
+    }
+    auto* dialog = new SettingsDialog(m_settings.get(), m_fonts.get(), m_window.get());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &SettingsDialog::previewChanged, this,
+            [this](const Settings& candidate) { m_window->console()->applyLogStyle(candidate); });
+    m_settingsDialog = dialog;
+    dialog->show();
+}
+
+void AppController::applySettings()
+{
+    m_fonts->apply(*m_settings);
+    m_window->console()->applyLogStyle(*m_settings);
+    m_tray->setAutoMinimize(m_settings->minimizeToTray);
+    if (m_settings->adbPathOverride != m_adbOverrideInUse && m_ownedAdb) {
+        m_adbOverrideInUse = m_settings->adbPathOverride;
+        log(QStringLiteral("The adb path change takes effect the next time scrcpy pro starts."));
+    }
+}
+
+// ── detect / rows ────────────────────────────────────────────────────────────
+
+void AppController::detect()
+{
+    if (m_shuttingDown || discovery()->isRunning())
+        return;
+    m_window->sidebar()->setScanning(true);
+    if (m_sessions.empty())
+        m_window->setStatus(QStringLiteral("scanning…"), QColor(theme::kAccent));
+    discovery()->run();
+}
+
+void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, const QStringList& unreachable)
+{
+    m_online = online;
+    m_unreachable = unreachable;
+    m_window->sidebar()->setScanning(false);
+    if (!m_store->save())
+        log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
+    rebuildRows();
+
+    QStringList serials;
+    for (const DiscoveredDevice& d : online)
+        serials << d.entry.serial;
+    if (!serials.isEmpty())
+        log(QStringLiteral("Found: %1").arg(serials.join(QStringLiteral(", "))));
+    if (m_sessions.empty()) {
+        if (online.isEmpty())
+            m_window->setStatus(QStringLiteral("no devices found"), QColor(theme::kMuted));
+        else
+            m_window->setStatus(QStringLiteral("%1 device(s) found").arg(online.size()), QColor(theme::kAccent));
+    }
+    emit detectFinished();
+}
+
+// Every remembered device (offline ones muted, unreachable endpoints marked) merged with the
+// online devices of the last Detect pass; online devices nobody remembers (USB) come last.
+void AppController::rebuildRows()
+{
+    QList<SidebarDevice> rows;
+    QList<bool> claimed(m_online.size(), false);
+
+    const auto markSession = [this](SidebarDevice& d, const QStringList& serials) {
+        for (const QString& serial : serials) {
+            const auto it = m_sessions.find(serial);
+            if (!serial.isEmpty() && it != m_sessions.end()) {
+                d.connected = true;
+                d.sessionColor = it->second->color;
+                return;
+            }
+        }
+    };
+
+    for (const DeviceRecord& r : m_store->devices()) {
+        SidebarDevice d;
+        d.id = r.id;
+        d.title = r.displayName();
+        qsizetype match = -1;
+        for (qsizetype i = 0; i < m_online.size(); ++i) {
+            if (claimed.at(i) || !sameDevice(r, m_online.at(i)))
+                continue;
+            claimed[i] = true;   // a device online over USB and Wi-Fi is still one row
+            if (match < 0 || (m_online.at(i).entry.isWireless() && !m_online.at(match).entry.isWireless()))
+                match = i;
+        }
+        if (match >= 0) {
+            const DiscoveredDevice& o = m_online.at(match);
+            const QString serial = o.entry.serial;
+            QString where = serial;
+            if (!SessionOptions::isWirelessSerial(serial))
+                where = o.entry.isWireless() && !r.endpoints.isEmpty() ? r.endpoints.first() : QStringLiteral("USB %1").arg(serial);
+            d.online = true;
+            d.serialOrEndpoint = serial;
+            d.subtitle = (QStringList{where} + detailParts(o)).join(QStringLiteral(" · "));
+        } else {
+            d.serialOrEndpoint = r.primaryEndpoint();
+            const bool unreachable = std::any_of(r.endpoints.cbegin(), r.endpoints.cend(),
+                                                 [this](const QString& ep) { return m_unreachable.contains(ep); });
+            d.subtitle = QStringLiteral("%1 · %2").arg(d.serialOrEndpoint.isEmpty() ? r.id : d.serialOrEndpoint,
+                                                       unreachable ? QStringLiteral("unreachable") : QStringLiteral("offline"));
+        }
+        markSession(d, QStringList{d.serialOrEndpoint} + r.endpoints + QStringList{r.usbSerial});
+        rows << d;
+    }
+
+    for (qsizetype i = 0; i < m_online.size(); ++i) {
+        if (claimed.at(i))
+            continue;
+        const DiscoveredDevice& o = m_online.at(i);
+        SidebarDevice d;
+        d.id = o.entry.serial;
+        d.title = o.model.isEmpty() ? o.entry.serial : o.model;
+        d.serialOrEndpoint = o.entry.serial;
+        d.online = true;
+        const QString where = SessionOptions::isWirelessSerial(o.entry.serial) || o.entry.isWireless()
+            ? o.entry.serial
+            : QStringLiteral("USB %1").arg(o.entry.serial);
+        d.subtitle = (QStringList{where} + detailParts(o)).join(QStringLiteral(" · "));
+        markSession(d, {o.entry.serial});
+        rows << d;
+    }
+    m_window->sidebar()->setDevices(rows);
+}
+
+// A store id -> the serial it is online under (wireless preferred), else its first endpoint;
+// anything else (an adb serial, a typed ip:port) is taken as it is.
+QString AppController::serialFor(const QString& idOrSerial) const
+{
+    const QString key = idOrSerial.trimmed();
+    if (const std::optional<DeviceRecord> r = m_store->byId(key)) {
+        const DiscoveredDevice* best = nullptr;
+        for (const DiscoveredDevice& d : m_online) {
+            if (sameDevice(*r, d) && (!best || (d.entry.isWireless() && !best->entry.isWireless())))
+                best = &d;
+        }
+        return best ? best->entry.serial : r->primaryEndpoint();
+    }
+    return key;
+}
+
+const DiscoveredDevice* AppController::onlineDevice(const QString& serial) const
+{
+    for (const DiscoveredDevice& d : m_online)
+        if (d.entry.serial == serial)
+            return &d;
+    return nullptr;
+}
+
+// The sidebar's options with the remembered device's sparse override on top.
+SessionOptions AppController::optionsFor(const QString& idOrSerial, const QString& serial) const
+{
+    std::optional<DeviceRecord> r = m_store->byId(idOrSerial.trimmed());
+    if (!r)
+        r = m_store->byEndpoint(serial);
+    if (!r) {
+        if (const DiscoveredDevice* d = onlineDevice(serial); d && !d->hwSerial.isEmpty())
+            r = m_store->byId(d->hwSerial);
+    }
+    const SessionOptions base = m_window->sidebar()->options();
+    return r ? SessionOptions::fromJson(r->optionsOverride, base) : base;
+}
+
+void AppController::onDeviceAction(const QString& id, const QString& action)
+{
+    if (action == QLatin1String("connect"))
+        connectTo(id, false);
+    else if (action == QLatin1String("connectExternal"))
+        connectTo(id, true);
+    else if (action == QLatin1String("rename"))
+        renameDevice(id);
+    else if (action == QLatin1String("screenshot"))
+        takeAdbScreenshot(id);
+    else if (action == QLatin1String("copyConnect"))
+        copyConnectCommand(id);
+    else if (action == QLatin1String("tcpip"))
+        switchToTcpip(id);
+    else if (action == QLatin1String("disconnectAdb"))
+        disconnectAdb(id);
+    else if (action == QLatin1String("forget"))
+        forgetDevice(id);
+    else if (action == QLatin1String("options"))
+        QMessageBox::information(m_window.get(), QStringLiteral("Device options"),
+                                 QStringLiteral("The per-device options dialog comes in phase 4."));
+}
+
+// ── sessions (external window) ───────────────────────────────────────────────
+
+void AppController::connectTo(const QString& idOrEndpoint, bool external)
+{
+    if (m_shuttingDown)
+        return;
+    const QString serial = serialFor(idOrEndpoint);
+    if (serial.isEmpty()) {
+        log(QStringLiteral("ERROR: No device selected and no IP entered."));
+        return;
+    }
+    if (m_sessions.count(serial)) {
+        log(QStringLiteral("Already connected to %1.").arg(serial));
+        return;
+    }
+    if (!external)
+        log(QStringLiteral("Native tabs land in the next task — opening an external scrcpy window instead."));
+
+    const SessionOptions options = optionsFor(idOrEndpoint, serial);
+    const bool wireless = SessionOptions::isWirelessSerial(serial);
+    const QString ip = wireless ? serial.section(QLatin1Char(':'), 0, 0) : serial;
+
+    // Recording: pick the file up front (cancelling aborts the connect).
+    QString recordBase;
+    if (options.recordEnabled) {
+        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+        const QString name = QStringLiteral("scrcpy-%1-%2.mkv").arg(QString(ip).replace(QLatin1Char(':'), QLatin1Char('-')), stamp);
+        recordBase = QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"),
+                                                  QDir(m_settings->recordDir).filePath(name),
+                                                  QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
+        if (recordBase.isEmpty()) {
+            log(QStringLiteral("Recording cancelled — connect aborted."));
+            return;
+        }
+    }
+
+    auto session = std::make_unique<Session>();
+    Session* s = session.get();
+    s->serial = serial;
+    s->ip = ip;
+    const QStringList colors = theme::sessionColors();
+    s->color = QColor(colors.at(m_colorIndex++ % colors.size()));
+    s->options = options;
+    s->recordBase = recordBase;
+    s->wireless = wireless;
+    s->autoReconnect = options.autoReconnect && wireless;
+    s->token = m_nextToken++;
+    m_sessions[serial] = std::move(session);
+
+    if (const DiscoveredDevice* d = onlineDevice(serial)) {
+        QStringList parts;
+        for (const QString& part : {d->manufacturer, d->model})
+            if (!part.isEmpty())
+                parts << part;
+        if (!d->android.isEmpty())
+            parts << QStringLiteral("Android %1").arg(d->android);
+        if (d->battery >= 0)
+            parts << QStringLiteral("\U0001F50B %1%").arg(d->battery);
+        if (!parts.isEmpty())
+            log(QStringLiteral("  ") + parts.join(QStringLiteral(" · ")), serial, s->color);
+    }
+    if (!recordBase.isEmpty())
+        log(QStringLiteral("Recording → %1  (close the scrcpy window to finalise)").arg(native(recordBase)), serial, s->color);
+    m_window->setStatus(QStringLiteral("connecting → %1").arg(ip), QColor(theme::kAccent));
+    updateTitle();
+    rebuildRows();
+    launch(serial, s->token);
+}
+
+AppController::Session* AppController::liveSession(const QString& serial, quint64 token)
+{
+    const auto it = m_sessions.find(serial);
+    return it != m_sessions.end() && it->second->token == token ? it->second.get() : nullptr;
+}
+
+// One attempt: (re)establish the adb connection of a wireless device, then start scrcpy.
+void AppController::launch(const QString& serial, quint64 token)
+{
+    Session* s = liveSession(serial, token);
+    if (!s)
+        return;
+    if (s->userStopped) {
+        endSession(serial);
+        return;
+    }
+    if (!s->wireless) {
+        startProcess(s);
+        return;
+    }
+    QPointer<AppController> self(this);
+    adb()->run({QStringLiteral("connect"), serial}, kAdbShortTimeoutMs, [self, serial, token](const AdbResult& r) {
+        if (!self)
+            return;
+        Session* s = self->liveSession(serial, token);
+        if (!s)
+            return;
+        const QString out = resultText(r, kAdbShortTimeoutMs);
+        self->log(QStringLiteral("adb connect %1 → %2").arg(serial, out.isEmpty() ? QStringLiteral("no output") : out),
+                  serial, s->color);
+        if (s->userStopped)
+            self->endSession(serial);
+        else
+            self->startProcess(s);
+    });
+}
+
+void AppController::startProcess(Session* s)
+{
+    SessionOptions options = s->options;
+    options.recordEnabled = !s->recordBase.isEmpty();
+    options.recordPath = recordPathForAttempt(s->recordBase, s->attempt);
+    if (options.recordEnabled && s->attempt > 0)
+        log(QStringLiteral("Recording (reconnect #%1) → %2").arg(s->attempt).arg(native(options.recordPath)), s->serial, s->color);
+
+    auto* proc = new ExternalSession(scrcpyPath(), s->serial, options, m_settings->forceWirelessAdb, this);
+    proc->setPrefixArgs(m_externalPrefix);
+    const QString serial = s->serial;
+    const quint64 token = s->token;
+    const QColor color = s->color;
+    connect(proc, &ExternalSession::log, this, [this, serial, color](const QString& line) { log(line, serial, color); });
+    connect(proc, &ExternalSession::started, this, [this, serial, token] { onSessionStarted(serial, token); });
+    connect(proc, &ExternalSession::exited, this,
+            [this, serial, token](int code, bool failedToStart) { onSessionExited(serial, token, code, failedToStart); });
+    s->proc = proc;
+    proc->start();   // a failed start may report back (and end the session) before this returns
+}
+
+void AppController::onSessionStarted(const QString& serial, quint64 token)
+{
+    Session* s = liveSession(serial, token);
+    if (!s)
+        return;
+    m_window->setStatus(QStringLiteral("connected → %1").arg(s->ip), QColor(theme::kAccent));
+    if (s->attempt == 0) {
+        if (s->wireless && !m_store->byEndpoint(serial)) {
+            const DiscoveredDevice* d = onlineDevice(serial);
+            m_store->remember(serial, d ? d->hwSerial : QString(), d ? d->model : QString(),
+                              d ? d->manufacturer : QString(), d ? d->android : QString());
+            m_store->save();
+            log(QStringLiteral("Saved %1 for auto-connect on next startup.").arg(serial), serial, s->color);
+        }
+        if (!m_shuttingDown)
+            Toast::show(QStringLiteral("Connected"), QStringLiteral("scrcpy connected to %1").arg(serial));
+    } else {
+        log(QStringLiteral("Reconnected."), serial, s->color);
+    }
+    updateTitle();
+    rebuildRows();
+}
+
+// The reconnect policy: wireless only, at most kMaxReconnects tries kReconnectDelayMs apart, never
+// after a user stop or a clean exit (code 0: the scrcpy window was closed).
+void AppController::onSessionExited(const QString& serial, quint64 token, int code, bool failedToStart)
+{
+    Session* s = liveSession(serial, token);
+    if (!s)
+        return;
+    if (s->proc) {
+        s->proc->deleteLater();   // we are inside its signal
+        s->proc.clear();
+    }
+    if (failedToStart) {
+        log(QStringLiteral("ERROR: '%1' could not be started. Is scrcpy installed and on PATH, or is its path set in "
+                           "Settings?").arg(scrcpyPath()), serial, s->color);
+        endSession(serial);
+        return;
+    }
+    log(QStringLiteral("scrcpy exited (code %1)").arg(code), serial, s->color);
+    if (s->userStopped || code == 0 || !s->autoReconnect || m_shuttingDown) {
+        endSession(serial);
+        return;
+    }
+    if (s->attempt >= kMaxReconnects) {
+        log(QStringLiteral("Auto-reconnect: gave up after %1 attempt(s).").arg(kMaxReconnects), serial, s->color);
+        endSession(serial);
+        return;
+    }
+    ++s->attempt;
+    m_window->setStatus(QStringLiteral("reconnecting → %1").arg(s->ip), QColor(theme::kWarn));
+    log(QStringLiteral("Connection dropped — reconnecting (attempt %1/%2)…").arg(s->attempt).arg(kMaxReconnects),
+        serial, s->color);
+    QTimer::singleShot(kReconnectDelayMs, this, [this, serial, token] { launch(serial, token); });
+}
+
+void AppController::disconnectSession(const QString& serial)
+{
+    QString key = serial;
+    if (!m_sessions.count(key))
+        key = serialFor(serial);
+    const auto it = m_sessions.find(key);
+    if (it == m_sessions.end())
+        return;
+    Session* s = it->second.get();
+    s->userStopped = true;
+    if (s->proc && s->proc->isRunning())
+        s->proc->stop();   // graceful; exited() then ends the session
+    else if (!s->proc)
+        endSession(key);   // between attempts: nothing to wait for
+}
+
+void AppController::endSession(const QString& serial)
+{
+    const auto it = m_sessions.find(serial);
+    if (it == m_sessions.end())
+        return;
+    const QString ip = it->second->ip;
+    if (ExternalSession* proc = it->second->proc) {
+        disconnect(proc, nullptr, this, nullptr);
+        proc->deleteLater();
+    }
+    m_sessions.erase(it);
+
+    updateTitle();
+    const int n = int(m_sessions.size());
+    if (n == 0)
+        m_window->setStatus(QStringLiteral("idle"), QColor(theme::kMuted));
+    else
+        m_window->setStatus(QStringLiteral("%1 device(s) connected").arg(n), QColor(theme::kAccent));
+    if (n == 0 && !m_shuttingDown)
+        Toast::show(QStringLiteral("Disconnected"), QStringLiteral("%1 disconnected").arg(ip));
+    rebuildRows();
+    if (m_shuttingDown && m_sessions.empty())
+        finishShutdown();
+}
+
+void AppController::updateTitle()
+{
+    const int n = int(m_sessions.size());
+    m_window->setTitleForSessions(n, n == 1 ? m_sessions.begin()->second->ip : QString());
+}
+
+// ── device actions ───────────────────────────────────────────────────────────
+
+void AppController::takeAdbScreenshot(const QString& serial)
+{
+    const QString target = serialFor(serial);
+    if (target.isEmpty()) {
+        log(QStringLiteral("ERROR: select a device first to take a screenshot."));
+        return;
+    }
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+    const QString name = QStringLiteral("screenshot-%1-%2.png").arg(QString(target).replace(QLatin1Char(':'), QLatin1Char('-')), stamp);
+    const QString dir = m_settings->screenshotDir.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+        : m_settings->screenshotDir;
+    const QString path = QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Save screenshot to…"),
+                                                      QDir(dir).filePath(name), QStringLiteral("PNG image (*.png)"));
+    if (!path.isEmpty())
+        saveAdbScreenshot(target, path);
+}
+
+// AdbClient normalises line endings, so the PNG comes through a raw QProcess of the same adb.
+void AppController::saveAdbScreenshot(const QString& serial, const QString& path)
+{
+    const QString target = serialFor(serial);
+    log(QStringLiteral("Capturing screenshot from %1 …").arg(target));
+    auto* proc = new QProcess(this);
+    proc->setProgram(adb()->program());
+    proc->setArguments(adb()->prefixArgs()
+                       + QStringList{QStringLiteral("-s"), target, QStringLiteral("exec-out"), QStringLiteral("screencap"),
+                                     QStringLiteral("-p")});
+    hideConsoleWindow(proc);
+    QTimer::singleShot(kScreencapTimeoutMs, proc, [proc] { proc->kill(); });
+
+    connect(proc, &QProcess::finished, this, [this, proc, path](int code, QProcess::ExitStatus status) {
+        const QByteArray png = proc->readAllStandardOutput();
+        const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+        proc->deleteLater();
+        if (status != QProcess::NormalExit || code != 0 || !png.startsWith("\x89PNG")) {
+            log(QStringLiteral("ERROR: screencap failed: %1")
+                    .arg(!err.isEmpty() ? err : status != QProcess::NormalExit ? QStringLiteral("timed out") : QStringLiteral("no image data")));
+            return;
+        }
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(png) != png.size() || !file.commit()) {
+            log(QStringLiteral("ERROR saving screenshot: %1").arg(file.errorString()));
+            return;
+        }
+        log(QStringLiteral("Screenshot saved → %1  (%2 KB)").arg(native(path)).arg(png.size() / 1024));
+        Toast::show(QStringLiteral("Screenshot saved"), native(path));
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;   // timeouts and crashes end in finished()
+        log(QStringLiteral("ERROR: screencap failed: adb failed to start (%1)").arg(proc->errorString()));
+        proc->deleteLater();
+    });
+    proc->start();
+}
+
+void AppController::forgetDevice(const QString& id)
+{
+    std::optional<DeviceRecord> r = m_store->byId(id);
+    if (!r)
+        r = m_store->byEndpoint(id);
+    if (!r) {
+        log(QStringLiteral("%1 is not a remembered device.").arg(id));
+        return;
+    }
+    m_store->forget(r->id);
+    m_store->save();
+    log(QStringLiteral("Forgot %1 (removed from auto-connect list).").arg(r->displayName()));
+    rebuildRows();
+}
+
+void AppController::renameDevice(const QString& id)
+{
+    std::optional<DeviceRecord> r = m_store->byId(id);
+    if (!r)
+        r = m_store->byEndpoint(id);
+    if (!r) {
+        log(QStringLiteral("Only remembered devices can be renamed; %1 is not one yet.").arg(id));
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(m_window.get(), QStringLiteral("Rename device"),
+                                               QStringLiteral("Nickname (empty = model name):"), QLineEdit::Normal,
+                                               r->nickname, &ok).trimmed();
+    if (!ok)
+        return;
+    m_store->rename(r->id, name);
+    m_store->save();
+    log(name.isEmpty() ? QStringLiteral("Cleared the nickname of %1.").arg(r->id)
+                       : QStringLiteral("Renamed %1 → %2").arg(r->displayName(), name));
+    rebuildRows();
+}
+
+void AppController::disconnectAdb(const QString& serial)
+{
+    const QString target = serialFor(serial);
+    if (target.isEmpty())
+        return;
+    log(QStringLiteral("Disconnecting ADB for %1 …").arg(target));
+    // Stop a live session first so the drop it causes does not trigger auto-reconnect.
+    disconnectSession(target);
+    QPointer<AppController> self(this);
+    adb()->run({QStringLiteral("disconnect"), target}, kAdbShortTimeoutMs, [self](const AdbResult& r) {
+        if (!self)
+            return;
+        const QString out = resultText(r, kAdbShortTimeoutMs);
+        self->log(QStringLiteral("  → %1").arg(out.isEmpty() ? QStringLiteral("disconnected") : out));
+        self->detect();
+    });
+}
+
+// USB -> Wi-Fi: read the device's Wi-Fi address, `adb tcpip 5555`, then `adb connect ip:5555`.
+void AppController::switchToTcpip(const QString& serial)
+{
+    const QString target = serialFor(serial);
+    if (target.isEmpty())
+        return;
+    if (SessionOptions::isWirelessSerial(target)) {
+        log(QStringLiteral("%1 is already connected over Wi-Fi.").arg(target));
+        return;
+    }
+    log(QStringLiteral("Switching %1 to TCP/IP (adb tcpip %2)…").arg(target).arg(kTcpipPort));
+    QPointer<AppController> self(this);
+    adb()->run({QStringLiteral("-s"), target, QStringLiteral("shell"), QStringLiteral("ip"), QStringLiteral("route")},
+               kAdbShortTimeoutMs, [self, target](const AdbResult& route) {
+        if (!self)
+            return;
+        static const QRegularExpression kSrc(QStringLiteral(R"(\bsrc\s+(\d+\.\d+\.\d+\.\d+))"));
+        QString ip;
+        for (const QString& line : route.stdOut.split(QLatin1Char('\n'))) {
+            const QRegularExpressionMatch m = kSrc.match(line);
+            if (m.hasMatch() && (ip.isEmpty() || line.contains(QLatin1String("wlan"))))
+                ip = m.captured(1);
+        }
+        self->adb()->run({QStringLiteral("-s"), target, QStringLiteral("tcpip"), QString::number(kTcpipPort)},
+                         kAdbShortTimeoutMs, [self, ip](const AdbResult& r) {
+            if (!self)
+                return;
+            const QString out = resultText(r, kAdbShortTimeoutMs);
+            self->log(QStringLiteral("  → %1").arg(out.isEmpty() ? QStringLiteral("(done)") : out));
+            if (!r.ok())
+                return;
+            if (ip.isEmpty()) {
+                self->log(QStringLiteral("Could not read the device's Wi-Fi address; enter it under MANUAL CONNECTION."));
+                return;
+            }
+            const QString endpoint = QStringLiteral("%1:%2").arg(ip).arg(kTcpipPort);
+            QTimer::singleShot(2000, self, [self, endpoint] {   // adbd restarts in TCP mode first
+                self->adb()->run({QStringLiteral("connect"), endpoint}, kAdbShortTimeoutMs, [self, endpoint](const AdbResult& c) {
+                    if (!self)
+                        return;
+                    self->log(QStringLiteral("adb connect %1 → %2").arg(endpoint, resultText(c, kAdbShortTimeoutMs)));
+                    self->detect();
+                });
+            });
+        });
+    });
+}
+
+void AppController::copyConnectCommand(const QString& serial)
+{
+    QString target = serialFor(serial);
+    if (const std::optional<DeviceRecord> r = m_store->byId(serial.trimmed()); r && !r->endpoints.isEmpty())
+        target = r->endpoints.first();
+    if (target.isEmpty())
+        return;
+    QGuiApplication::clipboard()->setText(QStringLiteral("adb connect %1").arg(target));
+    log(QStringLiteral("Copied: adb connect %1").arg(target));
+}
+
+} // namespace sp::ui

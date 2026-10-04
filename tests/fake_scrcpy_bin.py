@@ -1,10 +1,13 @@
 """Stand-in scrcpy binary for ExternalSession tests: python fake_scrcpy_bin.py <scrcpy cli args...>
 Prints three lines, then idles up to 30 s without a window. Exits 0 on SIGTERM (POSIX) or on the
-WM_CLOSE thread message QProcess::terminate() posts (Windows). Env FAKE_SCRCPY_IGNORE_TERM=1 ignores both."""
+WM_CLOSE thread message QProcess::terminate() posts (Windows). Env FAKE_SCRCPY_IGNORE_TERM=1 ignores both;
+env FAKE_SCRCPY_EXIT=<code> exits with that code right after the three lines (a dropped connection)."""
 import os, signal, sys, time
 
 for line in ("scrcpy 3.3.4 (fake)", "INFO: args: " + " ".join(sys.argv[1:]), "INFO: Renderer: fake"):
     print(line, flush=True)
+if os.environ.get("FAKE_SCRCPY_EXIT"):
+    sys.exit(int(os.environ["FAKE_SCRCPY_EXIT"]))
 ignore = os.environ.get("FAKE_SCRCPY_IGNORE_TERM") == "1"
 if os.name != "nt":
     signal.signal(signal.SIGTERM, signal.SIG_IGN if ignore else (lambda *_: sys.exit(0)))
