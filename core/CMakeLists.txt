@@ -4,7 +4,15 @@ add_library(scrcpy_core STATIC
     include/sp/Version.h
     include/sp/VideoFrame.h
     src/SessionOptions.cpp
+    include/sp/protocol/Constants.h
+    include/sp/protocol/ControlMessage.h
+    include/sp/protocol/DeviceMessage.h
+    include/sp/protocol/FrameHeader.h
     src/VideoFrame.cpp
+    src/protocol/Constants.cpp
+    src/protocol/ControlMessage.cpp
+    src/protocol/DeviceMessage.cpp
+    src/protocol/FrameHeader.cpp
 )
 target_include_directories(scrcpy_core PUBLIC include)
 target_link_libraries(scrcpy_core PUBLIC Qt6::Core Qt6::Network Qt6::Concurrent FFmpeg::FFmpeg)
