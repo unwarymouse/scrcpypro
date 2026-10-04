@@ -34,3 +34,4 @@ function(sp_add_test name)
 endfunction()
 
 sp_add_test(smoke_test smoke_test.cpp)
+sp_add_test(socket_test socket_test.cpp)
