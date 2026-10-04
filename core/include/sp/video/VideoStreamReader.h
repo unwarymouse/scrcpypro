@@ -3,7 +3,6 @@
 #include "sp/net/Socket.h"
 #include "sp/protocol/FrameHeader.h"
 
-#include <QMetaType>
 #include <QObject>
 #include <QString>
 
@@ -60,6 +59,3 @@ private:
 };
 
 } // namespace sp
-
-Q_DECLARE_METATYPE(sp::proto::CodecMeta)
-Q_DECLARE_METATYPE(sp::proto::Packet)

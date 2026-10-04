@@ -5,6 +5,7 @@
 #include "sp/protocol/Constants.h"
 
 #include <QByteArray>
+#include <QMetaType>
 
 namespace sp::proto {
 
@@ -29,3 +30,7 @@ private:
 };
 
 } // namespace sp::proto
+
+// Queued signals carry these (VideoStreamReader registers them with qRegisterMetaType).
+Q_DECLARE_METATYPE(sp::proto::CodecMeta)
+Q_DECLARE_METATYPE(sp::proto::Packet)

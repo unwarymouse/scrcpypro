@@ -6,9 +6,7 @@
 
 #include <QDeadlineTimer>
 #include <QFile>
-#include <QHostAddress>
 #include <QProcess>
-#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtEndian>
@@ -24,15 +22,6 @@ namespace {
 const QString kFixture = QStringLiteral(TESTS_DIR "/fixtures/scrcpy-3.3.4-h264-480p.bin");
 constexpr int kFixturePackets = 85, kFixtureConfigs = 3;
 
-// A loopback port that is free right now (bound by the OS, then released).
-quint16 freePort()
-{
-    QTcpServer probe;
-    if (!probe.listen(QHostAddress::LocalHost, 0))
-        return 0;
-    return probe.serverPort();
-}
-
 // tests/fake_scrcpy_server.py as a child process; killed on destruction.
 class FakeServer
 {
@@ -45,25 +34,26 @@ public:
         }
     }
 
-    // Starts the server and waits for its "listening" line.
+    // Starts the server on port 0 (the OS picks a free one) and reads the bound port from its
+    // "listening on <port>" line.
     bool start(const QString& fixture, const QStringList& flags)
     {
-        port = freePort();
-        if (port == 0)
-            return false;
         m_process.setWorkingDirectory(QStringLiteral(TESTS_DIR));
         m_process.start(QStringLiteral("python"),
-                        QStringList{QStringLiteral(TESTS_DIR "/fake_scrcpy_server.py"), QString::number(port), fixture} + flags);
+                        QStringList{QStringLiteral(TESTS_DIR "/fake_scrcpy_server.py"), QStringLiteral("0"), fixture} + flags);
         if (!m_process.waitForStarted(5000))
             return false;
+        const QByteArray marker = "fake_scrcpy_server: listening on ";
         QByteArray out;
         QDeadlineTimer deadline(5000);
-        while (!out.contains("fake_scrcpy_server: listening on")) {
+        while (!out.contains(marker) || !out.mid(out.indexOf(marker)).contains('\n')) {
             if (deadline.hasExpired() || !m_process.waitForReadyRead(int(deadline.remainingTime())))
                 return false;
             out += m_process.readAllStandardOutput();
         }
-        return true;
+        const qsizetype at = out.indexOf(marker) + marker.size();
+        port = quint16(out.mid(at, out.indexOf('\n', at) - at).trimmed().toUInt());
+        return port != 0;
     }
 
     // Connects the video socket like ServerDeployer: dummy byte (forward mode), then, unless
@@ -362,14 +352,29 @@ void StreamReaderTest::fake_server_control_channel()
         + proto::setClipboard(0, true, QStringLiteral("no ack")) + proto::injectKeycode(proto::KeyAction::Down, 4, 0, 0);
     QVERIFY(control.sendAll(sent.constData(), int(sent.size())));
 
-    // ACK_CLIPBOARD for seq 7 right away; no ACK for seq 0; CLIPBOARD ~500 ms after the connection.
-    QByteArray ack(9, Qt::Uninitialized);
-    QVERIFY(control.recvAll(ack.data(), int(ack.size()), 2000));
-    QCOMPARE(ack, QByteArray::fromHex("010000000000000007"));
-    const QByteArray text = clipText.toUtf8();
-    QByteArray clip(5 + text.size(), Qt::Uninitialized);
-    QVERIFY(control.recvAll(clip.data(), int(clip.size()), 2000));
-    QCOMPARE(clip, QByteArray::fromHex("0000000006") + text);
+    // One ACK_CLIPBOARD (seq 7; none for seq 0) and one CLIPBOARD (~500 ms after the connection),
+    // in either order: read device messages and dispatch on the type byte.
+    QList<quint64> acks;
+    QList<QByteArray> clips;
+    while (acks.size() + clips.size() < 2) {
+        quint8 type = 0xff;
+        QVERIFY(control.recvAll(&type, 1, 2000));
+        if (type == quint8(proto::DeviceMsgType::AckClipboard)) {
+            uchar seq[8];
+            QVERIFY(control.recvAll(seq, 8, 2000));
+            acks.append(qFromBigEndian<quint64>(seq));
+        } else if (type == quint8(proto::DeviceMsgType::Clipboard)) {
+            uchar len[4];
+            QVERIFY(control.recvAll(len, 4, 2000));
+            QByteArray text(qFromBigEndian<quint32>(len), Qt::Uninitialized);
+            QVERIFY(control.recvAll(text.data(), int(text.size()), 2000));
+            clips.append(text);
+        } else {
+            QFAIL(qPrintable(QStringLiteral("unexpected device message type %1").arg(type)));
+        }
+    }
+    QCOMPARE(acks, QList<quint64>{7});
+    QCOMPARE(clips, QList<QByteArray>{clipText.toUtf8()});
     char extra = 0;
     QCOMPARE(control.recvSome(&extra, 1, 300), -1);  // timeout: nothing else was sent
 
@@ -380,6 +385,7 @@ void StreamReaderTest::fake_server_control_channel()
 
     video.close();  // the server exits once the video peer is gone, control still open
     QVERIFY(server.exitsCleanly(5000));
+    QCOMPARE(control.recvSome(&extra, 1, 2000), 0);  // ...and closes the control socket too: EOF
 }
 
 QTEST_GUILESS_MAIN(StreamReaderTest)

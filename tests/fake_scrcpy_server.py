@@ -3,7 +3,8 @@
   python fake_scrcpy_server.py <port> <fixture> [--forward] [--control] [--rate N]
          [--send-clipboard TEXT] [--dump-control PATH] [--exit-after N]
 
-Listens on 127.0.0.1:<port> and prints "fake_scrcpy_server: listening on <port>" once ready.
+Listens on 127.0.0.1:<port> (0 = any free port) and prints "fake_scrcpy_server: listening on
+<port>" with the bound port once ready.
 The first connection is the video socket: --forward writes the dummy byte 0x00 first, then the
 fixture is streamed from byte 0 (64-byte device name + 12-byte codec meta + 12-byte-header
 packets), paced at --rate packets/s (config packets go out immediately; rate <= 0 = unpaced).
@@ -90,6 +91,14 @@ class Control:
             except OSError:
                 pass
 
+    def close(self):
+        with self.lock:
+            try:
+                self.conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.conn.close()
+
     def send_clipboard_later(self, text):
         time.sleep(0.5)
         payload = text.encode("utf-8")
@@ -148,10 +157,12 @@ def main(argv):
     with open(args.fixture, "rb") as f:
         data = f.read()
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    control = None
     try:
         listener.bind(("127.0.0.1", args.port))
         listener.listen(2)
-        print("fake_scrcpy_server: listening on %d" % args.port, flush=True)
+        port = listener.getsockname()[1]  # the real one when <port> is 0
+        print("fake_scrcpy_server: listening on %d" % port, flush=True)
         listener.settimeout(30)
         video, _ = listener.accept()
         video.settimeout(None)
@@ -175,6 +186,8 @@ def main(argv):
         pass  # the client went away mid-stream
     finally:
         video.close()
+        if control is not None:  # a dying server closes both sockets: the control peer sees EOF
+            control.close()
     return 0
 
 
