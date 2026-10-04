@@ -142,7 +142,10 @@ private slots:
         QCOMPARE(capture.meta.codecId, proto::kCodecH264);
         QVERIFY2(decodeAll(capture, &frames, &error), qPrintable(error));
 
-        QVERIFY2(frames.size() >= 30, qPrintable(QString::number(frames.size())));
+        const auto configs = std::count_if(capture.packets.cbegin(), capture.packets.cend(),
+                                           [](const proto::Packet& p) { return p.header.config; });
+        QCOMPARE(configs, 3);   // initial + two rotations (packets 0, 13, 67)
+        QCOMPARE(frames.size(), 82);
         const QSize metaSize(int(capture.meta.width), int(capture.meta.height));
         QCOMPARE(frames.first().size(), metaSize);
         QCOMPARE(frames.first().ptsUs, capture.packets.at(1).header.ptsUs);   // packet 0 is CONFIG
@@ -152,16 +155,24 @@ private slots:
                 return;
         }
 
-        // A second CONFIG packet means the device was rotated: a later frame has swapped sizes.
-        const auto configs = std::count_if(capture.packets.cbegin(), capture.packets.cend(),
-                                           [](const proto::Packet& p) { return p.header.config; });
-        if (configs >= 2) {
-            const QSize rotated = metaSize.transposed();
-            const auto firstOriginal = std::find_if(frames.cbegin(), frames.cend(),
-                                                    [&](const VideoFrame& f) { return f.size() == metaSize; });
-            QVERIFY(firstOriginal != frames.cend());
-            QVERIFY(std::any_of(firstOriginal, frames.cend(), [&](const VideoFrame& f) { return f.size() == rotated; }));
+        // Runs of equal frame sizes, e.g. "216x480*12 480x216*53 216x480*17".
+        QStringList runs;
+        QSize runSize;
+        int runLength = 0;
+        const auto closeRun = [&] {
+            if (runLength > 0)
+                runs << QStringLiteral("%1x%2*%3").arg(runSize.width()).arg(runSize.height()).arg(runLength);
+        };
+        for (const VideoFrame& f : frames) {
+            if (f.size() != runSize) {
+                closeRun();
+                runSize = f.size();
+                runLength = 0;
+            }
+            ++runLength;
         }
+        closeRun();
+        QCOMPARE(runs.join(u' '), QStringLiteral("216x480*12 480x216*53 216x480*17"));
     }
 
     void decode_h265_fixture()
@@ -172,13 +183,21 @@ private slots:
         QVERIFY2(loadCapture("scrcpy-3.3.4-h265-480p.bin", &capture, &error), qPrintable(error));
         QCOMPARE(capture.meta.codecId, proto::kCodecH265);
         QVERIFY2(decodeAll(capture, &frames, &error), qPrintable(error));
-        QVERIFY(frames.size() >= 1);
+        QCOMPARE(frames.size(), 11);
         QCOMPARE(frames.first().size(), QSize(216, 480));
         for (const VideoFrame& f : frames) {
             verifyLayout(f);
             if (QTest::currentTestFailed())
                 return;
         }
+        const QImage image = Decoder::toImage(frames.first());
+        QVERIFY(!image.isNull());
+        QCOMPARE(image.size(), QSize(216, 480));
+        QSet<QRgb> colours;   // a real screen, not a blank conversion
+        for (int y = 0; y < image.height(); y += 8)
+            for (int x = 0; x < image.width(); x += 8)
+                colours.insert(image.pixel(x, y));
+        QVERIFY(colours.size() > 1);
     }
 
     void decode_av1_rejected()

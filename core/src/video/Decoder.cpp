@@ -116,25 +116,43 @@ bool Decoder::decode(const proto::Packet& merged, const std::function<void(const
     if (merged.header.keyFrame)
         m_packet->flags |= AV_PKT_FLAG_KEY;
 
+    // Emits every frame the decoder has ready; false on a receive or conversion error.
+    const auto receiveFrames = [&]() {
+        for (;;) {
+            const int rr = avcodec_receive_frame(m_ctx, m_frame);
+            if (rr == AVERROR(EAGAIN) || rr == AVERROR_EOF)
+                return true;
+            if (rr < 0) {
+                setError(error, avError("avcodec_receive_frame", rr));
+                return false;
+            }
+            const bool ok = emitFrame(onFrame, error);
+            av_frame_unref(m_frame);
+            if (!ok)
+                return false;
+        }
+    };
+
     r = avcodec_send_packet(m_ctx, m_packet);
+    if (r == AVERROR(EAGAIN)) {
+        // Output is full: drain it, then resend the same packet once.
+        if (!receiveFrames()) {
+            av_packet_unref(m_packet);
+            return false;
+        }
+        r = avcodec_send_packet(m_ctx, m_packet);
+        if (r == AVERROR(EAGAIN)) {
+            av_packet_unref(m_packet);
+            setError(error, QStringLiteral("avcodec_send_packet: decoder still refuses input after draining"));
+            return false;
+        }
+    }
     av_packet_unref(m_packet);
-    if (r < 0 && r != AVERROR(EAGAIN)) {
+    if (r < 0) {
         setError(error, avError("avcodec_send_packet", r));
         return false;
     }
-    for (;;) {
-        r = avcodec_receive_frame(m_ctx, m_frame);
-        if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
-            return true;
-        if (r < 0) {
-            setError(error, avError("avcodec_receive_frame", r));
-            return false;
-        }
-        const bool ok = emitFrame(onFrame, error);
-        av_frame_unref(m_frame);
-        if (!ok)
-            return false;
-    }
+    return receiveFrames();
 }
 
 bool Decoder::emitFrame(const std::function<void(const VideoFrame&)>& onFrame, QString* error)
@@ -161,7 +179,13 @@ bool Decoder::emitFrame(const std::function<void(const VideoFrame&)>& onFrame, Q
             setError(error, avError("av_frame_get_buffer", r));
             return false;
         }
-        sws_scale(m_sws, m_frame->data, m_frame->linesize, 0, height, m_converted->data, m_converted->linesize);
+        const int scaled =
+            sws_scale(m_sws, m_frame->data, m_frame->linesize, 0, height, m_converted->data, m_converted->linesize);
+        if (scaled != height) {
+            av_frame_unref(m_converted);
+            setError(error, QStringLiteral("sws_scale to yuv420p wrote %1 of %2 rows").arg(scaled).arg(height));
+            return false;
+        }
         yuv = m_converted;
     }
 
@@ -235,7 +259,9 @@ QImage Decoder::toImage(const VideoFrame& frame)
                 std::memcpy(src->data[i] + qsizetype(y) * src->linesize[i], plane + qsizetype(y) * frame.strides[i],
                             size_t(rowBytes[i]));
         }
-        sws_scale(sws, src->data, src->linesize, 0, height, dst->data, dst->linesize);
+        ok = sws_scale(sws, src->data, src->linesize, 0, height, dst->data, dst->linesize) == height;
+    }
+    if (ok) {
         for (int y = 0; y < height; ++y)
             std::memcpy(image.scanLine(y), dst->data[0] + qsizetype(y) * dst->linesize[0], size_t(width) * 4);
     }
