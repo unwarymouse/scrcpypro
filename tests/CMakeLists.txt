@@ -33,7 +33,13 @@ function(sp_add_test name)
         target_link_libraries(${name} PRIVATE scrcpy_ui)
     endif()
     target_compile_definitions(${name} PRIVATE TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME ${name} COMMAND ${name})
+    # QtTest writes its log to a file under the build tree. Two reasons: on this machine a QtTest
+    # exe whose stdout is a pipe (ctest) prints nothing at all, so failures were invisible; and
+    # discovery_test fails only when QtTest writes to that pipe (3/3 repro, cause not yet understood;
+    # see .superpowers/sdd/progress.md). Read build/<preset>/Testing/logs/<name>.txt after a failure.
+    set(_log_dir "${CMAKE_BINARY_DIR}/Testing/logs")
+    file(MAKE_DIRECTORY "${_log_dir}")
+    add_test(NAME ${name} COMMAND ${name} -o "${_log_dir}/${name}.txt,txt")
     set_tests_properties(${name} PROPERTIES TIMEOUT 120 ENVIRONMENT "${SP_TEST_ENVIRONMENT}")
     add_dependencies(test_all ${name})
 endfunction()
