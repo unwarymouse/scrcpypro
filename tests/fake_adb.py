@@ -34,6 +34,9 @@ MDNS = (
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-pairing._tcp\t192.168.1.190:37001\n"
 )
 
+# Not a real image: the PNG signature plus every byte value (CR/LF included) four times.
+SCREENCAP_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
 GETPROP = {
     "ro.product.manufacturer": "Google",
     "ro.build.version.release": "16",
@@ -109,6 +112,18 @@ def main(argv):
         return 0
     if args == ["mdns", "services"]:
         return out(MDNS)
+    if args in (["kill-server"], ["start-server"]):
+        return 0
+    if cmd == "tcpip" and len(args) == 2:
+        return out("restarting in TCP mode port: " + args[1])
+    if cmd == "disconnect" and len(args) == 2:
+        return out("disconnected " + args[1])
+    if args == ["shell", "ip", "route"]:
+        return out("192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.190")
+    if args == ["exec-out", "screencap", "-p"]:
+        sys.stdout.buffer.write(SCREENCAP_PNG)  # binary: CR/LF bytes must arrive untouched
+        sys.stdout.buffer.flush()
+        return 0
     if cmd == "shell" and len(args) >= 3 and args[1].startswith("CLASSPATH=") and args[2] == "app_process":
         if scenario == "servercrash":
             return out("[server] ERROR: boom", 1, err=True)

@@ -77,6 +77,21 @@ AdbClient::AdbClient(QString program, QStringList prefixArgs, QObject* parent)
 {
 }
 
+AdbClient::~AdbClient()
+{
+    // run()'s processes are our children; reap them here instead of letting ~QObject destroy them
+    // while running ("Destroyed while process is still running"). Disconnect first: no callback
+    // may reach an owner that is itself being destroyed.
+    const QList<QProcess*> procs = findChildren<QProcess*>(Qt::FindDirectChildrenOnly);
+    for (QProcess* proc : procs) {
+        disconnect(proc, nullptr, this, nullptr);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(kReapAfterKillMs);
+        }
+    }
+}
+
 QString AdbClient::locateBundledAdb()
 {
 #ifdef Q_OS_WIN

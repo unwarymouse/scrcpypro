@@ -1,7 +1,9 @@
+#include "sp/Settings.h"
 #include "sp/Version.h"
+#include "sp/ui/AppController.h"
+#include "sp/ui/Theme.h"
 
 #include <QApplication>
-#include <QMainWindow>
 
 #include <cstdio>
 #include <cstring>
@@ -19,10 +21,17 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("scrcpy pro"));
     QApplication::setOrganizationName(QStringLiteral("scrcpy_pro"));
+    QApplication::setWindowIcon(sp::ui::theme::appIcon());
+    // Closing the window starts AppController::shutdown(), which lets running scrcpy windows close
+    // gracefully (finalising recordings) before it reports shutdownFinished; the tray also hides
+    // the window. So the last window closing must not end the event loop by itself.
+    QApplication::setQuitOnLastWindowClosed(false);
+    app.setStyleSheet(sp::ui::theme::stylesheet());
 
-    QMainWindow window;   // replaced by sp::ui::MainWindow in T15
-    window.setWindowTitle(QStringLiteral("scrcpy pro"));
-    window.show();
+    sp::ui::AppController controller(sp::Settings::defaultDir());
+    QObject::connect(&controller, &sp::ui::AppController::shutdownFinished, &app, &QCoreApplication::quit,
+                     Qt::QueuedConnection);
+    controller.startup();
 
     return app.exec();
 }

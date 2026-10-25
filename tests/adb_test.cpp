@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
@@ -182,6 +183,23 @@ private slots:
         QVERIFY(got.timedOut);
         QVERIFY(!got.ok());
         QVERIFY2(t.elapsed() < 2000, qPrintable(QString::number(t.elapsed())));
+    }
+
+    void destroying_client_reaps_running_commands()
+    {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("Destroyed while process")));
+        qputenv("FAKE_ADB_SCENARIO", "offline");   // `connect` sleeps 10 s
+        auto adb = std::unique_ptr<sp::AdbClient>(makeFake());
+        bool called = false;
+        adb->run({"connect", "1.2.3.4:5555"}, 0, [&](sp::AdbResult) { called = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(adb->findChild<QProcess*>() && adb->findChild<QProcess*>()->state() == QProcess::Running,
+                                 5000);
+        QElapsedTimer t;
+        t.start();
+        adb.reset();
+        QVERIFY2(t.elapsed() < 3000, qPrintable(QString::number(t.elapsed())));
+        QTest::qWait(50);
+        QVERIFY(!called);
     }
 
     void run_sync_timeout()

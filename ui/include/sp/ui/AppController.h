@@ -1,0 +1,137 @@
+#pragma once
+
+#include "sp/Discovery.h"
+#include "sp/SessionOptions.h"
+
+#include <QColor>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+#include <map>
+#include <memory>
+
+namespace sp {
+class AdbClient;
+class DeviceStore;
+class ExternalSession;
+class Settings;
+} // namespace sp
+
+namespace sp::ui {
+
+class Fonts;
+class MainWindow;
+class SettingsDialog;
+class TrayController;
+
+// Wires the application together (the retired Python launcher's App class minus its widgets):
+// owns Settings (<configDir>/settings.json), DeviceStore (<configDir>/devices.json), the fonts,
+// the main window, the AdbClient, Discovery and the mirroring sessions.
+//
+// Sessions run in external-window mode: a stock scrcpy per device, its output in the console under
+// the session colour, auto-reconnect for wireless devices (3 tries, 2 s apart; never after a user
+// stop or exit code 0). The slots that take a serial also accept a device-store id or an endpoint.
+class AppController : public QObject {
+    Q_OBJECT
+public:
+    explicit AppController(const QString& configDir, QObject* parent = nullptr);
+    ~AppController() override;
+
+    // Tests inject a fake (call before startup(); not owned, must outlive the controller). Default:
+    // Settings::adbPathOverride, else AdbClient::locateBundledAdb() (else adb next to scrcpy).
+    void setAdbClient(AdbClient* adb);
+    // Arguments put before the scrcpy CLI args, e.g. {"fake_scrcpy_bin.py"} with scrcpy path "python".
+    void setExternalPrefixArgsForTests(const QStringList& prefixArgs);
+    // Asks for the recording file when a connect has recording on (`suggested` = default path);
+    // "" cancels the connect. Default: a QFileDialog. Tests replace it.
+    void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);
+
+    MainWindow* window();
+    Settings* settings();
+    DeviceStore* store();
+    bool hasSession(const QString& serial) const;
+
+    // Show the window; log the adb/scrcpy/server paths; if settings.restartAdbOnLaunch:
+    // kill-server/start-server (async) and `adb tcpip <port>` for the last known device when
+    // forceWirelessAdb; import the Python launcher's known devices on first run; then Detect.
+    void startup();
+    // Stop every session (graceful), save settings and store; shutdownFinished() once all
+    // sessions have exited (at most ~4 s). main() quits the application on it.
+    void shutdown();
+
+public slots:
+    void detect();
+    void connectTo(const QString& idOrEndpoint, bool external);
+    void disconnectSession(const QString& serial);
+    void takeAdbScreenshot(const QString& serial);   // asks for the file, then saveAdbScreenshot()
+    void saveAdbScreenshot(const QString& serial, const QString& path);   // `adb exec-out screencap -p`, raw bytes
+    void forgetDevice(const QString& id);
+    void renameDevice(const QString& id);
+    void disconnectAdb(const QString& serial);
+    void switchToTcpip(const QString& serial);
+    void copyConnectCommand(const QString& serial);
+
+signals:
+    void detectFinished();     // a Detect pass ended and the sidebar rows were rebuilt
+    void shutdownFinished();
+
+private:
+    struct Session;
+
+    AdbClient* adb();
+    Discovery* discovery();
+    void log(const QString& text, const QString& prefix = {}, const QColor& color = {});
+    void logPaths();
+    void importLegacyDevices();
+    void restartAdbServer();
+    void enableTcpipForLastDevice();
+    void onDiscoveryFinished(const QList<DiscoveredDevice>& online, const QStringList& unreachable);
+    void rebuildRows();
+    void onDeviceAction(const QString& id, const QString& action);
+    void openSettings();
+    void applySettings();
+
+    QString scrcpyPath() const;
+    QString serialFor(const QString& idOrSerial) const;
+    const DiscoveredDevice* onlineDevice(const QString& serial) const;
+    SessionOptions optionsFor(const QString& idOrSerial, const QString& serial) const;
+
+    Session* liveSession(const QString& serial, quint64 token);
+    void launch(const QString& serial, quint64 token);
+    void startProcess(Session* s);
+    void onSessionStarted(const QString& serial, quint64 token);
+    void onSessionExited(const QString& serial, quint64 token, int code, bool failedToStart);
+    void endSession(const QString& serial);
+    void updateTitle();
+    void finishShutdown();
+
+    QString m_configDir;
+    bool m_storeExisted = false;     // devices.json was there at construction: no legacy import
+    QStringList m_startupNotes;      // logged by startup() (settings import, unreadable files)
+    std::unique_ptr<Settings> m_settings;
+    std::unique_ptr<DeviceStore> m_store;
+    std::unique_ptr<Fonts> m_fonts;
+    std::unique_ptr<AdbClient> m_ownedAdb;
+    AdbClient* m_adb = nullptr;
+    std::unique_ptr<Discovery> m_discovery;
+    std::unique_ptr<MainWindow> m_window;   // after the objects it points at: destroyed first
+    TrayController* m_tray = nullptr;
+    QPointer<SettingsDialog> m_settingsDialog;
+    QString m_adbOverrideInUse;
+
+    QStringList m_externalPrefix;
+    std::function<QString(const QString&)> m_recordPathPicker;
+    QList<DiscoveredDevice> m_online;
+    QStringList m_unreachable;
+    std::map<QString, std::unique_ptr<Session>> m_sessions;   // by adb serial
+    quint64 m_nextToken = 1;
+    int m_colorIndex = 0;
+    bool m_shuttingDown = false;
+    bool m_shutdownDone = false;
+};
+
+} // namespace sp::ui

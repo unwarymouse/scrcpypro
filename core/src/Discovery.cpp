@@ -193,6 +193,10 @@ void Discovery::rememberWireless()
         const QString endpoint = endpointFor(d.entry);
         if (endpoint.isEmpty()) // mDNS serial with no matching service: never record it as a USB sighting
             continue;
+        const bool known = m_store->byEndpoint(endpoint).has_value()
+            || (!d.hwSerial.isEmpty() && m_store->byId(d.hwSerial).has_value());
+        if (!known && !m_rememberNew)
+            continue;
         m_store->remember(endpoint, d.hwSerial, d.model, d.manufacturer, d.android);
     }
     finish();

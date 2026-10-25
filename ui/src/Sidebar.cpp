@@ -77,13 +77,13 @@ Sidebar::Sidebar(Fonts* fonts, QWidget* parent)
     setOptions(SessionOptions{});
     updateButtons();
 
-    // Python bound F5/F6 on the window; here they live on the sidebar so the main window can reuse
-    // triggerDetect()/triggerConnect() for its own window-wide keys.
+    // Window-wide like the Python launcher's: they fire wherever the focus is in the sidebar's
+    // window (console, session tabs, ...). The main window must not bind F5/F6 itself.
     auto* f5 = new QShortcut(QKeySequence(Qt::Key_F5), this);
-    f5->setContext(Qt::WidgetWithChildrenShortcut);
+    f5->setContext(Qt::WindowShortcut);
     connect(f5, &QShortcut::activated, this, &Sidebar::triggerDetect);
     auto* f6 = new QShortcut(QKeySequence(Qt::Key_F6), this);
-    f6->setContext(Qt::WidgetWithChildrenShortcut);
+    f6->setContext(Qt::WindowShortcut);
     connect(f6, &QShortcut::activated, this, &Sidebar::triggerConnect);
 }
 
@@ -505,6 +505,7 @@ QMenu* Sidebar::createDeviceMenu(const QString& id, QWidget* parent)
     };
     add(QStringLiteral("Connect"), "connect");
     add(QStringLiteral("Connect in external window"), "connectExternal");
+    add(QStringLiteral("Disconnect"), "disconnect", d && d->connected);   // stops the session / a reconnect loop
     add(QStringLiteral("Rename…"), "rename");
     menu->addSeparator();
     add(QStringLiteral("Take Screenshot…"), "screenshot");
