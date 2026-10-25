@@ -29,9 +29,10 @@ class Fonts;
 // emitting, options() reads them, and any user change emits optionsChanged(). Fields without a
 // control (recordPath) keep the value last passed to setOptions().
 //
-// F5/F6 are QShortcuts on the sidebar itself (Qt::WidgetWithChildrenShortcut); the main window can
-// bind its own window-wide keys to triggerDetect()/triggerConnect(), which honour the enabled state
-// exactly like the buttons. `fonts` may be null and must otherwise outlive the sidebar.
+// F5/F6 are window-wide QShortcuts (Qt::WindowShortcut) owned by the sidebar: they work wherever
+// the focus is in the sidebar's window, so the main window must not bind them again (ambiguity).
+// They call triggerDetect()/triggerConnect(), which honour the enabled state exactly like the
+// buttons. `fonts` may be null and must otherwise outlive the sidebar.
 class Sidebar : public QFrame {
     Q_OBJECT
 public:
@@ -55,8 +56,9 @@ public:
     bool externalMode() const;         // "Open in external scrcpy window" (default off)
 
     // The device context menu (_show_device_menu, extended); each action emits deviceAction(id,
-    // <action>) with action = "connect", "connectExternal", "rename", "screenshot", "copyConnect",
-    // "tcpip", "disconnectAdb", "forget" or "options" (also each QAction's data()). Caller owns it.
+    // <action>) with action = "connect", "connectExternal", "disconnect" (enabled only while the
+    // device's session is open), "rename", "screenshot", "copyConnect", "tcpip", "disconnectAdb",
+    // "forget" or "options" (also each QAction's data()). Caller owns it.
     QMenu* createDeviceMenu(const QString& id, QWidget* parent = nullptr);
 
 public slots:

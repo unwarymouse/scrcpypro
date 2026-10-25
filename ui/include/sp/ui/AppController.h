@@ -10,6 +10,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -45,6 +46,9 @@ public:
     void setAdbClient(AdbClient* adb);
     // Arguments put before the scrcpy CLI args, e.g. {"fake_scrcpy_bin.py"} with scrcpy path "python".
     void setExternalPrefixArgsForTests(const QStringList& prefixArgs);
+    // Asks for the recording file when a connect has recording on (`suggested` = default path);
+    // "" cancels the connect. Default: a QFileDialog. Tests replace it.
+    void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);
 
     MainWindow* window();
     Settings* settings();
@@ -120,6 +124,7 @@ private:
     QString m_adbOverrideInUse;
 
     QStringList m_externalPrefix;
+    std::function<QString(const QString&)> m_recordPathPicker;
     QList<DiscoveredDevice> m_online;
     QStringList m_unreachable;
     std::map<QString, std::unique_ptr<Session>> m_sessions;   // by adb serial

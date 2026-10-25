@@ -23,6 +23,7 @@ public:
     bool available() const { return m_available; }   // QSystemTrayIcon::isSystemTrayAvailable() at construction
     void minimizeToTray();                           // show the icon, toast, hide the window
     void setAutoMinimize(bool on) { m_autoMinimize = on; }   // Settings::minimizeToTray (default on)
+    void hide();                                     // remove the tray icon (shutdown); no-op without one
 
 signals:
     void quitRequested();   // tray menu "Quit"

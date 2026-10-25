@@ -36,6 +36,12 @@ void TrayController::minimizeToTray()
     m_win->hide();
 }
 
+void TrayController::hide()
+{
+    if (m_tray)
+        m_tray->hide();
+}
+
 bool TrayController::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == m_win && event->type() == QEvent::WindowStateChange && m_available && m_autoMinimize

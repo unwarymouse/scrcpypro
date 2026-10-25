@@ -9,6 +9,7 @@
 #include "sp/ui/Theme.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,6 +19,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextEdit>
 #include <QtTest>
 
 #include <memory>
@@ -32,6 +34,7 @@ const QString kFakeAdb = QStringLiteral(TESTS_DIR "/fake_adb.py");
 const QString kFakeScrcpy = QStringLiteral(TESTS_DIR "/fake_scrcpy_bin.py");
 const QString kPixelSerial = QStringLiteral("2B141FDH2004G3");
 const QString kPixelEndpoint = QStringLiteral("192.168.1.190:5555");
+constexpr int kReconnectWindowMs = 2500;   // longer than the controller's 2 s reconnect delay
 
 // The offscreen QPA leaves some QPlatformWindow hooks at their defaults ("This plugin does not
 // support raise()" and similar). That is the test platform talking, not the code under test.
@@ -93,8 +96,13 @@ private slots:
         QTest::failOnWarning(QRegularExpression(QStringLiteral(".*")));
         sp::Settings::setLegacyPathForTests(QString());   // never the real launcher's file
         qunsetenv("FAKE_SCRCPY_EXIT");
+        qunsetenv("FAKE_SCRCPY_IGNORE_TERM");
     }
-    void cleanup() { qunsetenv("FAKE_SCRCPY_EXIT"); }
+    void cleanup()
+    {
+        qunsetenv("FAKE_SCRCPY_EXIT");
+        qunsetenv("FAKE_SCRCPY_IGNORE_TERM");
+    }
 
     void startup_populates_rows_from_fake_adb()
     {
@@ -118,13 +126,14 @@ private slots:
         QVERIFY2(d.subtitle.contains(kPixelEndpoint), qPrintable(d.subtitle));
         QVERIFY(d.online);
         QVERIFY(!d.connected);
-        QCOMPARE(d.id, kPixelSerial);
+        QCOMPARE(d.id, kPixelEndpoint);   // not remembered: keyed by its adb serial
         QCOMPARE(d.serialOrEndpoint, kPixelEndpoint);
 
-        // Discovery remembered the device and the controller saved the store.
+        // Detect lists new devices but does not remember them (that happens on Connect).
+        QVERIFY(c.store()->devices().isEmpty());
         sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
         QVERIFY(saved.load());
-        QVERIFY(saved.byId(kPixelSerial).has_value());
+        QVERIFY(saved.devices().isEmpty());
         QCOMPARE(c.window()->windowTitle(), QStringLiteral("scrcpy pro"));
     }
 
@@ -148,7 +157,7 @@ private slots:
             const QString log = consoleText(*first.controller);
             QVERIFY2(log.contains(QStringLiteral("Imported 1 known device(s)")), qPrintable(log));
             QVERIFY(first.controller->store()->byEndpoint(QStringLiteral("10.0.0.7:5555")).has_value());
-            QCOMPARE(first.controller->store()->devices().size(), 2);   // imported + discovered Pixel
+            QCOMPARE(first.controller->store()->devices().size(), 1);   // the Pixel is listed, not remembered
             QCOMPARE(rows(*first.controller).size(), 2);
         }
         {
@@ -156,7 +165,7 @@ private slots:
             QVERIFY(second.startAndDetect());
             const QString log = consoleText(*second.controller);
             QVERIFY2(!log.contains(QStringLiteral("Imported")), qPrintable(log));
-            QCOMPARE(second.controller->store()->devices().size(), 2);
+            QCOMPARE(second.controller->store()->devices().size(), 1);
 
             // The imported endpoint never answered `devices -l`: an offline row.
             int offline = 0;
@@ -179,9 +188,13 @@ private slots:
         c.settings()->scrcpyPathOverride = QStringLiteral("python");
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());
+        QVERIFY(c.store()->devices().isEmpty());
 
+        // The fake ignores WM_CLOSE: the user stop must kill it (exit -1), which still must not
+        // trigger a reconnect.
+        qputenv("FAKE_SCRCPY_IGNORE_TERM", "1");
         const int tabsBefore = c.window()->tabs()->count();
-        c.connectTo(kPixelSerial, true);
+        c.connectTo(kPixelEndpoint, true);
 
         QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("INFO: Renderer: fake")), 8000);
         const QString log = consoleText(c);
@@ -193,17 +206,28 @@ private slots:
         QCOMPARE(c.window()->tabs()->count(), tabsBefore);
         QTRY_COMPARE_WITH_TIMEOUT(c.window()->windowTitle(), QStringLiteral("scrcpy pro — 192.168.1.190"), 5000);
         QVERIFY(c.hasSession(kPixelEndpoint));
+
+        // Connecting remembered the new device (hw serial from Detect) and saved the store.
+        QTRY_VERIFY_WITH_TIMEOUT(c.store()->byId(kPixelSerial).has_value(), 5000);
+        QVERIFY(consoleText(c).contains(QStringLiteral("Saved 192.168.1.190:5555 for auto-connect")));
+        sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
+        QVERIFY(saved.load());
+        QVERIFY(saved.byId(kPixelSerial).has_value());
         QTRY_VERIFY_WITH_TIMEOUT(rows(c).size() == 1 && rows(c).first()->device().connected, 5000);
+        QCOMPARE(rows(c).first()->device().id, kPixelSerial);
 
         // A second connect to the same device is refused.
         c.connectTo(kPixelSerial, true);
         QVERIFY(consoleText(c).contains(QStringLiteral("Already connected to 192.168.1.190:5555")));
 
-        // A user stop ends the session (exit code 0: no reconnect).
-        c.disconnectSession(kPixelEndpoint);
+        // The device menu's "Disconnect" stops the session; the kill gives -1, still no reconnect.
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("disconnect"));
         QTRY_VERIFY_WITH_TIMEOUT(!c.hasSession(kPixelEndpoint), 8000);
+        QVERIFY2(consoleText(c).contains(QStringLiteral("scrcpy exited (code -1)")), qPrintable(consoleText(c)));
         QCOMPARE(c.window()->windowTitle(), QStringLiteral("scrcpy pro"));
+        QTest::qWait(kReconnectWindowMs);   // longer than the 2 s reconnect delay
         QVERIFY(!consoleText(c).contains(QStringLiteral("reconnecting")));
+        QVERIFY(!c.hasSession(kPixelEndpoint));
         QTRY_VERIFY_WITH_TIMEOUT(rows(c).size() == 1 && !rows(c).first()->device().connected, 5000);
     }
 
@@ -220,14 +244,104 @@ private slots:
         QVERIFY(rig.startAndDetect());
         QVERIFY(!consoleText(c).contains(QStringLiteral("Restarting ADB server")));
 
+        // Record to a file chosen up front; each reconnect writes <name>-reconnectN.<ext>.
+        const QString record = dir.filePath(QStringLiteral("rec.mkv"));
+        c.setRecordPathPicker([record](const QString&) { return record; });
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.recordEnabled = true;
+        c.window()->sidebar()->setOptions(options);
+
         c.connectTo(kPixelEndpoint, true);
         QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("gave up after 3 attempt(s)")), 13000);
         const QString log = consoleText(c);
         QCOMPARE(log.count(QStringLiteral("scrcpy exited (code 3)")), 4);
         QVERIFY(log.contains(QStringLiteral("reconnecting (attempt 1/3)")));
         QVERIFY(log.contains(QStringLiteral("reconnecting (attempt 3/3)")));
+        QVERIFY2(log.contains(QStringLiteral("--record=") + record), qPrintable(log));
+        const QString reconnect1 = dir.filePath(QStringLiteral("rec-reconnect1.mkv"));
+        QVERIFY2(log.contains(QStringLiteral("Recording (reconnect #1) → ") + QDir::toNativeSeparators(reconnect1)),
+                 qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("--record=") + reconnect1), qPrintable(log));
+        QVERIFY(log.contains(QStringLiteral("--record=") + dir.filePath(QStringLiteral("rec-reconnect3.mkv"))));
         QTRY_VERIFY_WITH_TIMEOUT(!c.hasSession(kPixelEndpoint), 3000);
         QCOMPARE(c.window()->windowTitle(), QStringLiteral("scrcpy pro"));
+    }
+
+    void usb_session_never_reconnects()
+    {
+        qputenv("FAKE_SCRCPY_EXIT", "3");   // a non-zero exit, but the device is not wireless
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->restartAdbOnLaunch = false;
+        c.settings()->forceWirelessAdb = false;   // else a USB serial launches as plain --tcpip
+        c.window()->sidebar()->setForceWireless(false);
+        c.setExternalPrefixArgsForTests({kFakeScrcpy});
+        QVERIFY(rig.startAndDetect());
+
+        const QString usb = QStringLiteral("R5CT1234USB");
+        c.connectTo(usb, true);
+        QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("scrcpy exited (code 3)")), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!c.hasSession(usb), 3000);
+        QTest::qWait(kReconnectWindowMs);
+        const QString log = consoleText(c);
+        QVERIFY2(log.contains(QStringLiteral("$ scrcpy --serial R5CT1234USB")), qPrintable(log));
+        QVERIFY(!log.contains(QStringLiteral("adb connect R5CT1234USB")));   // no adb connect for USB
+        QCOMPARE(log.count(QStringLiteral("scrcpy exited (code 3)")), 1);
+        QVERIFY(!log.contains(QStringLiteral("reconnecting")));
+        QVERIFY(!c.hasSession(usb));
+    }
+
+    void close_with_live_session_shuts_down()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->restartAdbOnLaunch = false;
+        c.setExternalPrefixArgsForTests({kFakeScrcpy});
+        QVERIFY(rig.startAndDetect());
+
+        c.connectTo(kPixelEndpoint, true);
+        QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("INFO: Renderer: fake")), 8000);
+        QVERIFY(c.hasSession(kPixelEndpoint));
+
+        QSignalSpy done(&c, &AppController::shutdownFinished);
+        QVERIFY(c.window()->close());
+        QVERIFY(done.wait(4000));
+        QCOMPARE(done.count(), 1);
+        QVERIFY(!c.hasSession(kPixelEndpoint));
+        QVERIFY(!consoleText(c).contains(QStringLiteral("reconnecting")));
+        sp::Settings saved(dir.filePath(QStringLiteral("settings.json")));
+        QVERIFY(saved.load());
+        QVERIFY(!saved.windowGeometry.isEmpty());
+    }
+
+    void f5_detects_with_focus_in_console()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+
+        MainWindow* w = c.window();
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        auto* edit = w->console()->findChild<QTextEdit*>();
+        QVERIFY(edit);
+        edit->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(edit));
+
+        QSignalSpy detectSpy(w->sidebar(), &sp::ui::Sidebar::detectRequested);
+        QSignalSpy finished(&c, &AppController::detectFinished);
+        QTest::keyClick(edit, Qt::Key_F5);
+        QCOMPARE(detectSpy.count(), 1);
+        QVERIFY(finished.wait(10000));   // a real scan ran
     }
 
     void screenshot_saves_binary_png()
@@ -246,7 +360,7 @@ private slots:
                 expected.append(char(b));
 
         const QString path = dir.filePath(QStringLiteral("shot.png"));
-        c.saveAdbScreenshot(kPixelSerial, path);   // a store id resolves to the device's serial
+        c.saveAdbScreenshot(kPixelEndpoint, path);
         QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("Screenshot saved")), 8000);
         QFile f(path);
         QVERIFY(f.open(QIODevice::ReadOnly));
@@ -260,6 +374,7 @@ private slots:
         Rig rig(dir.path());
         AppController& c = *rig.controller;
         c.settings()->restartAdbOnLaunch = false;
+        c.store()->remember(kPixelEndpoint);   // known before startup: Detect refreshes it
         QVERIFY(rig.startAndDetect());
         QVERIFY(c.store()->byId(kPixelSerial).has_value());
 
@@ -275,6 +390,13 @@ private slots:
         QCOMPARE(r.size(), 1);
         QCOMPARE(r.first()->device().id, kPixelEndpoint);
         QVERIFY(r.first()->device().online);
+
+        // The next Detect lists it again but does not re-remember it.
+        QSignalSpy detected(&c, &AppController::detectFinished);
+        c.detect();
+        QVERIFY(detected.wait(10000));
+        QVERIFY(c.store()->devices().isEmpty());
+        QCOMPARE(rows(c).size(), 1);
     }
 
     void close_saves_geometry()

@@ -192,10 +192,9 @@ void MainWindow::setTitleForSessions(int n, const QString& singleIp)
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    if (m_settings) {
+    if (m_settings) {   // the receiver of quitRequested() saves the settings (once, with its own fields)
         m_settings->windowGeometry = saveGeometry();
         m_settings->splitterState = m_splitter->saveState();
-        m_settings->save();
     }
     emit quitRequested();
     event->accept();

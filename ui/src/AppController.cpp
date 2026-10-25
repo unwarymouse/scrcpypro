@@ -254,6 +254,11 @@ void AppController::setExternalPrefixArgsForTests(const QStringList& prefixArgs)
     m_externalPrefix = prefixArgs;
 }
 
+void AppController::setRecordPathPicker(std::function<QString(const QString& suggested)> picker)
+{
+    m_recordPathPicker = std::move(picker);
+}
+
 MainWindow* AppController::window()
 {
     return m_window.get();
@@ -280,7 +285,9 @@ AdbClient* AppController::adb()
         QString program = m_settings->adbPathOverride.trimmed();
         if (program.isEmpty()) {
             program = AdbClient::locateBundledAdb();
-            // Not bundled and not on PATH: the Python launcher's rule, adb next to scrcpy.
+            // Not bundled and not on PATH: the Python launcher's rule, adb next to scrcpy (or in the
+            // legacy launcher's D:\apps\scrcpy folder). Stop-gap until Task 17 bundles adb and
+            // scrcpy-server next to the exe.
             if (program == QLatin1String("adb") && QStandardPaths::findExecutable(program).isEmpty()) {
                 const QFileInfo scrcpy(scrcpyPath());
                 const QString scrcpyDir = scrcpy.isAbsolute() ? scrcpy.absolutePath() : QString();
@@ -319,6 +326,7 @@ QString AppController::scrcpyPath() const
     const QString override = m_settings->scrcpyPathOverride.trimmed();
     if (!override.isEmpty())
         return override;
+    // The legacy launcher's folder (D:\apps\scrcpy) is a stop-gap until Task 17 bundles the binaries.
     for (const QString& dir : {QCoreApplication::applicationDirPath(), legacyDir()}) {
         const QString found = existingIn(dir, exeName(QStringLiteral("scrcpy")));
         if (!found.isEmpty())
@@ -371,6 +379,7 @@ void AppController::importLegacyDevices()
 void AppController::restartAdbServer()
 {
     log(QStringLiteral("Restarting ADB server…"));
+    m_window->sidebar()->setScanning(true);   // Detect follows; Discovery's finish clears it
     QPointer<AppController> self(this);
     adb()->run({QStringLiteral("kill-server")}, kAdbServerTimeoutMs, [self](const AdbResult&) {
         if (!self)
@@ -421,6 +430,7 @@ void AppController::shutdown()
     if (m_shuttingDown)
         return;
     m_shuttingDown = true;
+    m_tray->hide();
 
     Sidebar* sidebar = m_window->sidebar();
     m_settings->defaultOptions = sidebar->options();
@@ -629,6 +639,8 @@ void AppController::onDeviceAction(const QString& id, const QString& action)
         connectTo(id, false);
     else if (action == QLatin1String("connectExternal"))
         connectTo(id, true);
+    else if (action == QLatin1String("disconnect"))
+        disconnectSession(id);
     else if (action == QLatin1String("rename"))
         renameDevice(id);
     else if (action == QLatin1String("screenshot"))
@@ -673,9 +685,13 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
     if (options.recordEnabled) {
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
         const QString name = QStringLiteral("scrcpy-%1-%2.mkv").arg(QString(ip).replace(QLatin1Char(':'), QLatin1Char('-')), stamp);
-        recordBase = QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"),
-                                                  QDir(m_settings->recordDir).filePath(name),
-                                                  QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
+        const QString suggested = QDir(m_settings->recordDir).filePath(name);
+        recordBase = m_recordPathPicker
+            ? m_recordPathPicker(suggested)
+            : QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"), suggested,
+                                           QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
+        if (m_shuttingDown)
+            return;   // the app was closed while the dialog was open
         if (recordBase.isEmpty()) {
             log(QStringLiteral("Recording cancelled — connect aborted."));
             return;
@@ -780,12 +796,18 @@ void AppController::onSessionStarted(const QString& serial, quint64 token)
         return;
     m_window->setStatus(QStringLiteral("connected → %1").arg(s->ip), QColor(theme::kAccent));
     if (s->attempt == 0) {
-        if (s->wireless && !m_store->byEndpoint(serial)) {
-            const DiscoveredDevice* d = onlineDevice(serial);
-            m_store->remember(serial, d ? d->hwSerial : QString(), d ? d->model : QString(),
+        // Detect only refreshes devices the store knows; a new one is remembered once the user
+        // has connected to it (the Python launcher's known_devices rule), so Forget sticks.
+        const DiscoveredDevice* d = onlineDevice(serial);
+        const QString hw = d && !d->hwSerial.isEmpty() ? d->hwSerial : (s->wireless ? QString() : serial);
+        const bool known = (s->wireless && m_store->byEndpoint(serial)) || (!hw.isEmpty() && m_store->byId(hw));
+        if (!known) {
+            m_store->remember(s->wireless ? serial : QString(), hw, d ? d->model : QString(),
                               d ? d->manufacturer : QString(), d ? d->android : QString());
             m_store->save();
-            log(QStringLiteral("Saved %1 for auto-connect on next startup.").arg(serial), serial, s->color);
+            log(s->wireless ? QStringLiteral("Saved %1 for auto-connect on next startup.").arg(serial)
+                            : QStringLiteral("Remembered %1.").arg(serial),
+                serial, s->color);
         }
         if (!m_shuttingDown)
             Toast::show(QStringLiteral("Connected"), QStringLiteral("scrcpy connected to %1").arg(serial));

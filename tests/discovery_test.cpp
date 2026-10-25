@@ -100,6 +100,7 @@ private slots:
         QObject owner;
         auto* adb = makeFakeAdb(&owner);
         sp::Discovery discovery(adb, &store);
+        discovery.setRememberNewDevices(true);
         FinishedProbe probe;
         probe.attach(&discovery);
         QSignalSpy logSpy(&discovery, &sp::Discovery::log);
@@ -124,6 +125,54 @@ private slots:
         QCOMPARE(rec->manufacturer, QStringLiteral("Google"));
         QCOMPARE(rec->android, QStringLiteral("16"));
         QVERIFY(logSpy.count() >= 1);
+    }
+
+    void only_known_devices_are_remembered_by_default()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QObject owner;
+        auto* adb = makeFakeAdb(&owner);
+
+        // Unknown device: listed online, but the store stays empty.
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        {
+            sp::Discovery discovery(adb, &store);
+            FinishedProbe probe;
+            probe.attach(&discovery);
+            discovery.run();
+            QTRY_COMPARE_WITH_TIMEOUT(probe.count, 1, 10000);
+            QCOMPARE(probe.online.size(), 1);
+            QVERIFY(store.devices().isEmpty());
+        }
+
+        // Known by endpoint (an imported "ep:" record): refreshed and merged into the hw record.
+        store.remember(QStringLiteral("192.168.1.190:5555"));
+        QCOMPARE(store.devices().first().id, QStringLiteral("ep:192.168.1.190:5555"));
+        {
+            sp::Discovery discovery(adb, &store);
+            FinishedProbe probe;
+            probe.attach(&discovery);
+            discovery.run();
+            QTRY_COMPARE_WITH_TIMEOUT(probe.count, 1, 10000);
+        }
+        QCOMPARE(store.devices().size(), 1);
+        QCOMPARE(store.devices().first().id, QStringLiteral("2B141FDH2004G3"));
+        QCOMPARE(store.devices().first().model, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(store.devices().first().lastSeen.isValid());
+
+        // Known by hardware serial under another endpoint (new DHCP lease): the endpoint is added.
+        sp::DeviceStore byHw(dir.filePath(QStringLiteral("hw.json")));
+        byHw.remember(QStringLiteral("10.0.0.50:5555"), QStringLiteral("2B141FDH2004G3"));
+        {
+            sp::Discovery discovery(adb, &byHw);
+            FinishedProbe probe;
+            probe.attach(&discovery);
+            discovery.run();
+            QTRY_COMPARE_WITH_TIMEOUT(probe.count, 1, 10000);
+        }
+        QCOMPARE(byHw.devices().size(), 1);
+        QVERIFY(byHw.devices().first().endpoints.contains(QStringLiteral("192.168.1.190:5555")));
     }
 
     void extra_endpoints_are_connected()

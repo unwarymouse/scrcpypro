@@ -36,10 +36,16 @@ public:
     // 1) adb connect every store autoConnectEndpoint + extraEndpoints in parallel (3 s each)
     // 2) devices -l, together with 3) mdns services (2 s; failures ignored)
     // 4) for each online device: getprop model/manufacturer/version.release/ro.serialno + battery (parallel, 3 s)
-    // 5) store->remember(...) for wireless online devices 6) emit finished.
+    // 5) store->remember(...) for wireless online devices the store already knows (by endpoint or
+    //    hardware serial: refreshes lastSeen/model/endpoints), or for every wireless online device
+    //    with setRememberNewDevices(true) 6) emit finished.
     // Never blocks and never emits `finished` from inside run(). Calls while running are ignored.
     void run(const QStringList& extraEndpoints = {});
     bool isRunning() const;
+
+    // Off by default: a device is first remembered when the user connects to it, so "Forget"
+    // is not undone by the next Detect.
+    void setRememberNewDevices(bool on) { m_rememberNew = on; }
 
 signals:
     void log(const QString& line);
@@ -58,6 +64,7 @@ private:
     AdbClient* m_adb;
     DeviceStore* m_store;
     bool m_running = false;
+    bool m_rememberNew = false;
     int m_pending = 0;
     QStringList m_endpoints;
     QSet<QString> m_unreachable;

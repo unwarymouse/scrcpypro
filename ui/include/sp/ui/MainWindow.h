@@ -25,9 +25,10 @@ class Sidebar;
 // button; session tabs added with addSessionTab() are closable.
 //
 // Purely layout, shortcuts and persistence: F11 toggles full screen, Ctrl+W asks to close the
-// current session tab (F5/F6 live on the Sidebar). The geometry and splitter state are restored
-// from `settings` at construction and written back (and saved) by closeEvent(). `settings` and
-// `fonts` must outlive the window; `fonts` may be null.
+// current session tab (F5/F6 are the Sidebar's window-wide shortcuts). The geometry and splitter
+// state are restored from `settings` at construction and written back into it by closeEvent();
+// saving the file is up to the quitRequested() receiver (AppController::shutdown), so it happens
+// once. `settings` and `fonts` must outlive the window; `fonts` may be null.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -48,7 +49,8 @@ signals:
     void quitRequested();
 
 protected:
-    // Saves geometry + splitter state, emits quitRequested() (the controller stops the sessions), accepts.
+    // Stores geometry + splitter state in Settings, emits quitRequested() (the controller stops the
+    // sessions and saves), accepts.
     void closeEvent(QCloseEvent* event) override;
 
 private:

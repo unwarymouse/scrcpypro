@@ -507,8 +507,8 @@ private slots:
         QCOMPARE(shotSpy.size(), 1);
         QCOMPARE(shotSpy.at(0).at(0).toString(), QStringLiteral("usb"));
 
-        const QStringList expected{"connect", "connectExternal", "rename", "screenshot", "copyConnect",
-                                   "tcpip", "disconnectAdb", "forget", "options"};
+        const QStringList expected{"connect", "connectExternal", "disconnect", "rename", "screenshot",
+                                   "copyConnect", "tcpip", "disconnectAdb", "forget", "options"};
         std::unique_ptr<QMenu> menu(s.createDeviceMenu(QStringLiteral("a")));
         QStringList data;
         for (QAction* a : menu->actions()) {
@@ -526,7 +526,8 @@ private slots:
             }
         }
         QStringList enabled = expected;
-        enabled.removeOne(QStringLiteral("tcpip"));   // USB only
+        enabled.removeOne(QStringLiteral("tcpip"));        // USB only
+        enabled.removeOne(QStringLiteral("disconnect"));   // no session open
         QCOMPARE(triggered, enabled);
         QCOMPARE(actionSpy.size(), enabled.size());
         for (int i = 0; i < enabled.size(); ++i) {
@@ -550,6 +551,17 @@ private slots:
         find(usbMenu.get(), "tcpip")->trigger();
         QCOMPARE(actionSpy.last().at(0).toString(), QStringLiteral("usb"));
         QCOMPARE(actionSpy.last().at(1).toString(), QStringLiteral("tcpip"));
+
+        // "Disconnect" is live only while the device has a session.
+        QVERIFY(!find(usbMenu.get(), "disconnect")->isEnabled());
+        sp::ui::SidebarDevice live = dev("a", "192.168.1.20:5555");
+        live.connected = true;
+        s.setDevices({live, dev("usb", "R5CT1234ABC")});
+        std::unique_ptr<QMenu> liveMenu(s.createDeviceMenu(QStringLiteral("a")));
+        QVERIFY(find(liveMenu.get(), "disconnect")->isEnabled());
+        find(liveMenu.get(), "disconnect")->trigger();
+        QCOMPARE(actionSpy.last().at(0).toString(), QStringLiteral("a"));
+        QCOMPARE(actionSpy.last().at(1).toString(), QStringLiteral("disconnect"));
     }
 
     // ── SettingsDialog ──────────────────────────────────────────────────────
