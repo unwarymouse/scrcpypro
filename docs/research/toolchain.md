@@ -29,6 +29,12 @@ Notes: 6.10 installs into `C:\Qt\6.10.3\msvc2022_64`; the existing `C:\Qt\qtcrea
 
 FFmpeg (versioned BtbN autobuild pinning the n8.1.3 tag, not the moving `latest`):
 
+> **2026-10-25 update:** BtbN prunes old autobuild tags; the pinned `autobuild-2026-09-26-13-03` asset is gone (404).
+> Use the rolling 8.1-branch asset instead (same library majors avcodec-62 / avformat-62 / avutil-60 / swscale-9 / swresample-6):
+> `https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`
+> The zip hash below therefore no longer applies; record the hash you downloaded in your own notes if it matters.
+
+
 ```powershell
 $u='https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-26-13-03/ffmpeg-n8.1.3-win64-lgpl-shared-8.1.zip'
 curl.exe -L -o ffmpeg.zip $u
