@@ -327,6 +327,34 @@ private slots:
         const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
         QCOMPARE(lines, (QStringList{"-s X forward --remove tcp:27183", "devices -l"}));
     }
+
+    // Concurrent fake adbs must not lose each other's log lines (Discovery connects in parallel).
+    void fake_adb_log_concurrent()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString log = dir.filePath(QStringLiteral("adb.log"));
+        qputenv("FAKE_ADB_LOG", log.toLocal8Bit());
+        auto adb = std::unique_ptr<sp::AdbClient>(makeFake());
+        constexpr int kRuns = 20;
+        int done = 0;
+        int ok = 0;
+        for (int i = 0; i < kRuns; ++i) {
+            adb->run({"connect", QStringLiteral("10.0.0.%1:5555").arg(i)}, 60000, [&](sp::AdbResult r) {
+                ++done;
+                if (r.ok())
+                    ++ok;
+            });
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(done, kRuns, 60000);
+        QCOMPARE(ok, kRuns);
+        QFile f(log);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(), kRuns);
+        for (int i = 0; i < kRuns; ++i)
+            QCOMPARE(lines.count(QStringLiteral("connect 10.0.0.%1:5555").arg(i)), 1);
+    }
 };
 
 QTEST_MAIN(AdbTest)

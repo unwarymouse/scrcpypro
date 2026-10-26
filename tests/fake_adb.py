@@ -8,7 +8,8 @@ Scenario via env FAKE_ADB_SCENARIO (default "basic"):
   servercrash  `shell CLASSPATH=... app_process ...` prints "[server] ERROR: boom" and exits 1
   slowtunnel   `reverse X Y` / `forward X Y` (not --remove) take 1 s, then succeed
 
-Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces).
+Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces); the append is
+locked, so concurrent fake adbs never lose each other's lines.
 Env FAKE_SCRCPY_PORT / FAKE_SCRCPY_FLAGS: port and extra flags for fake_scrcpy_server.py, which the
 `app_process` branch runs in this same process (so killing the "adb shell" also kills the server).
 The server always gets --forward; it gets --control unless the app_process args contain
@@ -70,11 +71,50 @@ def run_server(control=True):
     return 0
 
 
+def append_log(path, line):
+    """Append `line` to `path` atomically across processes.
+
+    Tests run several fake adbs at once (Discovery's parallel `adb connect`s). On Windows the CRT
+    emulates O_APPEND as seek-to-end + write, so concurrent appenders can overwrite each other's
+    lines; serialise them with a lock on byte 0 (msvcrt) / the whole file (flock), one write each.
+    """
+    data = line.encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # itself retries for ~10 s
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise
+            try:
+                os.lseek(fd, 0, os.SEEK_END)
+                os.write(fd, data)
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                os.write(fd, data)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def main(argv):
     log = os.environ.get("FAKE_ADB_LOG")
     if log:
-        with open(log, "a", encoding="utf-8") as f:
-            f.write(" ".join(argv) + "\n")
+        append_log(log, " ".join(argv) + "\n")
 
     scenario = os.environ.get("FAKE_ADB_SCENARIO", "basic")
     args = list(argv)
