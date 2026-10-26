@@ -12,7 +12,9 @@
 # $ENV{SCRCPY_PRO_THIRD_PARTY}; downloaded, not committed; see docs/research/toolchain.md).
 # A missing piece is reported at configure time and skipped, so a bare checkout still configures.
 
-# The server version lives in one place: core/include/sp/Version.h (sp::kServerVersion).
+# The server version lives in one place: core/include/sp/Version.h (sp::kServerVersion). It is read at
+# configure time, so a version bump must re-run the configure step.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/core/include/sp/Version.h")
 file(STRINGS "${PROJECT_SOURCE_DIR}/core/include/sp/Version.h" _sp_server_version_line
      REGEX "kServerVersion = \"[0-9.]+\"")
 string(REGEX MATCH "\"([0-9.]+)\"" _sp_server_version_match "${_sp_server_version_line}")
