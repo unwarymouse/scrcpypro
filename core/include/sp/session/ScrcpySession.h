@@ -97,7 +97,8 @@ public:
     void sendControl(const QByteArray& msg, bool droppable = false, quint64 coalesceKey = 0);
     void requestKeyFrame();                              // RESET_VIDEO
     void setDisplayPower(bool on);                       // SET_DISPLAY_POWER
-    // SET_CLIPBOARD(sequence 0 = no ack, paste=false) then INJECT_KEYCODE Ctrl+V down/up (RENDER §3.5).
+    // SET_CLIPBOARD(sequence 0 = no ack, paste=false; skipped for an empty text) then INJECT_KEYCODE Ctrl+V down/up
+    // (RENDER §3.5).
     void sendClipboardAndPaste(const QString& text);
 
     Stats stats() const;            // the last statsChanged() value (computed over the last second)

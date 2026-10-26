@@ -63,11 +63,13 @@ Toast::Toast(const QString& title, const QString& message)
     inner->setSpacing(2);
 
     auto* titleLabel = new QLabel(title, frame);
+    titleLabel->setTextFormat(Qt::PlainText);   // serials and paths, never rich text
     titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(QLatin1String(theme::kAccent)));
     titleLabel->setFont(toastFont(11, true));
     inner->addWidget(titleLabel);
 
     auto* messageLabel = new QLabel(message, frame);
+    messageLabel->setTextFormat(Qt::PlainText);
     messageLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(QLatin1String(theme::kTextSec)));
     messageLabel->setFont(toastFont(10));
     messageLabel->setWordWrap(true);

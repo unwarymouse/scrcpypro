@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -54,6 +55,25 @@ void filteringHandler(QtMsgType type, const QMessageLogContext& ctx, const QStri
 QList<DeviceRow*> rows(AppController& c)
 {
     return c.window()->sidebar()->findChildren<DeviceRow*>();
+}
+
+// A live Toast whose labels contain `text`.
+bool toastShown(const QString& text)
+{
+    for (QWidget* w : QApplication::topLevelWidgets()) {
+        if (!w->inherits("sp::ui::Toast") || !w->isVisible())
+            continue;
+        for (const QLabel* l : w->findChildren<QLabel*>())
+            if (l->text().contains(text))
+                return true;
+    }
+    return false;
+}
+
+QByteArray fileBytes(const QString& path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
 }
 
 QString consoleText(AppController& c)
@@ -204,6 +224,10 @@ private slots:
         QVERIFY2(!log.contains(QStringLiteral("$ python")), qPrintable(log));
         QVERIFY(log.contains(QStringLiteral("scrcpy 3.3.4 (fake)")));
         QVERIFY(log.contains(QStringLiteral("INFO: args: --tcpip=192.168.1.190:5555")));
+        // scrcpy uses our adb (env ADB), not whatever is first on PATH: here the fake's interpreter.
+        const QString adbExe = QDir::toNativeSeparators(QStandardPaths::findExecutable(QStringLiteral("python")));
+        QVERIFY(!adbExe.isEmpty());
+        QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("INFO: ADB=") + adbExe), qPrintable(consoleText(c)), 5000);
         QVERIFY2(log.contains(QStringLiteral("Google · Pixel 8 Pro · Android 16 · \U0001F50B 87%")), qPrintable(log));
         QCOMPARE(c.window()->tabs()->count(), tabsBefore);
         QTRY_COMPARE_WITH_TIMEOUT(c.window()->windowTitle(), QStringLiteral("scrcpy pro — 192.168.1.190"), 5000);
@@ -399,6 +423,49 @@ private slots:
         QVERIFY(detected.wait(10000));
         QVERIFY(c.store()->devices().isEmpty());
         QCOMPARE(rows(c).size(), 1);
+    }
+
+    // An unreadable devices.json / settings.json is moved aside before anything can save over it.
+    void unreadable_config_is_backed_up_not_overwritten()
+    {
+        for (const QString name : {QStringLiteral("devices.json"), QStringLiteral("settings.json")}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QByteArray garbage("{ not json");
+            const QString path = dir.filePath(name);
+            {
+                QFile f(path);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write(garbage);
+            }
+            Rig rig(dir.path());
+            AppController& c = *rig.controller;
+            QVERIFY(rig.startAndDetect());
+
+            const QStringList backups = QDir(dir.path()).entryList({name + QStringLiteral(".bad-*")}, QDir::Files);
+            QCOMPARE(backups.size(), 1);
+            static const QRegularExpression stamp(QStringLiteral(R"(\.bad-\d{8}-\d{6}$)"));
+            QVERIFY2(stamp.match(backups.first()).hasMatch(), qPrintable(backups.first()));
+            const QString backup = dir.filePath(backups.first());
+            QCOMPARE(fileBytes(backup), garbage);
+            const QString log = consoleText(c);
+            QVERIFY2(log.contains(QStringLiteral("WARNING: ")) && log.contains(QDir::toNativeSeparators(backup)), qPrintable(log));
+            QVERIFY(toastShown(QDir::toNativeSeparators(backup)) || toastShown(backups.first()));
+
+            // The next save writes a fresh, valid file next to the backup.
+            if (name == QLatin1String("devices.json")) {
+                c.store()->remember(kPixelEndpoint);
+                QVERIFY(c.store()->save());
+                sp::DeviceStore saved(path);
+                QVERIFY(saved.load());
+                QVERIFY(saved.byEndpoint(kPixelEndpoint).has_value());
+            } else {
+                QVERIFY(c.settings()->save());
+                sp::Settings saved(path);
+                QVERIFY(saved.load());
+            }
+            QCOMPARE(fileBytes(backup), garbage);
+        }
     }
 
     void close_saves_geometry()

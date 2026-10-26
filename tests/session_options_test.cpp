@@ -1,6 +1,7 @@
 #include "sp/SessionOptions.h"
 
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QtTest>
 
 using sp::SessionOptions;
@@ -99,6 +100,70 @@ private slots:
         const QStringList args = o.toServerArgs(1, false);
         QCOMPARE(args.value(args.size() - 1), QStringLiteral("crop=1080:1920:0:0"));
         QVERIFY(!SessionOptions().toServerArgs(1, false).join(' ').contains(QStringLiteral("crop")));
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--crop=1080:1920:0:0")));
+    }
+
+    // The server args go through `adb shell` (PROTO §A.2): a crop that is not W:H:X:Y must never reach it.
+    void crop_invalid_dropped()
+    {
+        for (const QString& bad : {QStringLiteral("1:1:0:0;reboot"), QStringLiteral("10:10:0 :0"), QStringLiteral("1:2:3"),
+                                   QStringLiteral("a:b:c:d"), QStringLiteral("1:2:3:4:5"), QStringLiteral("$(id):1:1:1"),
+                                   QStringLiteral(" 1:2:3:4"), QStringLiteral("1:2:3:4\n")}) {
+            SessionOptions o;
+            o.crop = bad;
+            QVERIFY2(!SessionOptions::isValidCrop(bad), qPrintable(bad));
+            QVERIFY2(!o.toServerArgs(1, false).join(' ').contains(QStringLiteral("crop")), qPrintable(bad));
+            QVERIFY2(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).join(' ').contains(QStringLiteral("--crop")),
+                     qPrintable(bad));
+        }
+        QVERIFY(SessionOptions::isValidCrop(QStringLiteral("1080:1920:0:0")));
+        QVERIFY(SessionOptions::isValidCrop(QStringLiteral("1:1:0:0")));
+        QVERIFY(!SessionOptions::isValidCrop(QString()));
+    }
+
+    void crop_invalid_dropped_from_json()
+    {
+        SessionOptions base;
+        base.crop = QStringLiteral("1:1:0:0");
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"crop", "1:1:0:0;reboot"}}, base).crop, QString());
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"crop", "10:20:30:40"}}, base).crop, QStringLiteral("10:20:30:40"));
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"crop", ""}}, base).crop, QString());
+    }
+
+    void shell_safe_values()
+    {
+        QVERIFY(SessionOptions::isShellSafe(QStringLiteral("1080:1920:0:0")));
+        QVERIFY(SessionOptions::isShellSafe(QStringLiteral("h265")));
+        const QString forbidden = QStringLiteral(";'\"*$?&`#\\|<>[]{}()!~\r\n ");
+        for (const QChar c : forbidden)
+            QVERIFY2(!SessionOptions::isShellSafe(QStringLiteral("1") + c + QStringLiteral("2")), qPrintable(QString(c)));
+    }
+
+    // Every server arg is key=value with a shell-safe value; the numeric keys are plain digits.
+    void server_args_are_shell_safe_and_numeric()
+    {
+        SessionOptions o;
+        o.codec = SessionOptions::Codec::H265;
+        o.maxSize = 1440;
+        o.bitrateMbps = 20;
+        o.maxFps = 120;
+        o.viewOnly = true;
+        o.powerOffOnClose = true;
+        o.clipboardAutosync = false;
+        o.orientation = 90;
+        o.crop = QStringLiteral("100:200:10:20");
+        const QStringList args = o.toServerArgs(0xdeadbeef, true);
+        QCOMPARE(args.size(), 15);
+        static const QRegularExpression digits(QStringLiteral("^[0-9]+$"));
+        for (const QString& arg : args) {
+            const qsizetype eq = arg.indexOf(QLatin1Char('='));
+            QVERIFY2(eq > 0, qPrintable(arg));
+            const QString key = arg.left(eq), value = arg.mid(eq + 1);
+            QVERIFY2(SessionOptions::isShellSafe(value), qPrintable(arg));
+            if (key == QLatin1String("max_fps") || key == QLatin1String("video_bit_rate") || key == QLatin1String("max_size")
+                || key == QLatin1String("capture_orientation"))
+                QVERIFY2(digits.match(value).hasMatch(), qPrintable(arg));
+        }
     }
 
     void power_off_after_everything()
@@ -176,6 +241,32 @@ private slots:
                                    "--keyboard=uhid",   "--max-fps=60",     "--capture-orientation=180",
                                    "--crop=1:2:3:4",    "--record=C:/r.mp4"};
         QCOMPARE(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false), expected);
+    }
+
+    void cli_video_codec()
+    {
+        SessionOptions o;
+        QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).join(' ').contains(QStringLiteral("--video-codec")));
+        o.codec = SessionOptions::Codec::H265;
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--video-codec=h265")));
+        o.codec = SessionOptions::Codec::AV1;
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--video-codec=av1")));
+    }
+
+    void cli_power_off_on_close()
+    {
+        SessionOptions o;
+        QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--power-off-on-close")));
+        o.powerOffOnClose = true;
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--power-off-on-close")));
+    }
+
+    void cli_no_clipboard_autosync()
+    {
+        SessionOptions o;
+        QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--no-clipboard-autosync")));
+        o.clipboardAutosync = false;
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--no-clipboard-autosync")));
     }
 
     void cli_record()

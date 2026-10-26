@@ -397,6 +397,43 @@ private slots:
         QCOMPARE(wirelessSpy.size(), 1);
     }
 
+    void device_row_labels_are_plain_text()
+    {
+        SidebarDevice d = dev("<b>id</b>", "<i>serial</i>");
+        d.title = QStringLiteral("<b>Pixel</b>");   // a model / nickname from the device is never rich text
+        DeviceRow row(d, nullptr);
+        const QList<QLabel*> labels = row.findChildren<QLabel*>();
+        QVERIFY(labels.size() >= 3);
+        for (const QLabel* l : labels)
+            QVERIFY2(l->textFormat() == Qt::PlainText, qPrintable(l->text()));
+    }
+
+    void crop_field_only_takes_w_h_x_y()
+    {
+        Fonts fonts;
+        Sidebar s(&fonts);
+        auto* crop = child<QLineEdit>(s, "cropEdit");
+        QVERIFY(crop->validator());
+        QTest::keyClicks(crop, QStringLiteral("1:1:0:0;reboot"));
+        QCOMPARE(crop->text(), QStringLiteral("1:1:0:0"));   // the shell characters never get in
+        crop->clear();
+        QTest::keyClicks(crop, QStringLiteral("10:10:0 :0"));
+        QCOMPARE(crop->text(), QStringLiteral("10:10:0:0"));
+        QCOMPARE(s.options().crop, QStringLiteral("10:10:0:0"));
+    }
+
+    void external_only_options_say_so()
+    {
+        Fonts fonts;
+        Sidebar s(&fonts);
+        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless", "uhidKeyboard", "forceWireless"}) {
+            const QString tip = child<QCheckBox>(s, name)->toolTip();
+            QVERIFY2(tip.startsWith(QStringLiteral("External scrcpy window only")), qPrintable(QString::fromLatin1(name) + ": " + tip));
+        }
+        QVERIFY(child<QCheckBox>(s, "uhidKeyboard")->toolTip().contains(QStringLiteral("not implemented")));
+        QVERIFY(child<QCheckBox>(s, "forceWireless")->toolTip().contains(QStringLiteral("current transport")));
+    }
+
     void set_devices_keeps_selection()
     {
         Fonts fonts;

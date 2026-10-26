@@ -1,6 +1,7 @@
 #include "sp/session/ExternalSession.h"
 
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QTimer>
 
 #ifdef Q_OS_WIN
@@ -77,6 +78,11 @@ void ExternalSession::setPrefixArgs(const QStringList& prefixArgs)
     m_prefixArgs = prefixArgs;
 }
 
+void ExternalSession::setAdbPath(const QString& adbPath)
+{
+    m_adbPath = adbPath;
+}
+
 bool ExternalSession::isRunning() const
 {
     return m_proc && m_proc->state() != QProcess::NotRunning;
@@ -98,6 +104,11 @@ void ExternalSession::start()
     proc->setProgram(m_scrcpyPath);
     proc->setArguments(m_prefixArgs + cliArgs);
     proc->setProcessChannelMode(QProcess::MergedChannels);
+    if (!m_adbPath.isEmpty()) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("ADB"), m_adbPath);   // scrcpy runs this adb instead of the first one on PATH
+        proc->setProcessEnvironment(env);
+    }
 #ifdef Q_OS_WIN
     // No console window; scrcpy's own SDL window is unaffected.
     proc->setCreateProcessArgumentsModifier(

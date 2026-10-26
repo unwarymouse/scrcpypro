@@ -263,7 +263,8 @@ void ScrcpySession::sendClipboardAndPaste(const QString& text)
 {
     constexpr qint32 kKeyV = proto::akey::A + ('V' - 'A');
     constexpr qint32 kCtrl = proto::ameta::CtrlOn | proto::ameta::CtrlLeftOn;
-    sendControl(proto::setClipboard(0, false, text));
+    if (!text.isEmpty())   // an empty PC clipboard must not wipe the device's: Ctrl+V then pastes what it has
+        sendControl(proto::setClipboard(0, false, text));
     sendControl(proto::injectKeycode(proto::KeyAction::Down, kKeyV, 0, kCtrl));
     sendControl(proto::injectKeycode(proto::KeyAction::Up, kKeyV, 0, kCtrl));
 }

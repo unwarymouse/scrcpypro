@@ -20,7 +20,7 @@ struct SessionOptions {
     bool viewOnly = false;          // server control=false; CLI --no-control
     Keyboard keyboard = Keyboard::Sdk;   // CLI --keyboard=uhid
     int orientation = -1;           // -1 default; 0/90/180/270 -> server capture_orientation=<n>, CLI --capture-orientation=<n>
-    QString crop;                   // "W:H:X:Y" or empty
+    QString crop;                   // "W:H:X:Y" or empty; anything else counts as empty (isValidCrop)
     bool fullscreen = false, alwaysOnTop = false, borderless = false;   // external mode only
     bool autoReconnect = true;      // client-side
     bool powerOffOnClose = false, clipboardAutosync = true;
@@ -30,16 +30,22 @@ struct SessionOptions {
     // Server key=value list in this exact order (PROTO §A.2-A.4): scid, log_level, audio=false, [video_codec], [max_size],
     // [video_bit_rate], [max_fps], [tunnel_forward=true], [control=false], [show_touches=true], [stay_awake=true],
     // [power_off_on_close=true], [clipboard_autosync=false], [capture_orientation=N], [crop=...]. Keys whose value equals the
-    // server default are omitted except audio=false (always).
+    // server default are omitted except audio=false (always). An invalid crop is omitted; so is (release) / asserts (debug)
+    // any value that is not isShellSafe().
     QStringList toServerArgs(quint32 scid, bool tunnelForward) const;
     // scrcpy CLI (mirrors the Python _build_scrcpy_cmd): "--tcpip=<serial>" for ip:port serials, "--tcpip" for USB serial +
-    // forceWireless, else "--serial <serial>"; then --no-audio --stay-awake --show-touches --turn-screen-off
-    // --video-bit-rate <N>M --max-size <n> --fullscreen --always-on-top --window-borderless --no-control --keyboard=uhid
-    // --max-fps=<n> --capture-orientation=<n> --crop=<c> --record=<path>
+    // forceWireless, else "--serial <serial>"; then --no-audio --video-codec=<h265|av1> --stay-awake --show-touches
+    // --turn-screen-off --video-bit-rate <N>M --max-size <n> --fullscreen --always-on-top --window-borderless --no-control
+    // --keyboard=uhid --power-off-on-close --no-clipboard-autosync --max-fps=<n> --capture-orientation=<n> --crop=<c>
+    // --record=<path>
     QStringList toScrcpyCliArgs(const QString& serial, bool forceWireless) const;
     QJsonObject toJson() const;                                   // every field, stable key names (camelCase as above)
     static SessionOptions fromJson(const QJsonObject& o, const SessionOptions& base);   // sparse: missing keys keep `base`
     static bool isWirelessSerial(const QString& serial);          // ^\d+\.\d+\.\d+\.\d+:\d+$
+    // ^\d+:\d+:\d+:\d+$ (W:H:X:Y). Anything else is treated as "no crop": the value reaches `adb shell` (PROTO §A.2).
+    static bool isValidCrop(const QString& crop);
+    // No space and none of ;'"*$?&`#\|<>[]{}()!~ CR LF: a server option value passed through `adb shell` (PROTO §A.2).
+    static bool isShellSafe(const QString& value);
     bool operator==(const SessionOptions&) const = default;
 };
 

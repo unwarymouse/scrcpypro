@@ -62,7 +62,8 @@ public:
     MainWindow* window();
     Settings* settings();
     DeviceStore* store();
-    bool hasSession(const QString& serial) const;   // external or native
+    bool hasSession(const QString& serial) const;   // external or native, keyed by exactly this serial
+    int sessionCount() const;                       // external + native
 
     // Show the window; log the adb/scrcpy/server paths; if settings.restartAdbOnLaunch:
     // kill-server/start-server (async) and `adb tcpip <port>` for the last known device when
@@ -105,11 +106,14 @@ private:
     void applySettings();
 
     QString scrcpyPath() const;
+    QString adbPathForScrcpy();   // absolute path of our adb for env ADB of external scrcpy, "" if unresolved
     QString serialFor(const QString& idOrSerial) const;
     const DiscoveredDevice* onlineDevice(const QString& serial) const;
     SessionOptions optionsFor(const QString& idOrSerial, const QString& serial) const;
 
-    int sessionCount() const;   // external + native
+    // The serial an existing session (either kind) of this device runs under: the input itself, what serialFor()
+    // resolves it to, or any endpoint / USB serial of its device record (or of the same online device). "" = none.
+    QString existingSessionKey(const QString& idOrSerial) const;
     void logDeviceInfo(const QString& serial, const QColor& color);
     void connectNative(const QString& idOrEndpoint, const QString& serial);
     QString nativeTitle(const QString& idOrEndpoint, const QString& serial) const;
@@ -129,6 +133,7 @@ private:
     QString m_configDir;
     bool m_storeExisted = false;     // devices.json was there at construction: no legacy import
     QStringList m_startupNotes;      // logged by startup() (settings import, unreadable files)
+    QStringList m_startupToasts;     // shown by startup() (an unreadable file moved aside)
     std::unique_ptr<Settings> m_settings;
     std::unique_ptr<DeviceStore> m_store;
     std::unique_ptr<Fonts> m_fonts;

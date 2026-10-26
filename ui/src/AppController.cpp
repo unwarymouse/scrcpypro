@@ -145,6 +145,17 @@ QStringList detailParts(const DiscoveredDevice& d)
     return parts;
 }
 
+// Moves an unreadable config file to "<name>.bad-<yyyyMMdd-HHmmss>" so no later save overwrites it.
+// Returns the backup's path, "" when the rename failed.
+QString moveAside(const QString& path)
+{
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    QString backup = QStringLiteral("%1.bad-%2").arg(path, stamp);
+    for (int n = 2; QFileInfo::exists(backup) && n < 100; ++n)
+        backup = QStringLiteral("%1.bad-%2-%3").arg(path, stamp).arg(n);
+    return QFile::rename(path, backup) ? backup : QString();
+}
+
 void hideConsoleWindow(QProcess* proc)
 {
 #ifdef Q_OS_WIN
@@ -180,10 +191,22 @@ AppController::AppController(const QString& configDir, QObject* parent)
     const QString storePath = dir.filePath(QStringLiteral("devices.json"));
     m_storeExisted = QFileInfo::exists(storePath);
 
+    // An unreadable file is moved aside before anything can save over it (the user may want it back).
+    const auto setAside = [this](const QString& path, const QString& fallback) {
+        const QString backup = moveAside(path);
+        if (backup.isEmpty()) {
+            m_startupNotes << QStringLiteral("WARNING: %1 is unreadable and could not be backed up — %2.").arg(native(path), fallback);
+            m_startupToasts << QStringLiteral("%1 is unreadable").arg(QFileInfo(path).fileName());
+            return;
+        }
+        m_startupNotes << QStringLiteral("WARNING: %1 is unreadable — moved it to %2; %3.").arg(native(path), native(backup), fallback);
+        m_startupToasts << QStringLiteral("%1 was unreadable — backed up to %2").arg(QFileInfo(path).fileName(), native(backup));
+    };
+
     m_settings = std::make_unique<Settings>(settingsPath);
     if (QFileInfo::exists(settingsPath)) {
         if (!m_settings->load())
-            m_startupNotes << QStringLiteral("WARNING: %1 is unreadable — using default settings.").arg(native(settingsPath));
+            setAside(settingsPath, QStringLiteral("using default settings"));
     } else if (const QString legacy = Settings::legacySettingsPath(); !legacy.isEmpty()) {
         // First run: carry the Python launcher's fonts, paths and window geometry over.
         QFile f(legacy);
@@ -196,7 +219,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     }
     m_store = std::make_unique<DeviceStore>(storePath);
     if (!m_store->load())
-        m_startupNotes << QStringLiteral("WARNING: %1 is unreadable — starting with no remembered devices.").arg(native(storePath));
+        setAside(storePath, QStringLiteral("starting with no remembered devices"));
     m_adbOverrideInUse = m_settings->adbPathOverride;
 
     m_fonts = std::make_unique<Fonts>();
@@ -321,8 +344,7 @@ AdbClient* AppController::adb()
         if (program.isEmpty()) {
             program = AdbClient::locateBundledAdb();
             // Not bundled and not on PATH: the Python launcher's rule, adb next to scrcpy (or in the
-            // legacy launcher's D:\apps\scrcpy folder). Stop-gap until Task 17 bundles adb and
-            // scrcpy-server next to the exe.
+            // legacy launcher's D:\apps\scrcpy folder).
             if (program == QLatin1String("adb") && QStandardPaths::findExecutable(program).isEmpty()) {
                 const QFileInfo scrcpy(scrcpyPath());
                 const QString scrcpyDir = scrcpy.isAbsolute() ? scrcpy.absolutePath() : QString();
@@ -361,7 +383,7 @@ QString AppController::scrcpyPath() const
     const QString override = m_settings->scrcpyPathOverride.trimmed();
     if (!override.isEmpty())
         return override;
-    // The legacy launcher's folder (D:\apps\scrcpy) is a stop-gap until Task 17 bundles the binaries.
+    // Next to the exe (the bundle), else the legacy launcher's folder (D:\apps\scrcpy).
     for (const QString& dir : {QCoreApplication::applicationDirPath(), legacyDir()}) {
         const QString found = existingIn(dir, exeName(QStringLiteral("scrcpy")));
         if (!found.isEmpty())
@@ -379,6 +401,9 @@ void AppController::startup()
     for (const QString& note : std::as_const(m_startupNotes))
         log(note);
     m_startupNotes.clear();
+    for (const QString& text : std::as_const(m_startupToasts))
+        Toast::show(QStringLiteral("Config file unreadable"), text, 8000);
+    m_startupToasts.clear();
     importLegacyDevices();
     if (m_settings->restartAdbOnLaunch)
         restartAdbServer();
@@ -662,6 +687,51 @@ const DiscoveredDevice* AppController::onlineDevice(const QString& serial) const
     return nullptr;
 }
 
+QString AppController::existingSessionKey(const QString& idOrSerial) const
+{
+    const QString key = idOrSerial.trimmed();
+    QStringList keys{key, serialFor(key)};
+    std::optional<DeviceRecord> r = m_store->byId(key);
+    if (!r)
+        r = m_store->byEndpoint(key);
+    if (!r) {
+        for (const DeviceRecord& d : m_store->devices()) {
+            if (!d.usbSerial.isEmpty() && d.usbSerial == key) {
+                r = d;
+                break;
+            }
+        }
+    }
+    QString hw = r ? r->id : QString();
+    if (const DiscoveredDevice* d = onlineDevice(key); d && !d->hwSerial.isEmpty()) {
+        hw = d->hwSerial;
+        if (!r)
+            r = m_store->byId(hw);
+    }
+    if (r)
+        keys << r->endpoints << r->usbSerial;
+    if (!hw.isEmpty()) {   // the same device online under another transport
+        for (const DiscoveredDevice& d : m_online)
+            if (d.hwSerial == hw)
+                keys << d.entry.serial;
+    }
+    for (const QString& k : std::as_const(keys))
+        if (!k.isEmpty() && (m_sessions.count(k) > 0 || m_native->has(k)))
+            return k;
+    return {};
+}
+
+// The adb that external scrcpy windows get through env ADB: ours, as an absolute path ("" = unresolvable,
+// scrcpy then uses its own lookup).
+QString AppController::adbPathForScrcpy()
+{
+    const QString program = adb()->program();
+    const QFileInfo fi(program);
+    if (fi.isAbsolute())
+        return fi.isFile() ? native(fi.absoluteFilePath()) : QString();
+    return native(QStandardPaths::findExecutable(program));
+}
+
 // The sidebar's options with the remembered device's sparse override on top.
 SessionOptions AppController::optionsFor(const QString& idOrSerial, const QString& serial) const
 {
@@ -712,13 +782,15 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
         log(QStringLiteral("ERROR: No device selected and no IP entered."));
         return;
     }
-    if (!external && m_native->has(serial) && m_native->session(serial)->state() == ScrcpySession::State::Stopped) {
-        log(QStringLiteral("Retrying %1…").arg(serial));   // its tab shows an error: start it again
-        m_native->retry(serial);
+    // One session per device, whichever of its serials (USB, any endpoint) the session runs under.
+    const QString existing = existingSessionKey(idOrEndpoint);
+    if (!external && m_native->has(existing) && m_native->session(existing)->state() == ScrcpySession::State::Stopped) {
+        log(QStringLiteral("Retrying %1…").arg(existing));   // its tab shows an error: start it again
+        m_native->retry(existing);
         return;
     }
-    if (hasSession(serial)) {
-        log(QStringLiteral("Already connected to %1.").arg(serial));
+    if (!existing.isEmpty()) {
+        log(QStringLiteral("Already connected to %1.").arg(existing));
         return;
     }
     if (!external) {
@@ -793,6 +865,14 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
 {
     const QString jar = m_serverJarForTests.isEmpty() ? bundledServerPath() : m_serverJarForTests;
     SessionOptions options = optionsFor(idOrEndpoint, serial);
+    if (options.codec == SessionOptions::Codec::AV1) {
+        // The in-app decoder path is H.264/H.265 only for now; refuse instead of a tab that never shows a frame.
+        const QString text = QStringLiteral("AV1 is not supported in in-app tabs yet — pick H.264/H.265 or use an external window");
+        log(QStringLiteral("ERROR: %1 (%2 not connected).").arg(text, serial));
+        if (!m_shuttingDown)
+            Toast::show(QStringLiteral("Not connected"), text, 6000);
+        return;
+    }
     if (options.recordEnabled) {
         // The tab mirrors without recording rather than pretend it records.
         const QString text = QStringLiteral("Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'");
@@ -901,6 +981,7 @@ void AppController::startProcess(Session* s)
 
     auto* proc = new ExternalSession(scrcpyPath(), s->serial, options, m_settings->forceWirelessAdb, this);
     proc->setPrefixArgs(m_externalPrefix);
+    proc->setAdbPath(adbPathForScrcpy());
     const QString serial = s->serial;
     const quint64 token = s->token;
     const QColor color = s->color;
@@ -965,9 +1046,9 @@ void AppController::onSessionExited(const QString& serial, quint64 token, int co
 
 void AppController::disconnectSession(const QString& serial)
 {
-    QString key = serial;
-    if (!hasSession(key))
-        key = serialFor(serial);
+    const QString key = existingSessionKey(serial);
+    if (key.isEmpty())
+        return;
     if (m_native->has(key)) {
         m_native->stop(key);   // user stop: no reconnect; ended() follows once it has stopped
         return;
