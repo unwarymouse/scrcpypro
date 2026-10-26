@@ -29,6 +29,7 @@ extern "C" {
 #include <QHostAddress>
 #include <QImage>
 #include <QLabel>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -37,6 +38,7 @@ extern "C" {
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTcpServer>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -916,6 +918,72 @@ private slots:
         QVERIFY(child<QLabel>(tab, "recordLabel")->maximumWidth() <= 220);   // a long file name stays short
     }
 
+    // Found by review: buttons added with QToolBar::addWidget() never show up in the » menu, so the
+    // ones that did not fit were unreachable. They are actions now: the menu lists and triggers them.
+    void overflow_menu_lists_hidden_buttons()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        win->resize(360, 640);   // a narrow floating window
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QTRY_VERIFY(ext->isVisible());
+        auto* dock = child<QToolButton>(tab, "detachButton");
+        QVERIFY(dock->isVisible());   // first in the bar: Dock never hides behind »
+        QCOMPARE(dock->text(), QStringLiteral("⇲ Dock"));
+        QVERIFY(!child<QToolButton>(tab, "statsButton")->isVisible());
+        QVERIFY(!tab->showStats());
+        QVERIFY(ext->menu() && !ext->menu()->actions().isEmpty());   // filled by the layout, before it opens
+
+        // Click »: the menu lists the hidden buttons by text; pick Stats from it.
+        QStringList listed;
+        QTimer poll;
+        poll.setInterval(20);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu)
+                return;
+            poll.stop();
+            for (QAction* a : menu->actions())
+                listed << a->text();
+            for (QAction* a : menu->actions())
+                if (a->text() == QStringLiteral("Stats"))
+                    menu->setActiveAction(a);
+            QTest::keyClick(menu, Qt::Key_Return);
+        });
+        poll.start();
+        QTimer::singleShot(3000, &poll, [&] {   // never hang: close whatever is open
+            poll.stop();
+            if (QWidget* popup = QApplication::activePopupWidget())
+                popup->close();
+        });
+        QTest::mouseClick(ext, Qt::LeftButton);
+        QTRY_VERIFY(!listed.isEmpty());
+        QVERIFY2(listed.contains(QStringLiteral("Stats")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(listed.contains(QStringLiteral("Full")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(listed.contains(QStringLiteral("Record")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(!listed.contains(QString()), qPrintable(listed.join(QLatin1Char('|'))));   // no textless entries
+        QVERIFY(!listed.contains(QStringLiteral("⇲ Dock")));
+        QTRY_VERIFY(tab->showStats());   // triggered from the menu
+        QVERIFY(child<QToolButton>(tab, "statsButton")->isChecked());
+        QVERIFY(child<QLabel>(tab, "statsOverlay")->isVisible());
+
+        dock->click();   // Dock, still on the bar
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
     void floating_window_fits_the_screen()
     {
         qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");   // portrait (216x480) for the first 1.3 s
@@ -944,6 +1012,7 @@ private slots:
         QVERIFY2(tiny.contains(win->frameGeometry()), qPrintable(QStringLiteral("%1,%2 %3x%4")
                                                                  .arg(win->frameGeometry().x()).arg(win->frameGeometry().y())
                                                                  .arg(win->frameGeometry().width()).arg(win->frameGeometry().height())));
+        QVERIFY(child<QToolButton>(rig.tab.get(), "detachButton")->isVisible());   // Dock is reachable
         const QRect offset(100, 50, 700, 500);   // up-left of a screen that does not start at 0,0
         win->showAt(QPoint(-900, -700), offset);
         QVERIFY(offset.contains(win->frameGeometry()));

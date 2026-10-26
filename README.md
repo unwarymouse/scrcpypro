@@ -26,9 +26,9 @@ Linux build is described below but has not been built or run yet.
   auto-reconnect, recording. Fullscreen, always on top, borderless, UHID keyboard and Force Wireless
   ADB apply to external windows only (in-app tabs use the device's current transport). AV1 is
   external-only too.
-- **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
-  on/off, Vol −, Vol +, Rotate, Shot, Record, Keys, Full, Stats, Detach; tooltips explain each, and
-  in a narrow window the last ones move behind ») above the video, which
+- **Session tabs:** one tab per device. The tab has a toolbar (Detach, Home, Back, Recents, Power,
+  Screen on/off, Vol −, Vol +, Rotate, Shot, Record, Keys, Full, Stats; tooltips explain each, and
+  in a narrow window the last ones move into the » menu) above the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
   Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows

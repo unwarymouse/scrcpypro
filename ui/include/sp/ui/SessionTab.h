@@ -9,6 +9,7 @@
 
 #include <functional>
 
+class QAction;
 class QFrame;
 class QLabel;
 class QPushButton;
@@ -23,8 +24,8 @@ class Fonts;
 class StatsOverlay;
 class VideoView;
 
-// One native session's tab page: a toolbar (Home, Back, Recents, Power, Screen on/off, Volume−,
-// Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats, Detach) over the VideoView, with an
+// One native session's tab page: a toolbar (Detach, Home, Back, Recents, Power, Screen on/off, Volume−,
+// Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats) over the VideoView, with an
 // overlay on the view while not streaming ("Deploying…", "Connecting…", "Reconnecting (attempt
 // n/3)…", "Error: …" with Retry and Close).
 //
@@ -42,9 +43,10 @@ class VideoView;
 // "REC <file name>" label sits next to the stats (also in statusText()); recordingFailed() becomes
 // an "ERROR: …" console line and a Toast.
 //
-// The buttons sit in a QToolBar with short labels (tooltips say the rest): when the tab is
-// narrower than the row, the last ones move behind the toolbar's » extension button, so the
-// toolbar never dictates the window's minimum width.
+// The buttons are QActions of a QToolBar with short labels (tooltips say the rest); each one's
+// QToolButton keeps the object name (detachButton, homeButton, ...). When the tab is narrower than
+// the row, the last ones move into the menu of the toolbar's » button, so the toolbar never
+// dictates the window's minimum width. Detach/Dock comes first: a narrow window always shows it.
 //
 // Detach ("⇱ Detach") emits detachRequested(); while the tab sits in its own window
 // (setFloating(true)) the same button reads "⇲ Dock" and emits dockRequested(). The owner moves
@@ -110,7 +112,9 @@ signals:
 
 private:
     QWidget* buildToolbar(Fonts* fonts);
-    QToolButton* addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip);
+    // An action of `bar` (shown in the » menu when it does not fit) whose button is `objectName`.
+    QAction* addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip,
+                       bool checkable = false);
     void wireView();
     void sendKeyPress(qint32 keycode);   // Down + Up
     void onStateChanged(ScrcpySession::State state);
@@ -125,12 +129,12 @@ private:
     QLabel* m_overlayLabel = nullptr;
     QPushButton* m_retryButton = nullptr;
     QPushButton* m_closeButton = nullptr;
-    QToolButton* m_screenButton = nullptr;
-    QToolButton* m_captureButton = nullptr;
-    QToolButton* m_fullscreenButton = nullptr;
-    QToolButton* m_statsButton = nullptr;
-    QToolButton* m_recordButton = nullptr;
-    QToolButton* m_detachButton = nullptr;
+    QAction* m_screenAction = nullptr;
+    QAction* m_captureAction = nullptr;
+    QAction* m_fullscreenAction = nullptr;
+    QAction* m_statsAction = nullptr;
+    QAction* m_recordAction = nullptr;
+    QAction* m_detachAction = nullptr;
     QLabel* m_recordLabel = nullptr;
     StatsOverlay* m_stats = nullptr;
     QShortcut* m_escape = nullptr;

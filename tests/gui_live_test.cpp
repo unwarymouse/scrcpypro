@@ -48,11 +48,14 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QAction>
 #include <QImage>
+#include <QMenu>
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTabBar>
@@ -295,6 +298,26 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(floating));
         QTest::qWait(1500);
         QVERIFY2(session->state() == State::Streaming, qPrintable(console()));
+        // On screen, frame included; the buttons that do not fit are in the » menu, by text.
+        const QRect frame = floating->frameGeometry();
+        const QRect avail = floating->screen()->availableGeometry();
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QStringList overflow, hidden;
+        if (ext->isVisible() && ext->menu())
+            for (QAction* a : ext->menu()->actions())
+                overflow << a->text();
+        for (QToolButton* b : tab->findChildren<QToolButton*>())
+            if (b->objectName().endsWith(QLatin1String("Button")) && !b->isVisible())
+                hidden << b->text();
+        qInfo().noquote() << QStringLiteral("floating window frame %1,%2 %3x%4 on available %5,%6 %7x%8; » %9, menu [%10], hidden [%11]")
+                                 .arg(frame.x()).arg(frame.y()).arg(frame.width()).arg(frame.height())
+                                 .arg(avail.x()).arg(avail.y()).arg(avail.width()).arg(avail.height())
+                                 .arg(ext->isVisible() ? QStringLiteral("shown") : QStringLiteral("hidden"))
+                                 .arg(overflow.join(QLatin1String(", ")), hidden.join(QLatin1String(", ")));
+        QVERIFY2(avail.contains(frame), "the floating window is not fully on screen");
+        QVERIFY(floating->width() <= 900);
+        QCOMPARE(overflow, hidden);   // every hidden button is in the » menu, in order
         const QImage detachedShot = tab->view()->grab().toImage();
         QVERIFY(detachedShot.save(QDir(outDir()).filePath(QStringLiteral("gui_live_detached%1.png").arg(suffix()))));
         const Ink detachedInk = inkOf(detachedShot);
