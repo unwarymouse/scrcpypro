@@ -1,0 +1,632 @@
+#include "sp/DeviceStore.h"
+#include "sp/SessionOptions.h"
+#include "sp/Settings.h"
+#include "sp/adb/AdbClient.h"
+#include "sp/protocol/Constants.h"
+#include "sp/protocol/ControlMessage.h"
+#include "sp/session/ScrcpySession.h"
+#include "sp/ui/AppController.h"
+#include "sp/ui/ConsoleWidget.h"
+#include "sp/ui/DeviceRow.h"
+#include "sp/ui/MainWindow.h"
+#include "sp/ui/SessionTab.h"
+#include "sp/ui/Sidebar.h"
+#include "sp/ui/Theme.h"
+#include "sp/ui/VideoView.h"
+
+#include <QApplication>
+#include <QDeadlineTimer>
+#include <QDir>
+#include <QFile>
+#include <QHostAddress>
+#include <QImage>
+#include <QLabel>
+#include <QProcess>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTcpServer>
+#include <QWheelEvent>
+#include <QTemporaryDir>
+#include <QToolButton>
+#include <QtEndian>
+#include <QtTest>
+
+#include <algorithm>
+#include <memory>
+
+using sp::ScrcpySession;
+using sp::ui::AppController;
+using sp::ui::SessionTab;
+using State = ScrcpySession::State;
+
+namespace {
+
+const QString kFakeAdb = QStringLiteral(TESTS_DIR "/fake_adb.py");
+const QString kSerial = QStringLiteral("192.168.1.190:5555");
+const QString kPixelSerial = QStringLiteral("2B141FDH2004G3");
+const QString kJar = QStringLiteral("C:/fake/scrcpy-server-v3.3.4");
+
+// The offscreen QPA leaves some QPlatformWindow hooks at their defaults ("This plugin does not
+// support raise()" and similar). That is the test platform talking, not the code under test.
+QtMessageHandler g_prevHandler = nullptr;
+
+void filteringHandler(QtMsgType type, const QMessageLogContext& ctx, const QString& msg)
+{
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")
+        && msg.startsWith(QLatin1String("This plugin does not support ")))
+        return;
+    if (g_prevHandler)
+        g_prevHandler(type, ctx, msg);
+}
+
+quint16 freePort()
+{
+    QTcpServer probe;
+    if (!probe.listen(QHostAddress::LocalHost, 0))
+        return 0;
+    return probe.serverPort();
+}
+
+// Lines of the fake adb's invocation log that are exactly `adb connect <endpoint>`.
+int adbConnectCount(const QString& logPath, const QString& endpoint)
+{
+    QFile f(logPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return 0;
+    const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const QString wanted = QStringLiteral("connect ") + endpoint;
+    return int(std::count_if(lines.cbegin(), lines.cend(), [&](const QString& l) { return l.trimmed() == wanted; }));
+}
+
+QByteArray readBytes(const QString& path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+bool adbBusy(sp::AdbClient* adb)
+{
+    const QList<QProcess*> procs = adb->findChildren<QProcess*>();
+    return std::any_of(procs.begin(), procs.end(), [](QProcess* p) { return p->state() != QProcess::NotRunning; });
+}
+
+// Fire-and-forget adb calls (e.g. "forward --remove") may still run after a session stopped.
+void settleAdb(sp::AdbClient* adb)
+{
+    QDeadlineTimer deadline(5000);
+    while (adbBusy(adb) && !deadline.hasExpired())
+        QTest::qWait(20);
+    for (QProcess* p : adb->findChildren<QProcess*>()) {
+        if (p->state() != QProcess::NotRunning) {
+            p->kill();
+            p->waitForFinished(3000);
+        }
+    }
+}
+
+template <typename T>
+T* child(QWidget* w, const char* name)
+{
+    return w->findChild<T*>(QLatin1String(name));
+}
+
+// One ScrcpySession (fake adb in forward mode + fake server) shown in a SessionTab.
+struct TabRig {
+    std::unique_ptr<sp::AdbClient> adb;
+    std::unique_ptr<ScrcpySession> session;
+    std::unique_ptr<SessionTab> tab;
+    QStringList logs;
+
+    TabRig(const sp::SessionOptions& options, quint16 port)
+        : adb(std::make_unique<sp::AdbClient>(QStringLiteral("python"), QStringList{kFakeAdb}))
+        , session(std::make_unique<ScrcpySession>(adb.get(), kSerial, options, kJar))
+    {
+        session->setPortRange(port, port);
+        QObject::connect(session.get(), &ScrcpySession::log, session.get(), [this](const QString& l) { logs << l; });
+        tab = std::make_unique<SessionTab>(session.get(), nullptr);
+        tab->resize(420, 760);
+        tab->show();
+    }
+
+    ~TabRig()
+    {
+        tab.reset();
+        session.reset();   // joins the threads, kills the fake server
+        settleAdb(adb.get());
+    }
+
+    bool streaming(int timeoutMs = 8000)
+    {
+        QDeadlineTimer deadline(timeoutMs);
+        while (!deadline.hasExpired()) {
+            if (session->state() == State::Streaming && tab->view()->hasFrame())
+                return true;
+            QTest::qWait(20);
+        }
+        return false;
+    }
+
+    QString trace() const { return logs.join(QLatin1Char('\n')); }
+};
+
+// A controller on a temp config dir that talks to fake_adb.py and opens native tabs on the fake
+// server's port.
+struct AppRig {
+    explicit AppRig(const QString& dir, quint16 port)
+        : controller(std::make_unique<AppController>(dir))
+    {
+        controller->setAdbClient(&adb);
+        controller->settings()->restartAdbOnLaunch = false;
+        controller->setServerJarPathForTests(kJar);
+        controller->setNativePortRangeForTests(port, port);
+    }
+
+    ~AppRig()
+    {
+        controller.reset();   // stops (joins) every native session
+        settleAdb(&adb);
+    }
+
+    bool startAndDetect()
+    {
+        QSignalSpy detected(controller.get(), &AppController::detectFinished);
+        controller->startup();
+        return detected.wait(10000);
+    }
+
+    QString console() const { return controller->window()->console()->plainText(); }
+    QTabWidget* tabs() const { return controller->window()->tabs(); }
+    SessionTab* sessionTab(int index) const { return qobject_cast<SessionTab*>(tabs()->widget(index)); }
+
+    const sp::ui::SidebarDevice* row(const QString& serial) const
+    {
+        for (sp::ui::DeviceRow* r : controller->window()->sidebar()->findChildren<sp::ui::DeviceRow*>())
+            if (r->device().serialOrEndpoint == serial)
+                return &r->device();
+        return nullptr;
+    }
+
+    sp::AdbClient adb{QStringLiteral("python"), {kFakeAdb}};
+    std::unique_ptr<AppController> controller;
+};
+
+sp::SessionOptions quietOptions()
+{
+    sp::SessionOptions options;
+    options.turnScreenOff = false;   // no SET_DISPLAY_POWER in the control dump
+    return options;
+}
+
+} // namespace
+
+class SessionTabTest : public QObject {
+    Q_OBJECT
+
+    QTemporaryDir m_dir;
+    int m_counter = 0;
+    quint16 m_port = 0;
+
+private slots:
+    void initTestCase()
+    {
+        g_prevHandler = qInstallMessageHandler(&filteringHandler);
+        qApp->setStyleSheet(sp::ui::theme::stylesheet());
+    }
+    void cleanupTestCase() { qInstallMessageHandler(g_prevHandler); }
+
+    void init()
+    {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral(".*")));
+        QVERIFY(m_dir.isValid());
+        sp::Settings::setLegacyPathForTests(QString());   // never the real launcher's file
+        ++m_counter;
+        qputenv("FAKE_ADB_SCENARIO", "noreverse");   // forward mode
+        m_port = freePort();
+        QVERIFY(m_port != 0);
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(m_port));
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+        qunsetenv("FAKE_ADB_LOG");
+    }
+
+    void cleanup()
+    {
+        qunsetenv("FAKE_ADB_SCENARIO");
+        qunsetenv("FAKE_SCRCPY_PORT");
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+        qunsetenv("FAKE_ADB_LOG");
+    }
+
+    void tab_translates_touch_to_control_bytes()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("touch-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--dump-control \"%1\"").arg(dump).toLocal8Bit());
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        sp::ui::VideoView* view = rig.tab->view();
+        const QPoint center = view->rect().center();
+        QTest::mousePress(view, Qt::LeftButton, {}, center);
+        QTest::mouseRelease(view, Qt::LeftButton, {}, center);
+
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump).size(), 64, 3000);
+        QTest::qWait(200);
+        const QByteArray bytes = readBytes(dump);
+        QCOMPARE(bytes.size(), 64);
+        for (int i = 0; i < 2; ++i) {
+            const char* msg = bytes.constData() + i * 32;
+            QCOMPARE(quint8(msg[0]), quint8(sp::proto::ControlType::InjectTouch));
+            QCOMPARE(quint8(msg[1]), quint8(i == 0 ? sp::proto::MotionAction::Down : sp::proto::MotionAction::Up));
+            QCOMPARE(qFromBigEndian<quint64>(msg + 2), sp::proto::kPointerGenericFinger);
+        }
+        // Up has pressure 0, Down pressure 1 (u16 fixed point at offset 22).
+        QCOMPARE(qFromBigEndian<quint16>(bytes.constData() + 22), quint16(0xFFFF));
+        QCOMPARE(qFromBigEndian<quint16>(bytes.constData() + 32 + 22), quint16(0));
+    }
+
+    void toolbar_home_sends_keycode_3_down_up()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("home-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--dump-control \"%1\"").arg(dump).toLocal8Bit());
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        auto* home = child<QToolButton>(rig.tab.get(), "homeButton");
+        QVERIFY(home);
+        QVERIFY(home->focusPolicy() == Qt::NoFocus);   // the view keeps the keyboard
+        home->click();
+        const QByteArray expected = sp::proto::injectKeycode(sp::proto::KeyAction::Down, sp::proto::akey::Home, 0, 0)
+                                    + sp::proto::injectKeycode(sp::proto::KeyAction::Up, sp::proto::akey::Home, 0, 0);
+        QCOMPARE(sp::proto::akey::Home, 3);
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), expected, 3000);
+
+        auto* back = child<QToolButton>(rig.tab.get(), "backButton");
+        QVERIFY(back);
+        back->click();
+        const QByteArray withBack = expected
+            + sp::proto::injectKeycode(sp::proto::KeyAction::Down, sp::proto::akey::Back, 0, 0)
+            + sp::proto::injectKeycode(sp::proto::KeyAction::Up, sp::proto::akey::Back, 0, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), withBack, 3000);
+
+        auto* rotate = child<QToolButton>(rig.tab.get(), "rotateButton");
+        QVERIFY(rotate);
+        rotate->click();
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), withBack + sp::proto::rotateDevice(), 3000);
+    }
+
+    void state_overlay_text()
+    {
+        {   // Deploying -> (Connecting) -> Streaming: the overlay goes away
+            TabRig rig(quietOptions(), m_port);
+            auto* overlay = child<QWidget>(rig.tab.get(), "overlay");
+            auto* label = child<QLabel>(rig.tab.get(), "overlayLabel");
+            auto* retry = child<QPushButton>(rig.tab.get(), "retryButton");
+            QVERIFY(overlay && label && retry);
+            rig.session->start();
+            QCOMPARE(label->text(), QStringLiteral("Deploying…"));
+            QVERIFY(overlay->isVisible());
+            QVERIFY(!retry->isVisible());
+            QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+            QTRY_VERIFY(!overlay->isVisible());
+        }
+        {   // the server dies: "Reconnecting (attempt 1/3)…"
+            qputenv("FAKE_SCRCPY_FLAGS", "--exit-after 20");
+            TabRig rig(quietOptions(), m_port);
+            auto* label = child<QLabel>(rig.tab.get(), "overlayLabel");
+            rig.session->start();
+            QTRY_COMPARE_WITH_TIMEOUT(label->text(), QStringLiteral("Reconnecting (attempt 1/3)…"), 8000);
+            QVERIFY(child<QWidget>(rig.tab.get(), "overlay")->isVisible());
+            qunsetenv("FAKE_SCRCPY_FLAGS");
+        }
+        {   // a terminal failure: "Error: …" with Retry, which starts the session again
+            qputenv("FAKE_ADB_SCENARIO", "pushfail");
+            TabRig rig(quietOptions(), m_port);
+            auto* label = child<QLabel>(rig.tab.get(), "overlayLabel");
+            auto* retry = child<QPushButton>(rig.tab.get(), "retryButton");
+            rig.session->start();
+            QTRY_VERIFY_WITH_TIMEOUT(rig.session->state() == State::Stopped, 5000);
+            QVERIFY2(label->text().startsWith(QStringLiteral("Error: ")), qPrintable(label->text()));
+            QVERIFY2(label->text().contains(QStringLiteral("push")), qPrintable(label->text()));
+            QVERIFY(retry->isVisible());
+            retry->click();
+            QCOMPARE(rig.session->state(), State::Deploying);
+            QCOMPARE(label->text(), QStringLiteral("Deploying…"));
+            QVERIFY(!retry->isVisible());
+            QTRY_VERIFY_WITH_TIMEOUT(rig.session->state() == State::Stopped, 5000);
+            QVERIFY(retry->isVisible());
+        }
+    }
+
+    void tab_translates_scroll_to_control_bytes()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("scroll-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--dump-control \"%1\"").arg(dump).toLocal8Bit());
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        sp::ui::VideoView* view = rig.tab->view();
+        const QPointF center = QPointF(view->rect().center());
+        QWheelEvent wheel(center, view->mapToGlobal(center), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);   // one notch away from the user
+        QApplication::sendEvent(view, &wheel);
+
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump).size(), 21, 3000);
+        QTest::qWait(200);
+        const QByteArray bytes = readBytes(dump);
+        QCOMPARE(bytes.size(), 21);
+        QCOMPARE(quint8(bytes[0]), quint8(sp::proto::ControlType::InjectScroll));
+        QCOMPARE(qFromBigEndian<qint16>(bytes.constData() + 13), qint16(0));        // hscroll
+        QCOMPARE(qFromBigEndian<qint16>(bytes.constData() + 15), qint16(0x0800));   // vscroll: 1 notch / 16
+        QCOMPARE(qFromBigEndian<qint32>(bytes.constData() + 17), qint32(0));        // buttons
+    }
+
+    void screenshot_writes_png()
+    {
+        TabRig rig(quietOptions(), m_port);
+        QTemporaryDir shots;
+        QVERIFY(shots.isValid());
+        rig.tab->setScreenshotDir(shots.path());
+        QString suggested;
+        const QString target = shots.filePath(QStringLiteral("shot.png"));
+        rig.tab->setScreenshotPathPicker([&](const QString& s) {
+            suggested = s;
+            return target;
+        });
+        QSignalSpy logSpy(rig.tab.get(), &SessionTab::log);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        rig.tab->saveScreenshot();
+        const QFileInfo fi(suggested);
+        QCOMPARE(QDir(fi.absolutePath()), QDir(shots.path()));
+        QVERIFY2(fi.fileName().startsWith(QStringLiteral("screenshot-192.168.1.190-5555-")), qPrintable(suggested));
+        QVERIFY2(fi.fileName().endsWith(QStringLiteral(".png")), qPrintable(suggested));
+
+        QImage image;
+        QVERIFY(image.load(target, "PNG"));
+        QCOMPARE(image.size(), rig.tab->view()->lastFrame().size());
+        QVERIFY(!logSpy.isEmpty());
+        QVERIFY2(logSpy.last().at(0).toString().contains(QStringLiteral("Screenshot saved")),
+                 qPrintable(logSpy.last().at(0).toString()));
+
+        // Cancelling the dialog writes nothing.
+        QFile::remove(target);
+        rig.tab->setScreenshotPathPicker([](const QString&) { return QString(); });
+        rig.tab->saveScreenshot();
+        QVERIFY(!QFile::exists(target));
+    }
+
+    void close_tab_stops_session_and_removes_tab()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+
+        c.connectTo(kSerial, false);
+        QCOMPARE(rig.tabs()->count(), 2);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(rig.tabs()->tabText(1), QStringLiteral("Pixel 8 Pro"));
+        QCOMPARE(rig.tabs()->currentIndex(), 1);
+        QVERIFY(c.hasSession(kSerial));
+        QVERIFY(!rig.console().contains(QStringLiteral("Native tabs land")));
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QTRY_VERIFY(rig.row(kSerial) && rig.row(kSerial)->connected);
+        QVERIFY2(rig.console().contains(QStringLiteral("state: Streaming")), qPrintable(rig.console()));
+
+        QPointer<SessionTab> watched(tab);
+        QPointer<ScrcpySession> session(tab->session());
+        emit rig.tabs()->tabCloseRequested(1);   // the tab's close button (Ctrl+W takes the same path)
+        QCOMPARE(session->state(), State::Stopping);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        QTRY_VERIFY(watched.isNull());
+        QTRY_VERIFY(session.isNull());
+        QVERIFY(!c.hasSession(kSerial));
+        QTRY_VERIFY(rig.row(kSerial) && !rig.row(kSerial)->connected);
+        QTest::qWait(ScrcpySession::kReconnectDelayMs + 300);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+        QCOMPARE(rig.tabs()->count(), 1);
+    }
+
+    void fullscreen_and_keyboard_capture()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        sp::ui::VideoView* view = tab->view();
+        view->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+        QVERIFY(tab->captureKeyboard());   // on by default: window shortcuts go to the device
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(!w->isFullscreenMode());
+
+        auto* toolbar = child<QWidget>(tab, "sessionToolbar");
+        QVERIFY(toolbar && toolbar->isVisible());
+        child<QToolButton>(tab, "fullscreenButton")->click();
+        QVERIFY(w->isFullscreenMode());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!toolbar->isVisible());
+        auto* hint = child<QLabel>(tab, "fullscreenHint");   // capture is on: how to get out
+        QVERIFY(hint && hint->isVisible());
+        QCOMPARE(hint->text(), QStringLiteral("Ctrl+Alt+Esc releases the keyboard; F11 leaves fullscreen"));
+        QVERIFY(!w->sidebar()->isVisible());
+        QVERIFY(!rig.tabs()->tabBar()->isVisible());
+        QTest::keyClick(view, Qt::Key_Escape);   // captured: the device gets it
+        QVERIFY(w->isFullscreenMode());
+
+        QTest::keyClick(view, Qt::Key_Escape, Qt::ControlModifier | Qt::AltModifier);   // releases the keyboard
+        QVERIFY(!tab->captureKeyboard());
+        QVERIFY(!child<QToolButton>(tab, "captureButton")->isChecked());
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!w->isFullscreenMode());
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(!hint->isVisible());
+        QVERIFY(toolbar->isVisible());
+        QVERIFY(w->sidebar()->isVisible());
+        QVERIFY(rig.tabs()->tabBar()->isVisible());
+
+        QTest::keyClick(view, Qt::Key_F11);   // window-wide again with capture off; the tab follows
+        QVERIFY(w->isFullscreenMode());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!hint->isVisible());   // capture off: Escape and F11 already work
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(!w->isFullscreenMode());
+        QVERIFY(toolbar->isVisible());
+
+        QTest::keyClick(view, Qt::Key_W, Qt::ControlModifier);   // Ctrl+W closes the session tab
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        QVERIFY(!c.hasSession(kSerial));
+    }
+
+    void close_window_stops_native_sessions()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        QSignalSpy done(&c, &AppController::shutdownFinished);
+        QVERIFY(c.window()->close());
+        QVERIFY(done.wait(4000));
+        QCOMPARE(done.count(), 1);
+        QVERIFY(!c.hasSession(kSerial));
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void wireless_reconnect_and_retry_run_adb_connect_again()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        {   // the server dies: Reconnecting runs `adb connect` again before the next deploy
+            qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.startAndDetect());
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            const int first = adbConnectCount(adbLog, kSerial);
+            QCOMPARE(first, 1);   // open()
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Reconnecting, qPrintable(rig.console()), 8000);
+            QTRY_VERIFY_WITH_TIMEOUT(adbConnectCount(adbLog, kSerial) == first + 1, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(rig.console().count(QStringLiteral("adb connect %1 → connected to").arg(kSerial)), 2, 3000);
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            qunsetenv("FAKE_SCRCPY_FLAGS");
+        }
+        QFile::remove(adbLog);
+        {   // a failed first deploy: the row is no longer "connected", the tab stays; Retry connects again
+            qputenv("FAKE_ADB_SCENARIO", "pushfail");
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.startAndDetect());
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+            QTRY_VERIFY(rig.row(kSerial) && !rig.row(kSerial)->connected);
+            QCOMPARE(rig.tabs()->count(), 2);
+            QVERIFY(rig.controller->hasSession(kSerial));
+            QCOMPARE(adbConnectCount(adbLog, kSerial), 1);
+
+            QSignalSpy states(tab->session(), &ScrcpySession::stateChanged);
+            child<QPushButton>(tab, "retryButton")->click();
+            QCOMPARE(states.count(), 0);   // waits for its adb connect first
+            QTRY_COMPARE_WITH_TIMEOUT(adbConnectCount(adbLog, kSerial), 2, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!states.isEmpty(), 3000);   // then started again
+            QCOMPARE(states.first().first().value<State>(), State::Deploying);
+            QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+            QCOMPARE(rig.console().count(QStringLiteral("adb connect %1 → ").arg(kSerial)), 2);
+        }
+    }
+
+    void native_recording_warns_and_mirrors_unrecorded()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        bool asked = false;
+        c.setRecordPathPicker([&](const QString&) {
+            asked = true;
+            return QString();
+        });
+        QVERIFY(rig.startAndDetect());
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.recordEnabled = true;
+        c.window()->sidebar()->setOptions(options);
+
+        c.connectTo(kSerial, false);
+        QVERIFY2(rig.console().contains(QStringLiteral(
+                     "WARNING: Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'")),
+                 qPrintable(rig.console()));
+        QVERIFY(!asked);   // no file is picked for a recording that will not happen
+        QCOMPARE(rig.tabs()->count(), 2);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QVERIFY(!tab->session()->options().recordEnabled);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+    }
+
+    void second_connect_same_serial_rejected()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        QVERIFY(c.store()->devices().isEmpty());
+
+        c.connectTo(kSerial, false);
+        QCOMPARE(rig.tabs()->count(), 2);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        // Remembered once it streamed, like the external path (hw serial from Discovery).
+        QTRY_VERIFY(c.store()->byEndpoint(kSerial).has_value());
+        QCOMPARE(c.store()->byEndpoint(kSerial)->id, kPixelSerial);
+        sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
+        QVERIFY(saved.load());
+        QVERIFY(saved.byEndpoint(kSerial).has_value());
+
+        c.connectTo(kSerial, false);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QVERIFY2(rig.console().contains(QStringLiteral("Already connected to %1").arg(kSerial)), qPrintable(rig.console()));
+        c.connectTo(kPixelSerial, false);   // the store id resolves to the same endpoint
+        c.connectTo(kSerial, true);         // nor an external window on top of the tab
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(rig.console().count(QStringLiteral("Already connected to %1").arg(kSerial)), 3);
+
+        // The sidebar's "disconnect" action stops it like the tab's close button.
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("disconnect"));
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        QVERIFY(!c.hasSession(kSerial));
+    }
+};
+
+QTEST_MAIN(SessionTabTest)
+#include "session_tab_test.moc"

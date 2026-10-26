@@ -421,6 +421,31 @@ private slots:
         QCOMPARE(again.window()->size(), QSize(760, 540));
     }
 
+    void fullscreen_restored_with_geometry_and_f11_leaves_it()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        sp::Settings settings(dir.filePath(QStringLiteral("settings.json")));
+        {
+            MainWindow w(&settings, nullptr);
+            w.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&w));
+            w.setFullscreenMode(true);
+            QVERIFY(w.isFullScreen());
+            QVERIFY(w.close());   // stores the geometry (full screen included) in `settings`
+        }
+        QVERIFY(!settings.windowGeometry.isEmpty());
+        MainWindow again(&settings, nullptr);
+        QVERIFY(again.isFullscreenMode());   // in sync with the restored state
+        again.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&again));
+        QSignalSpy toggled(&again, &MainWindow::fullscreenToggled);
+        again.setFullscreenMode(false);   // what F11 does: not a no-op
+        QCOMPARE(toggled.count(), 1);
+        QVERIFY(!again.isFullscreenMode());
+        QVERIFY(!again.isFullScreen());
+    }
+
     void console_tab_not_closable()
     {
         QTemporaryDir dir;

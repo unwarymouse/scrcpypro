@@ -25,6 +25,7 @@ namespace sp::ui {
 
 class Fonts;
 class MainWindow;
+class NativeSessionManager;
 class SettingsDialog;
 class TrayController;
 
@@ -32,9 +33,13 @@ class TrayController;
 // owns Settings (<configDir>/settings.json), DeviceStore (<configDir>/devices.json), the fonts,
 // the main window, the AdbClient, Discovery and the mirroring sessions.
 //
-// Sessions run in external-window mode: a stock scrcpy per device, its output in the console under
-// the session colour, auto-reconnect for wireless devices (3 tries, 2 s apart; never after a user
-// stop or exit code 0). The slots that take a serial also accept a device-store id or an endpoint.
+// Native sessions (connectTo(..., external=false), the default) mirror the device in a tab of the
+// main window (NativeSessionManager: ScrcpySession + SessionTab). External sessions run a stock
+// scrcpy per device, its output in the console under the session colour, auto-reconnect for
+// wireless devices (3 tries, 2 s apart; never after a user stop or exit code 0). One session per
+// serial, of either kind. A new device is remembered once its first session connects (external:
+// scrcpy started; native: first frame streamed). The slots that take a serial also accept a
+// device-store id or an endpoint.
 class AppController : public QObject {
     Q_OBJECT
 public:
@@ -49,11 +54,15 @@ public:
     // Asks for the recording file when a connect has recording on (`suggested` = default path);
     // "" cancels the connect. Default: a QFileDialog. Tests replace it.
     void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);
+    // Native sessions: the scrcpy-server jar to push (default: the bundled one) and the local port
+    // range of the tunnel (default: ServerDeployer's).
+    void setServerJarPathForTests(const QString& path);
+    void setNativePortRangeForTests(int first, int last);
 
     MainWindow* window();
     Settings* settings();
     DeviceStore* store();
-    bool hasSession(const QString& serial) const;
+    bool hasSession(const QString& serial) const;   // external or native
 
     // Show the window; log the adb/scrcpy/server paths; if settings.restartAdbOnLaunch:
     // kill-server/start-server (async) and `adb tcpip <port>` for the last known device when
@@ -100,6 +109,14 @@ private:
     const DiscoveredDevice* onlineDevice(const QString& serial) const;
     SessionOptions optionsFor(const QString& idOrSerial, const QString& serial) const;
 
+    int sessionCount() const;   // external + native
+    void logDeviceInfo(const QString& serial, const QColor& color);
+    void connectNative(const QString& idOrEndpoint, const QString& serial);
+    QString nativeTitle(const QString& idOrEndpoint, const QString& serial) const;
+    void rememberOnConnect(const QString& serial, const QColor& color);   // the known-devices rule
+    void onNativeStreaming(const QString& serial);
+    void afterSessionEnded(const QString& ip);
+
     Session* liveSession(const QString& serial, quint64 token);
     void launch(const QString& serial, quint64 token);
     void startProcess(Session* s);
@@ -127,7 +144,9 @@ private:
     std::function<QString(const QString&)> m_recordPathPicker;
     QList<DiscoveredDevice> m_online;
     QStringList m_unreachable;
-    std::map<QString, std::unique_ptr<Session>> m_sessions;   // by adb serial
+    std::map<QString, std::unique_ptr<Session>> m_sessions;   // external sessions by adb serial
+    std::unique_ptr<NativeSessionManager> m_native;           // before m_window is destroyed (its tabs)
+    QString m_serverJarForTests;
     quint64 m_nextToken = 1;
     int m_colorIndex = 0;
     bool m_shuttingDown = false;

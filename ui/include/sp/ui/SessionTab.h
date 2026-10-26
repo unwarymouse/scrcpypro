@@ -1,0 +1,114 @@
+#pragma once
+
+#include "sp/session/ScrcpySession.h"
+
+#include <QColor>
+#include <QPointer>
+#include <QString>
+#include <QWidget>
+
+#include <functional>
+
+class QFrame;
+class QLabel;
+class QPushButton;
+class QShortcut;
+class QTimer;
+class QToolButton;
+
+namespace sp::ui {
+
+class Fonts;
+class VideoView;
+
+// One native session's tab page: a toolbar (Home, Back, Recents, Power, Screen on/off, Volume−,
+// Volume+, Rotate, Screenshot, Keyboard capture, Fullscreen, Stats) over the VideoView, with an
+// overlay on the view while not streaming ("Deploying…", "Connecting…", "Reconnecting (attempt
+// n/3)…", "Error: …" with Retry and Close).
+//
+// Every VideoView signal becomes a proto:: control message sent through the session (touch moves
+// and scrolls droppable, moves coalesced per pointer); toolbar buttons never take focus, so the
+// view keeps the keyboard. Keyboard capture is on by default (application shortcuts such as F11
+// and Ctrl+W reach the device while the view has focus); the toolbar toggle or Ctrl+Alt+Esc
+// turns it off. Escape leaves full screen only while capture is off. Entering full screen with
+// capture on shows a 4 s hint on the video ("Ctrl+Alt+Esc releases the keyboard; F11 leaves
+// fullscreen").
+//
+// `session` must outlive the tab (the controller deletes the tab first); `fonts` may be null.
+class SessionTab : public QWidget {
+    Q_OBJECT
+public:
+    SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent = nullptr);
+    ~SessionTab() override;   // detaches the view from the session
+
+    VideoView* view() { return m_view; }
+    ScrcpySession* session() { return m_session; }
+
+    // Full screen without reparenting: hides the toolbar here and emits fullscreenRequested() so
+    // the window hides its own chrome. No-op when unchanged.
+    void setFullscreen(bool on);
+    bool isFullscreen() const { return m_fullscreen; }
+
+    void setCaptureKeyboard(bool on);   // also the toolbar toggle's state
+    bool captureKeyboard() const { return m_capture; }
+
+    // The tab dot while streaming (the session colour).
+    void setSessionColor(const QColor& color);
+    QString statusText() const;   // "connecting → <serial>", "connected → …", "reconnecting → … (attempt 1/3)", "error → …: <reason>"
+    QColor statusColor() const;   // the tab dot for the current state
+
+    // Screenshots go to `dir` (empty = the Pictures folder) unless the picker says otherwise.
+    void setScreenshotDir(const QString& dir);
+    // Asks for the file (`suggested` = default path); "" cancels. Default: a QFileDialog.
+    void setScreenshotPathPicker(std::function<QString(const QString& suggested)> picker);
+    // What the overlay's Retry does. Default: session()->start().
+    void setRetryHandler(std::function<void()> handler);
+
+public slots:
+    // "<screenshotDir>/screenshot-<serial>-<stamp>.png" via the picker, Decoder::toImage of the
+    // view's last frame, then a log line and a Toast.
+    void saveScreenshot();
+
+signals:
+    void closeRequested();                 // the overlay's Close button (after an error)
+    void log(const QString& line);
+    void fullscreenRequested(bool on);
+    void statusChanged(const QString& text, const QColor& dot);
+
+private:
+    QWidget* buildToolbar(Fonts* fonts);
+    QToolButton* addButton(QWidget* bar, const char* objectName, const QString& text, const QString& tip);
+    void wireView();
+    void sendKeyPress(qint32 keycode);   // Down + Up
+    void onStateChanged(ScrcpySession::State state);
+    void onStats(const ScrcpySession::Stats& stats);
+    void updateOverlay();
+    void retry();
+
+    QPointer<ScrcpySession> m_session;
+    VideoView* m_view = nullptr;
+    QWidget* m_toolbar = nullptr;
+    QFrame* m_overlay = nullptr;
+    QLabel* m_overlayLabel = nullptr;
+    QPushButton* m_retryButton = nullptr;
+    QPushButton* m_closeButton = nullptr;
+    QToolButton* m_screenButton = nullptr;
+    QToolButton* m_captureButton = nullptr;
+    QToolButton* m_fullscreenButton = nullptr;
+    QToolButton* m_statsButton = nullptr;
+    QLabel* m_statsLabel = nullptr;
+    QShortcut* m_escape = nullptr;
+    QLabel* m_fullscreenHint = nullptr;
+    QTimer* m_hintTimer = nullptr;
+
+    QColor m_sessionColor;
+    QString m_error;   // the last errorOccurred() reason, cleared when the session starts again
+    bool m_fullscreen = false;
+    bool m_capture = true;
+    bool m_screenOn = true;
+    QString m_screenshotDir;
+    std::function<QString(const QString&)> m_screenshotPicker;
+    std::function<void()> m_retryHandler;
+};
+
+} // namespace sp::ui
