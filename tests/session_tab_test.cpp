@@ -8,6 +8,7 @@
 #include "sp/ui/AppController.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
+#include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/StatsOverlay.h"
@@ -29,13 +30,16 @@ extern "C" {
 #include <QHostAddress>
 #include <QImage>
 #include <QLabel>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTcpServer>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -48,6 +52,7 @@ extern "C" {
 
 using sp::ScrcpySession;
 using sp::ui::AppController;
+using sp::ui::FloatingSessionWindow;
 using sp::ui::SessionTab;
 using State = ScrcpySession::State;
 
@@ -247,6 +252,28 @@ int probePackets(const QString& path, bool* firstIsKey)
     }
     avformat_close_input(&ctx);
     return packets;
+}
+
+// Share of the pixels that are not near black.
+double litShare(const QImage& source)
+{
+    if (source.isNull())
+        return 0;
+    const QImage img = source.convertToFormat(QImage::Format_RGB32);
+    qint64 lit = 0, total = 0;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x) {
+            const QRgb p = img.pixel(x, y);
+            ++total;
+            if (qRed(p) + qGreen(p) + qBlue(p) > 3 * 24)
+                ++lit;
+        }
+    return total ? double(lit) / double(total) : 0;
+}
+
+FloatingSessionWindow* floatingOf(SessionTab* tab)
+{
+    return qobject_cast<FloatingSessionWindow*>(tab->window());
 }
 
 sp::SessionOptions quietOptions()
@@ -716,6 +743,322 @@ private slots:
         QVERIFY(done.wait(4000));
         QCOMPARE(done.count(), 1);
         QVERIFY(!c.hasSession(kSerial));
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void double_click_detaches_and_close_redocks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QPointer<ScrcpySession> session(tab->session());
+        QTRY_VERIFY2_WITH_TIMEOUT(session->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QTabBar* bar = rig.tabs()->tabBar();
+        auto* detach = child<QToolButton>(tab, "detachButton");
+        QVERIFY(detach);
+        QCOMPARE(detach->text(), QStringLiteral("⇱ Detach"));
+        QCOMPARE(detach->focusPolicy(), Qt::NoFocus);
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(0).center());   // the Console: not detachable
+        QTest::qWait(100);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QVERIFY(!floatingOf(tab));
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());
+        QTRY_COMPARE(rig.tabs()->count(), 1);
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QCOMPARE(win->centralWidget(), static_cast<QWidget*>(tab));   // the same widget, reparented
+        QCOMPARE(tab->session(), session.data());                     // the same session
+        QCOMPARE(win->windowTitle(), QStringLiteral("Pixel 8 Pro — scrcpy pro"));
+        QVERIFY(win->isVisible());
+        QVERIFY(tab->isVisible());
+        QCOMPARE(detach->text(), QStringLiteral("⇲ Dock"));
+        QCOMPARE(session->state(), State::Streaming);
+        QVERIFY(c.hasSession(kSerial));
+
+        // Another tab opened meanwhile: the re-docked one goes right after the Console.
+        auto* other = new QWidget;
+        w->addSessionTab(other, QStringLiteral("other"), QColor(Qt::red));
+        QVERIFY(!win->close());   // the close button re-docks instead of stopping
+        QCOMPARE(rig.tabs()->count(), 3);
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(rig.tabs()->widget(2), other);
+        QCOMPARE(rig.tabs()->currentIndex(), 1);
+        QCOMPARE(rig.tabs()->tabText(1), QStringLiteral("Pixel 8 Pro"));
+        QCOMPARE(tab->window(), static_cast<QWidget*>(w));
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(detach->text(), QStringLiteral("⇱ Detach"));
+        QCOMPARE(session->state(), State::Streaming);
+        rig.tabs()->removeTab(2);
+        delete other;
+
+        // The toolbar: Detach, then the same button as Dock.
+        detach->click();
+        QCOMPARE(rig.tabs()->count(), 1);
+        win = floatingOf(tab);
+        QVERIFY(win);
+        QCOMPARE(detach->text(), QStringLiteral("⇲ Dock"));
+        detach->click();
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QTRY_VERIFY(win.isNull());
+        QTest::qWait(300);
+        QCOMPARE(session->state(), State::Streaming);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void floating_window_fullscreen()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        auto* toolbar = child<QWidget>(tab, "sessionToolbar");
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        win->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(win));
+        tab->setCaptureKeyboard(false);   // else F11 goes to the device
+        sp::ui::VideoView* view = tab->view();
+        view->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+
+        child<QToolButton>(tab, "fullscreenButton")->click();   // this window, not the main one
+        QVERIFY(win->isFullScreen());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!toolbar->isVisible());
+        QVERIFY(!w->isFullscreenMode());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(!win->isFullScreen());
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(toolbar->isVisible());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(win->isFullScreen());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!w->isFullscreenMode());
+        QTest::keyClick(view, Qt::Key_Escape);   // capture off: Escape leaves too
+        QVERIFY(!win->isFullScreen());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(win->isFullScreen());
+
+        // The main window's full screen leaves a floating tab alone.
+        w->setFullscreenMode(true);
+        QVERIFY(tab->isFullscreen());   // still its own window's
+        w->setFullscreenMode(false);
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(win->isFullScreen());
+
+        // Re-docking in full screen: the tab follows the main window (not full screen).
+        QVERIFY(!win->close());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(toolbar->isVisible());
+        QVERIFY(!w->isFullscreenMode());
+        QTRY_VERIFY(win.isNull());
+        QVERIFY(rig.tabs()->tabBar()->isVisible());
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void detach_survives_video_frames()
+    {
+        // 20 fps: the fixture's 85 packets last about 4 s, enough for both halves.
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 20");
+        const auto unsetFlags = qScopeGuard([] { qunsetenv("FAKE_SCRCPY_FLAGS"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        sp::ui::VideoView* view = tab->view();
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming && view->hasFrame(),
+                                  qPrintable(rig.console()), 8000);
+
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        // Still presenting while floating: new frames arrive in the floating window's view.
+        const qint64 floatingPts = view->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != floatingPts, 3000);
+        QVERIFY(view->presentedFrameSize().isValid());
+        // The fixture is a dark home screen (a few light icons): any lit pixel is the picture.
+        QVERIFY2(litShare(view->grab().toImage()) > 0, "the floating view is blank");
+
+        QVERIFY(!win->close());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        // ... and after re-docking, in the docked view.
+        const qint64 dockedPts = view->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != dockedPts, 3000);
+        QVERIFY(view->presentedFrameSize().isValid());
+        QVERIFY2(litShare(view->grab().toImage()) > 0, "the re-docked view is blank");
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void toolbar_is_compact_with_overflow()
+    {
+        TabRig rig(quietOptions(), m_port);   // not started: only the layout matters
+        SessionTab* tab = rig.tab.get();
+        // The toolbar does not set the window's minimum width any more.
+        QVERIFY2(tab->minimumSizeHint().width() <= 420, qPrintable(QString::number(tab->minimumSizeHint().width())));
+        tab->resize(360, 640);
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QTRY_VERIFY(ext->isVisible());   // the last buttons are behind »
+        QCOMPARE(ext->focusPolicy(), Qt::NoFocus);
+        QVERIFY(child<QToolButton>(tab, "homeButton")->isVisible());
+        QVERIFY(tab->width() <= 360);
+        tab->resize(2400, 640);   // everything fits: no »
+        QTRY_VERIFY(!ext->isVisible());
+        QVERIFY(child<QToolButton>(tab, "detachButton")->isVisible());
+        QVERIFY(child<QLabel>(tab, "recordLabel")->maximumWidth() <= 220);   // a long file name stays short
+    }
+
+    // Found by review: buttons added with QToolBar::addWidget() never show up in the » menu, so the
+    // ones that did not fit were unreachable. They are actions now: the menu lists and triggers them.
+    void overflow_menu_lists_hidden_buttons()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        win->resize(360, 640);   // a narrow floating window
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QTRY_VERIFY(ext->isVisible());
+        auto* dock = child<QToolButton>(tab, "detachButton");
+        QVERIFY(dock->isVisible());   // first in the bar: Dock never hides behind »
+        QCOMPARE(dock->text(), QStringLiteral("⇲ Dock"));
+        QVERIFY(!child<QToolButton>(tab, "statsButton")->isVisible());
+        QVERIFY(!tab->showStats());
+        QVERIFY(ext->menu() && !ext->menu()->actions().isEmpty());   // filled by the layout, before it opens
+
+        // Click »: the menu lists the hidden buttons by text; pick Stats from it.
+        QStringList listed;
+        QTimer poll;
+        poll.setInterval(20);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu)
+                return;
+            poll.stop();
+            for (QAction* a : menu->actions())
+                listed << a->text();
+            for (QAction* a : menu->actions())
+                if (a->text() == QStringLiteral("Stats"))
+                    menu->setActiveAction(a);
+            QTest::keyClick(menu, Qt::Key_Return);
+        });
+        poll.start();
+        QTimer::singleShot(3000, &poll, [&] {   // never hang: close whatever is open
+            poll.stop();
+            if (QWidget* popup = QApplication::activePopupWidget())
+                popup->close();
+        });
+        QTest::mouseClick(ext, Qt::LeftButton);
+        QTRY_VERIFY(!listed.isEmpty());
+        QVERIFY2(listed.contains(QStringLiteral("Stats")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(listed.contains(QStringLiteral("Full")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(listed.contains(QStringLiteral("Record")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(!listed.contains(QString()), qPrintable(listed.join(QLatin1Char('|'))));   // no textless entries
+        QVERIFY(!listed.contains(QStringLiteral("⇲ Dock")));
+        QTRY_VERIFY(tab->showStats());   // triggered from the menu
+        QVERIFY(child<QToolButton>(tab, "statsButton")->isChecked());
+        QVERIFY(child<QLabel>(tab, "statsOverlay")->isVisible());
+
+        dock->click();   // Dock, still on the bar
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void floating_window_fits_the_screen()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");   // portrait (216x480) for the first 1.3 s
+        const auto unsetFlags = qScopeGuard([] { qunsetenv("FAKE_SCRCPY_FLAGS"); });
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        rig.tab->resize(1469, 860);   // a docked tab on a 1920 px screen, as in the live run
+        QCoreApplication::processEvents();
+        QCOMPARE(rig.tab->view()->presentedFrameSize(), QSize(216, 480));
+
+        auto* win = new FloatingSessionWindow(rig.tab.get());
+        const auto giveBack = qScopeGuard([&] {   // the rig deletes the tab
+            win->takeTab();
+            delete win;
+        });
+        // A portrait phone gets a narrow window, as tall as the tab was.
+        QVERIFY2(win->width() <= 900, qPrintable(QString::number(win->width())));
+        QVERIFY(win->width() >= 320);
+        QCOMPARE(win->height(), 860);
+
+        // A tiny fake screen: the window is shrunk and shifted inside it, frame included.
+        const QRect tiny(0, 0, 640, 480);
+        win->showAt(QPoint(450, 300), tiny);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QVERIFY2(tiny.contains(win->frameGeometry()), qPrintable(QStringLiteral("%1,%2 %3x%4")
+                                                                 .arg(win->frameGeometry().x()).arg(win->frameGeometry().y())
+                                                                 .arg(win->frameGeometry().width()).arg(win->frameGeometry().height())));
+        QVERIFY(child<QToolButton>(rig.tab.get(), "detachButton")->isVisible());   // Dock is reachable
+        const QRect offset(100, 50, 700, 500);   // up-left of a screen that does not start at 0,0
+        win->showAt(QPoint(-900, -700), offset);
+        QVERIFY(offset.contains(win->frameGeometry()));
+        QVERIFY(win->isVisible());
+    }
+
+    void shutdown_with_floating_window_stops_session()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        QPointer<SessionTab> tab(rig.sessionTab(1));
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QPointer<ScrcpySession> session(tab->session());
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QCOMPARE(rig.tabs()->count(), 1);
+
+        QSignalSpy done(&c, &AppController::shutdownFinished);
+        QVERIFY(c.window()->close());
+        QVERIFY(win.isNull() || !win->isVisible());   // closed at once, not re-docked
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(done.wait(4000));
+        QCOMPARE(done.count(), 1);
+        QVERIFY(!c.hasSession(kSerial));
+        QTRY_VERIFY(win.isNull());
+        QVERIFY(tab.isNull());
+        QVERIFY(session.isNull());
         QCOMPARE(rig.tabs()->count(), 1);
         QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
     }

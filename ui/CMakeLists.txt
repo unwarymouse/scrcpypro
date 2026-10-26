@@ -7,6 +7,7 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/ConsoleWidget.h
     include/sp/ui/DeviceOptionsDialog.h
     include/sp/ui/DeviceRow.h
+    include/sp/ui/FloatingSessionWindow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
     include/sp/ui/KeyMap.h
@@ -28,6 +29,7 @@ add_library(scrcpy_ui STATIC
     src/ConsoleWidget.cpp
     src/DeviceOptionsDialog.cpp
     src/DeviceRow.cpp
+    src/FloatingSessionWindow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp
     src/KeyMap.cpp

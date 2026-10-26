@@ -29,12 +29,16 @@ Linux build is described below but has not been built or run yet.
   remembers that endpoint for the device and opens the tab on it, so the cable is free (e.g. for
   Godot); every step is in the console, and if one fails the tab mirrors over USB. AV1 is
   external-only too.
-- **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
-  on/off, Vol −, Vol +, Rotate, Screenshot, Record, Capture keys, Fullscreen, Stats) above the video, which
+- **Session tabs:** one tab per device. The tab has a toolbar (Detach, Home, Back, Recents, Power,
+  Screen on/off, Vol −, Vol +, Rotate, Shot, Record, Keys, Full, Stats; tooltips explain each, and
+  in a narrow window the last ones move into the » menu) above the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
   Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows
-  reconnect wireless sessions only.
+  reconnect wireless sessions only. Session tabs can be dragged into any order (the Console stays
+  first); a middle click closes one. *Detach* (or a double click on the tab) moves the device into
+  its own window, the session carrying on; that window's close button or *Dock* puts it back as
+  the first tab after the Console. F11 in a detached window makes that window full screen.
 - **Input in the video:**
 
   | Input | Sends |
@@ -50,7 +54,7 @@ Linux build is described below but has not been built or run yet.
   | Ctrl+V | pastes the PC clipboard on the device |
 
   With clipboard sync on, text copied on the device lands on the PC clipboard.
-- **Screenshots:** the tab's Screenshot button saves the last decoded frame as a PNG. Files go to
+- **Screenshots:** the tab's Shot (screenshot) button saves the last decoded frame as a PNG. Files go to
   the Screenshots folder from Settings, or to Pictures if none is set, and a save dialog asks for
   the name.
 - **Console tab:** every adb command, server line and state change, coloured per session.
@@ -66,11 +70,13 @@ Linux build is described below but has not been built or run yet.
 | F6 | Connect the selected device or the typed address (anywhere in the window) |
 | F11 | Full screen. The current session tab gets the whole screen. |
 | Ctrl+W | Close the current session tab (stops its session) |
+| Middle click on a tab | Close that session tab (stops its session) |
+| Double click on a tab | Detach that session into its own window |
 | Ctrl+Alt+Esc | Release keyboard capture |
 | Esc | Leave full screen (only while keyboard capture is off) |
 
 Keyboard capture is **on** by default. While the video has focus, every key goes to the device,
-including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Capture keys* toggle first, then the
+including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Keys* toggle first, then the
 application shortcuts work again. When you enter full screen with capture on, a hint shows for
 4 s.
 
@@ -209,7 +215,7 @@ or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
 - No wireless pairing wizard. For Android 11+ pairing, run `adb pair` yourself. There is also no
-  detach/re-dock of tabs, and no stats overlay beyond the fps/bitrate label.
+  no stats overlay beyond the fps/bitrate label.
 - Decoding is software only (FFmpeg on the CPU).
 
 ## Layout

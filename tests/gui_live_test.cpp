@@ -16,7 +16,10 @@
 // connectTo(<device>, native); Streaming + a presented frame; grabs of the main window and of the
 // tab's VideoView into <build>/Testing/logs/gui_live_window.png and gui_live_tab.png (both must
 // show the phone's screen); the toolbar's Back and Home buttons; the toolbar screenshot (picker
-// pointed into the logs dir, PNG must exist and not be blank); Ctrl+W (keyboard capture released
+// pointed into the logs dir, PNG must exist and not be blank); the toolbar's Detach (the same tab
+// in a FloatingSessionWindow, its VideoView on a new GL context: grab gui_live_detached.png) and
+// the floating window's close button (re-dock after the Console: grab gui_live_redocked.png), both
+// grabs must show the phone's screen and the session must stay Streaming; Ctrl+W (keyboard capture released
 // first, else the device gets it) closes the tab; Stopped within 5 s; shutdown(); no adb.exe
 // child of this process left, no adb process carrying the session's socket name, the jar gone
 // from /data/local/tmp and the server process gone from the phone.
@@ -32,6 +35,7 @@
 #include "sp/session/ServerDeployer.h"
 #include "sp/ui/AppController.h"
 #include "sp/ui/ConsoleWidget.h"
+#include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/Sidebar.h"
@@ -44,11 +48,14 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QAction>
 #include <QImage>
+#include <QMenu>
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTabBar>
@@ -279,6 +286,56 @@ private slots:
         qInfo().noquote() << QStringLiteral("screenshot %1x%2 (%3% non-black), suggested %4")
                                  .arg(saved.width()).arg(saved.height()).arg(savedInk.nonBlack * 100, 0, 'f', 1)
                                  .arg(QDir::toNativeSeparators(suggested));
+
+        // Detach: the same tab (and view) in its own window, the GL context recreated. A static
+        // screen sends no new frames, so the picture must come from the view's last frame.
+        auto* detachButton = tab->findChild<QToolButton*>(QStringLiteral("detachButton"));
+        QVERIFY(detachButton && detachButton->isVisible());
+        detachButton->click();
+        QPointer<sp::ui::FloatingSessionWindow> floating(qobject_cast<sp::ui::FloatingSessionWindow*>(tab->window()));
+        QVERIFY(floating);
+        QCOMPARE(w->tabs()->count(), 1);
+        QVERIFY(QTest::qWaitForWindowExposed(floating));
+        QTest::qWait(1500);
+        QVERIFY2(session->state() == State::Streaming, qPrintable(console()));
+        // On screen, frame included; the buttons that do not fit are in the » menu, by text.
+        const QRect frame = floating->frameGeometry();
+        const QRect avail = floating->screen()->availableGeometry();
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QStringList overflow, hidden;
+        if (ext->isVisible() && ext->menu())
+            for (QAction* a : ext->menu()->actions())
+                overflow << a->text();
+        for (QToolButton* b : tab->findChildren<QToolButton*>())
+            if (b->objectName().endsWith(QLatin1String("Button")) && !b->isVisible())
+                hidden << b->text();
+        qInfo().noquote() << QStringLiteral("floating window frame %1,%2 %3x%4 on available %5,%6 %7x%8; » %9, menu [%10], hidden [%11]")
+                                 .arg(frame.x()).arg(frame.y()).arg(frame.width()).arg(frame.height())
+                                 .arg(avail.x()).arg(avail.y()).arg(avail.width()).arg(avail.height())
+                                 .arg(ext->isVisible() ? QStringLiteral("shown") : QStringLiteral("hidden"))
+                                 .arg(overflow.join(QLatin1String(", ")), hidden.join(QLatin1String(", ")));
+        QVERIFY2(avail.contains(frame), "the floating window is not fully on screen");
+        QVERIFY(floating->width() <= 900);
+        QCOMPARE(overflow, hidden);   // every hidden button is in the » menu, in order
+        const QImage detachedShot = tab->view()->grab().toImage();
+        QVERIFY(detachedShot.save(QDir(outDir()).filePath(QStringLiteral("gui_live_detached%1.png").arg(suffix()))));
+        const Ink detachedInk = inkOf(detachedShot);
+        QVERIFY(!floating->close());   // re-docks
+        QCOMPARE(w->tabs()->count(), 2);
+        QCOMPARE(w->tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(w->tabs()->currentIndex(), 1);
+        QTRY_VERIFY(floating.isNull());
+        QTest::qWait(1500);
+        QVERIFY2(session->state() == State::Streaming, qPrintable(console()));
+        const QImage redockedShot = tab->view()->grab().toImage();
+        QVERIFY(redockedShot.save(QDir(outDir()).filePath(QStringLiteral("gui_live_redocked%1.png").arg(suffix()))));
+        const Ink redockedInk = inkOf(redockedShot);
+        qInfo().noquote() << QStringLiteral("detached view %1x%2 (%3% non-black), re-docked view %4x%5 (%6% non-black)")
+                                 .arg(detachedShot.width()).arg(detachedShot.height()).arg(detachedInk.nonBlack * 100, 0, 'f', 1)
+                                 .arg(redockedShot.width()).arg(redockedShot.height()).arg(redockedInk.nonBlack * 100, 0, 'f', 1);
+        QVERIFY2(detachedInk.varied && detachedInk.nonBlack > 0.02, "the detached video view grab is blank");
+        QVERIFY2(redockedInk.varied && redockedInk.nonBlack > 0.02, "the re-docked video view grab is blank");
 
         // The session's socket name (scrcpy_<scid>) from the deployer's adb command lines.
         QSet<QString> socketNames;

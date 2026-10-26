@@ -9,11 +9,13 @@
 
 #include <functional>
 
+class QAction;
 class QFrame;
 class QLabel;
 class QPushButton;
 class QShortcut;
 class QTimer;
+class QToolBar;
 class QToolButton;
 
 namespace sp::ui {
@@ -22,7 +24,7 @@ class Fonts;
 class StatsOverlay;
 class VideoView;
 
-// One native session's tab page: a toolbar (Home, Back, Recents, Power, Screen on/off, Volume−,
+// One native session's tab page: a toolbar (Detach, Home, Back, Recents, Power, Screen on/off, Volume−,
 // Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats) over the VideoView, with an
 // overlay on the view while not streaming ("Deploying…", "Connecting…", "Reconnecting (attempt
 // n/3)…", "Error: …" with Retry and Close).
@@ -41,6 +43,15 @@ class VideoView;
 // "REC <file name>" label sits next to the stats (also in statusText()); recordingFailed() becomes
 // an "ERROR: …" console line and a Toast.
 //
+// The buttons are QActions of a QToolBar with short labels (tooltips say the rest); each one's
+// QToolButton keeps the object name (detachButton, homeButton, ...). When the tab is narrower than
+// the row, the last ones move into the menu of the toolbar's » button, so the toolbar never
+// dictates the window's minimum width. Detach/Dock comes first: a narrow window always shows it.
+//
+// Detach ("⇱ Detach") emits detachRequested(); while the tab sits in its own window
+// (setFloating(true)) the same button reads "⇲ Dock" and emits dockRequested(). The owner moves
+// the widget; the tab, its view and the session stay the same.
+//
 // `session` must outlive the tab (the controller deletes the tab first); `fonts` may be null.
 class SessionTab : public QWidget {
     Q_OBJECT
@@ -58,6 +69,10 @@ public:
 
     void setCaptureKeyboard(bool on);   // also the toolbar toggle's state
     bool captureKeyboard() const { return m_capture; }
+
+    // In a FloatingSessionWindow: the Detach button becomes Dock. Set by the owner.
+    void setFloating(bool on);
+    bool isFloating() const { return m_floating; }
 
     // The stats overlay and the toolbar's Stats toggle; no statsToggled() (that is the user's click).
     void setShowStats(bool on);
@@ -92,10 +107,14 @@ signals:
     void fullscreenRequested(bool on);
     void statusChanged(const QString& text, const QColor& dot);
     void statsToggled(bool on);   // the user clicked the Stats toggle (the app remembers it)
+    void detachRequested();       // the Detach button while docked
+    void dockRequested();         // the same button while floating
 
 private:
     QWidget* buildToolbar(Fonts* fonts);
-    QToolButton* addButton(QWidget* bar, const char* objectName, const QString& text, const QString& tip);
+    // An action of `bar` (shown in the » menu when it does not fit) whose button is `objectName`.
+    QAction* addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip,
+                       bool checkable = false);
     void wireView();
     void sendKeyPress(qint32 keycode);   // Down + Up
     void onStateChanged(ScrcpySession::State state);
@@ -110,11 +129,12 @@ private:
     QLabel* m_overlayLabel = nullptr;
     QPushButton* m_retryButton = nullptr;
     QPushButton* m_closeButton = nullptr;
-    QToolButton* m_screenButton = nullptr;
-    QToolButton* m_captureButton = nullptr;
-    QToolButton* m_fullscreenButton = nullptr;
-    QToolButton* m_statsButton = nullptr;
-    QToolButton* m_recordButton = nullptr;
+    QAction* m_screenAction = nullptr;
+    QAction* m_captureAction = nullptr;
+    QAction* m_fullscreenAction = nullptr;
+    QAction* m_statsAction = nullptr;
+    QAction* m_recordAction = nullptr;
+    QAction* m_detachAction = nullptr;
     QLabel* m_recordLabel = nullptr;
     StatsOverlay* m_stats = nullptr;
     QShortcut* m_escape = nullptr;
@@ -124,6 +144,7 @@ private:
     QColor m_sessionColor;
     QString m_error;   // the last errorOccurred() reason, cleared when the session starts again
     bool m_fullscreen = false;
+    bool m_floating = false;
     bool m_capture = true;
     bool m_screenOn = true;
     QString m_screenshotDir;

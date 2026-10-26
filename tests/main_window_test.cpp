@@ -17,6 +17,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
@@ -74,6 +75,26 @@ QByteArray fileBytes(const QString& path)
 {
     QFile f(path);
     return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+void sendMouse(QWidget* w, QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons, QPoint pos)
+{
+    QMouseEvent e(type, QPointF(pos), QPointF(w->mapToGlobal(pos)), button, buttons, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &e);   // through the tab bar's event filters, like a real drag
+}
+
+// Drags tab `from` of `bar` horizontally to x = `toX` in small steps, then releases there.
+void dragTab(QTabBar* bar, int from, int toX)
+{
+    QPoint p = bar->tabRect(from).center();
+    sendMouse(bar, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton, p);
+    const int step = toX < p.x() ? -3 : 3;
+    while ((step < 0 && p.x() > toX) || (step > 0 && p.x() < toX)) {
+        p.rx() += step;
+        sendMouse(bar, QEvent::MouseMove, Qt::NoButton, Qt::LeftButton, p);
+    }
+    sendMouse(bar, QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton, p);
+    QTest::qWait(400);   // the tab's slide-into-place animation
 }
 
 QString consoleText(AppController& c)
@@ -538,6 +559,124 @@ private slots:
         emit tabs->tabCloseRequested(1);
         QCOMPARE(closeSpy.count(), 1);
         QCOMPARE(closeSpy.at(0).at(0).toInt(), 1);
+    }
+
+    void tabs_are_movable_except_console()
+    {
+        MainWindow w(nullptr, nullptr);
+        QTabWidget* tabs = w.tabs();
+        QTabBar* bar = tabs->tabBar();
+        QWidget* console = w.console();
+        auto* a = new QWidget;
+        auto* b = new QWidget;
+        auto* d = new QWidget;
+        w.addSessionTab(a, QStringLiteral("A"), QColor(Qt::red));
+        w.addSessionTab(b, QStringLiteral("B"), QColor(Qt::green));
+        w.addSessionTab(d, QStringLiteral("D"), QColor(Qt::blue));
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(bar->isMovable());
+
+        bar->moveTab(2, 1);   // session tabs swap
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), b);
+        QCOMPARE(tabs->widget(2), a);
+        QCOMPARE(tabs->widget(3), d);
+        bar->moveTab(1, 0);   // would push the Console to 1: undone
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("Console"));
+        QCOMPARE(tabs->widget(1), b);
+        bar->moveTab(0, 3);   // the Console itself: stays
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), b);
+        QCOMPARE(tabs->widget(2), a);
+        QCOMPARE(tabs->widget(3), d);
+        QCOMPARE(bar->tabButton(0, QTabBar::RightSide), nullptr);   // still not closable
+
+        // A real drag of the last tab all the way left stops right after the Console.
+        dragTab(bar, 3, 2);
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), d);
+        QCOMPARE(tabs->widget(2), b);
+        QCOMPARE(tabs->widget(3), a);
+        // Dragging the Console to the right moves nothing (and selects it).
+        dragTab(bar, 0, bar->width() - 2);
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), d);
+        QCOMPARE(tabs->currentIndex(), 0);
+        // A drag between session tabs still works.
+        dragTab(bar, 1, bar->tabRect(3).right() - 2);
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(3), d);
+    }
+
+    void middle_click_closes_session_tab()
+    {
+        MainWindow w(nullptr, nullptr);
+        QTabBar* bar = w.tabs()->tabBar();
+        w.addSessionTab(new QWidget, QStringLiteral("A"), QColor(Qt::red));
+        w.addSessionTab(new QWidget, QStringLiteral("B"), QColor(Qt::green));
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QSignalSpy closeSpy(&w, &MainWindow::tabCloseRequested);
+
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(2).center());
+        QCOMPARE(closeSpy.count(), 1);
+        QCOMPARE(closeSpy.at(0).at(0).toInt(), 2);
+        QCOMPARE(w.tabs()->count(), 3);   // the receiver stops the session; the window removes nothing
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(0).center());   // the Console
+        QCOMPARE(closeSpy.count(), 1);
+        QTest::mousePress(bar, Qt::MiddleButton, {}, bar->tabRect(1).center());   // pressed on one, released on another
+        QTest::mouseRelease(bar, Qt::MiddleButton, {}, bar->tabRect(2).center());
+        QCOMPARE(closeSpy.count(), 1);
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());   // left: just selects
+        QCOMPARE(closeSpy.count(), 1);
+        QCOMPARE(w.tabs()->currentIndex(), 1);
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(1).center());
+        QCOMPARE(closeSpy.count(), 2);
+        QCOMPARE(closeSpy.at(1).at(0).toInt(), 1);
+    }
+
+    void double_click_session_tab_requests_detach()
+    {
+        MainWindow w(nullptr, nullptr);
+        QTabBar* bar = w.tabs()->tabBar();
+        w.addSessionTab(new QWidget, QStringLiteral("A"), QColor(Qt::red));
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QSignalSpy detachSpy(&w, &MainWindow::detachRequested);
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(0).center());   // the Console: not detachable
+        QTest::qWait(50);
+        QCOMPARE(detachSpy.count(), 0);
+        QCOMPARE(w.tabs()->currentIndex(), 0);
+        // Queued: the receiver takes the page out of the tab bar outside the bar's own mouse handler.
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());
+        QTRY_COMPARE(detachSpy.count(), 1);
+        QCOMPARE(detachSpy.at(0).at(0).toInt(), 1);
+        QCOMPARE(w.tabs()->count(), 2);   // the receiver moves the page
+    }
+
+    void insert_session_tab_after_console()
+    {
+        MainWindow w(nullptr, nullptr);
+        auto* a = new QWidget;
+        auto* b = new QWidget;
+        w.addSessionTab(a, QStringLiteral("A"), QColor(Qt::red));
+        w.tabs()->setCurrentIndex(0);
+        QCOMPARE(w.insertSessionTab(1, b, QStringLiteral("B"), QColor(Qt::green)), 1);
+        QCOMPARE(w.tabs()->widget(1), b);
+        QCOMPARE(w.tabs()->widget(2), a);
+        QCOMPARE(w.tabs()->tabText(1), QStringLiteral("B"));
+        QCOMPARE(w.tabs()->currentIndex(), 1);
+        QVERIFY(w.tabs()->tabBar()->tabButton(1, QTabBar::RightSide) != nullptr);   // closable
+        auto* c = new QWidget;
+        QCOMPARE(w.insertSessionTab(0, c, QStringLiteral("C"), QColor(Qt::blue)), 1);   // never before the Console
+        QCOMPARE(w.tabs()->widget(0), static_cast<QWidget*>(w.console()));
+        QCOMPARE(w.tabs()->widget(1), c);
     }
 
     // Found by the live GUI run on Windows (gui_live_test): the theme had no QTabBar rule, so the

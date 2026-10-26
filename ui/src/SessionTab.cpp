@@ -10,23 +10,29 @@
 #include "sp/ui/Toast.h"
 #include "sp/ui/VideoView.h"
 
+#include <QAction>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileDialog>
+#include <QFont>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QKeySequence>
 #include <QLabel>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -40,14 +46,21 @@ namespace {
 
 constexpr float kScrollNotchFraction = 16.0f;   // one wheel notch = 1/16 (ControlMessage.h)
 constexpr int kFullscreenHintMs = 4000;
+constexpr int kRecordLabelMaxWidth = 220;   // a long file name must not widen the toolbar
 constexpr const char* kRecordRed = "#da3633";
 const QString kRecordIdleText = QStringLiteral("Record");
 const QString kRecordActiveText = QStringLiteral("\u23FA REC");
+const QString kDetachText = QStringLiteral("\u21F1 Detach");
+const QString kDockText = QStringLiteral("\u21F2 Dock");
+const QString kDetachTip = QStringLiteral("Move this device into its own window (or double-click its tab)");
+const QString kDockTip = QStringLiteral("Put this device back into a tab of the main window (or close this window)");
 
 QString toolbarStyle()
 {
     return QStringLiteral(
                "QFrame#sessionToolbar { background: %1; border-bottom: 1px solid %2; }"
+               "QToolBar#sessionButtons { background: transparent; border: none; spacing: 5px; padding: 0px; }"
+               "QToolButton#qt_toolbar_ext_button { padding: 0px; border: none; }"
                "QToolButton { background: transparent; border: 1px solid %2; border-radius: 4px;"
                "  padding: 3px 8px; color: %3; }"
                "QToolButton:hover { background: %2; color: %4; }"
@@ -57,6 +70,23 @@ QString toolbarStyle()
         .arg(QLatin1String(theme::kBgPanel), QLatin1String(theme::kBorder), QLatin1String(theme::kTextSec),
              QLatin1String(theme::kTextPri), QLatin1String(theme::kSelected), QLatin1String(theme::kAccent),
              QLatin1String(kRecordRed));
+}
+
+// The toolbar's » button: the style's own arrow is dark on the dark theme. 12 px wide, the
+// style's toolbar extension extent, so it is drawn unscaled.
+QIcon overflowIcon()
+{
+    QPixmap pm(12, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::TextAntialiasing);
+    QFont font = p.font();
+    font.setPixelSize(16);
+    font.setBold(true);
+    p.setFont(font);
+    p.setPen(QColor(theme::kTextPri));
+    p.drawText(QRect(0, 0, 12, 18), Qt::AlignCenter, QStringLiteral("\u00BB"));
+    return QIcon(pm);
 }
 
 QString overlayStyle()
@@ -132,7 +162,7 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
     // Stats: a sibling over the view's top-left corner (works on the QPainter fallback too).
     m_stats = new StatsOverlay(session, fonts, area);
     grid->addWidget(m_stats, 0, 0, Qt::AlignTop | Qt::AlignLeft);
-    connect(m_statsButton, &QToolButton::toggled, this, [this](bool on) {
+    connect(m_statsAction, &QAction::toggled, this, [this](bool on) {
         m_stats->setVisible(on);
         if (on)
             m_stats->raise();
@@ -187,16 +217,18 @@ SessionTab::~SessionTab()
         m_session->detachSurface();
 }
 
-QToolButton* SessionTab::addButton(QWidget* bar, const char* objectName, const QString& text, const QString& tip)
+QAction* SessionTab::addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip,
+                               bool checkable)
 {
-    auto* b = new QToolButton(bar);
-    b->setObjectName(QLatin1String(objectName));
-    b->setText(text);
-    b->setToolTip(tip);
-    b->setFocusPolicy(Qt::NoFocus);   // the view keeps the keyboard
-    b->setAutoRaise(false);
-    bar->layout()->addWidget(b);
-    return b;
+    QAction* action = bar->addAction(text);
+    action->setToolTip(tip);
+    action->setCheckable(checkable);
+    if (auto* b = qobject_cast<QToolButton*>(bar->widgetForAction(action))) {
+        b->setObjectName(QLatin1String(objectName));
+        b->setFocusPolicy(Qt::NoFocus);   // the view keeps the keyboard
+        b->setAutoRaise(false);
+    }
+    return action;
 }
 
 QWidget* SessionTab::buildToolbar(Fonts* fonts)
@@ -207,36 +239,46 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     auto* h = new QHBoxLayout(bar);
     h->setContentsMargins(8, 5, 8, 5);
     h->setSpacing(5);
+    // The buttons overflow into the » menu instead of setting the window's minimum width.
+    auto* buttons = new QToolBar(bar);
+    buttons->setObjectName(QStringLiteral("sessionButtons"));
+    buttons->setMovable(false);
+    buttons->setFloatable(false);
+    buttons->setFocusPolicy(Qt::NoFocus);
+    buttons->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    h->addWidget(buttons, 1);
 
-    QToolButton* home = addButton(bar, "homeButton", QStringLiteral("Home"), QStringLiteral("Home"));
-    QToolButton* back = addButton(bar, "backButton", QStringLiteral("Back"), QStringLiteral("Back"));
-    QToolButton* recents = addButton(bar, "recentsButton", QStringLiteral("Recents"), QStringLiteral("Recent apps"));
-    QToolButton* power = addButton(bar, "powerButton", QStringLiteral("Power"), QStringLiteral("Power key"));
-    m_screenButton = addButton(bar, "screenButton", QStringLiteral("Screen"),
-                               QStringLiteral("Device screen on/off (mirroring continues)"));
-    m_screenButton->setCheckable(true);
-    m_screenButton->setChecked(m_screenOn);
-    QToolButton* volDown = addButton(bar, "volumeDownButton", QStringLiteral("Vol −"), QStringLiteral("Volume down"));
-    QToolButton* volUp = addButton(bar, "volumeUpButton", QStringLiteral("Vol +"), QStringLiteral("Volume up"));
-    QToolButton* rotate = addButton(bar, "rotateButton", QStringLiteral("Rotate"), QStringLiteral("Rotate the device"));
-    QToolButton* shot = addButton(bar, "screenshotButton", QStringLiteral("Screenshot"),
-                                  QStringLiteral("Save the current frame as PNG"));
-    m_recordButton = addButton(bar, "recordButton", kRecordIdleText,
-                               QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"));
-    m_recordButton->setCheckable(true);
-    m_captureButton = addButton(bar, "captureButton", QStringLiteral("Capture keys"),
+    m_detachAction = addButton(buttons, "detachButton", kDetachText, kDetachTip);   // first: never behind »
+    QAction* home = addButton(buttons, "homeButton", QStringLiteral("Home"), QStringLiteral("Home"));
+    QAction* back = addButton(buttons, "backButton", QStringLiteral("Back"), QStringLiteral("Back"));
+    QAction* recents = addButton(buttons, "recentsButton", QStringLiteral("Recents"), QStringLiteral("Recent apps"));
+    QAction* power = addButton(buttons, "powerButton", QStringLiteral("Power"), QStringLiteral("Power key"));
+    m_screenAction = addButton(buttons, "screenButton", QStringLiteral("Screen"),
+                               QStringLiteral("Device screen on/off (mirroring continues)"), true);
+    m_screenAction->setChecked(m_screenOn);
+    QAction* volDown = addButton(buttons, "volumeDownButton", QStringLiteral("Vol −"), QStringLiteral("Volume down"));
+    QAction* volUp = addButton(buttons, "volumeUpButton", QStringLiteral("Vol +"), QStringLiteral("Volume up"));
+    QAction* rotate = addButton(buttons, "rotateButton", QStringLiteral("Rotate"), QStringLiteral("Rotate the device"));
+    QAction* shot = addButton(buttons, "screenshotButton", QStringLiteral("Shot"), QStringLiteral("Save the current frame as PNG"));
+    m_recordAction = addButton(buttons, "recordButton", kRecordIdleText,
+                               QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"), true);
+    m_captureAction = addButton(buttons, "captureButton", QStringLiteral("Keys"),
                                 QStringLiteral("Send every key, application shortcuts included, to the device while the "
-                                               "video has focus (Ctrl+Alt+Esc turns it off)"));
-    m_captureButton->setCheckable(true);
-    m_captureButton->setChecked(m_capture);
-    m_fullscreenButton = addButton(bar, "fullscreenButton", QStringLiteral("Fullscreen"),
+                                               "video has focus (Ctrl+Alt+Esc turns it off)"),
+                                true);
+    m_captureAction->setChecked(m_capture);
+    m_fullscreenAction = addButton(buttons, "fullscreenButton", QStringLiteral("Full"),
                                    QStringLiteral("Full screen (F11 or Esc to leave while key capture is off)"));
-    m_statsButton = addButton(bar, "statsButton", QStringLiteral("Stats"),
-                              QStringLiteral("Show resolution, fps, bitrate and skipped frames over the video"));
-    m_statsButton->setCheckable(true);
-    h->addStretch(1);
+    m_statsAction = addButton(buttons, "statsButton", QStringLiteral("Stats"),
+                              QStringLiteral("Show resolution, fps, bitrate and skipped frames over the video"), true);
+    for (QToolButton* ext : buttons->findChildren<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"))) {
+        ext->setFocusPolicy(Qt::NoFocus);   // the » button: the view keeps the keyboard too
+        ext->setIcon(overflowIcon());
+        ext->setToolTip(QStringLiteral("More buttons"));
+    }
     m_recordLabel = new QLabel(bar);
     m_recordLabel->setObjectName(QStringLiteral("recordLabel"));
+    m_recordLabel->setMaximumWidth(kRecordLabelMaxWidth);
     m_recordLabel->setVisible(false);
     h->addWidget(m_recordLabel);
 
@@ -246,25 +288,31 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
         fonts->reg(m_recordLabel, QStringLiteral("label_sm"));
     }
 
-    connect(home, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::Home); });
-    connect(back, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::Back); });
-    connect(recents, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::AppSwitch); });
-    connect(power, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::Power); });
-    connect(m_screenButton, &QToolButton::toggled, this, [this](bool on) {
+    connect(home, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::Home); });
+    connect(back, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::Back); });
+    connect(recents, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::AppSwitch); });
+    connect(power, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::Power); });
+    connect(m_screenAction, &QAction::toggled, this, [this](bool on) {
         m_screenOn = on;
         if (m_session)
             m_session->setDisplayPower(on);
     });
-    connect(volDown, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::VolumeDown); });
-    connect(volUp, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::VolumeUp); });
-    connect(rotate, &QToolButton::clicked, this, [this] {
+    connect(volDown, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::VolumeDown); });
+    connect(volUp, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::VolumeUp); });
+    connect(rotate, &QAction::triggered, this, [this] {
         if (m_session)
             m_session->sendControl(proto::rotateDevice());
     });
-    connect(shot, &QToolButton::clicked, this, &SessionTab::saveScreenshot);
-    connect(m_recordButton, &QToolButton::clicked, this, &SessionTab::toggleRecording);
-    connect(m_captureButton, &QToolButton::toggled, this, &SessionTab::setCaptureKeyboard);
-    connect(m_fullscreenButton, &QToolButton::clicked, this, [this] { setFullscreen(!m_fullscreen); });
+    connect(shot, &QAction::triggered, this, &SessionTab::saveScreenshot);
+    connect(m_recordAction, &QAction::triggered, this, &SessionTab::toggleRecording);
+    connect(m_captureAction, &QAction::toggled, this, &SessionTab::setCaptureKeyboard);
+    connect(m_fullscreenAction, &QAction::triggered, this, [this] { setFullscreen(!m_fullscreen); });
+    connect(m_detachAction, &QAction::triggered, this, [this] {
+        if (m_floating)
+            emit dockRequested();
+        else
+            emit detachRequested();
+    });
     return bar;
 }
 
@@ -349,8 +397,15 @@ void SessionTab::setCaptureKeyboard(bool on)
 {
     m_capture = on;
     m_view->setCaptureKeyboard(on);
-    const QSignalBlocker block(m_captureButton);
-    m_captureButton->setChecked(on);
+    const QSignalBlocker block(m_captureAction);
+    m_captureAction->setChecked(on);
+}
+
+void SessionTab::setFloating(bool on)
+{
+    m_floating = on;
+    m_detachAction->setText(on ? kDockText : kDetachText);
+    m_detachAction->setToolTip(on ? kDockTip : kDetachTip);
 }
 
 void SessionTab::setSessionColor(const QColor& color)
@@ -414,8 +469,8 @@ void SessionTab::onStateChanged(ScrcpySession::State state)
     if (state == State::Streaming && m_session) {
         // Each connection applies options.turnScreenOff again; the toggle follows.
         m_screenOn = !m_session->options().turnScreenOff;
-        const QSignalBlocker block(m_screenButton);
-        m_screenButton->setChecked(m_screenOn);
+        const QSignalBlocker block(m_screenAction);
+        m_screenAction->setChecked(m_screenOn);
     }
     m_view->setInputEnabled(state == State::Streaming && m_session && !m_session->options().viewOnly);
     updateOverlay();
@@ -425,8 +480,8 @@ void SessionTab::onStateChanged(ScrcpySession::State state)
 void SessionTab::setShowStats(bool on)
 {
     {
-        const QSignalBlocker block(m_statsButton);
-        m_statsButton->setChecked(on);
+        const QSignalBlocker block(m_statsAction);
+        m_statsAction->setChecked(on);
     }
     m_stats->setVisible(on);
     if (on)
@@ -435,18 +490,18 @@ void SessionTab::setShowStats(bool on)
 
 bool SessionTab::showStats() const
 {
-    return m_statsButton->isChecked();
+    return m_statsAction->isChecked();
 }
 
 void SessionTab::updateRecordUi()
 {
     const bool on = m_session && m_session->isRecording();
     {
-        const QSignalBlocker block(m_recordButton);
-        m_recordButton->setChecked(on);
+        const QSignalBlocker block(m_recordAction);
+        m_recordAction->setChecked(on);
     }
-    m_recordButton->setText(on ? kRecordActiveText : kRecordIdleText);
-    m_recordButton->setToolTip(on ? QStringLiteral("Recording to %1 — click to stop")
+    m_recordAction->setText(on ? kRecordActiveText : kRecordIdleText);
+    m_recordAction->setToolTip(on ? QStringLiteral("Recording to %1 — click to stop")
                                         .arg(QDir::toNativeSeparators(m_session->recordingPath()))
                                   : QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"));
     m_recordLabel->setText(on ? QStringLiteral("REC %1").arg(QFileInfo(m_session->recordingPath()).fileName()) : QString());
