@@ -61,12 +61,14 @@ private:
     void syncWidgets();      // candidate -> widgets, signals blocked
     void refreshPreviews();
     void preview();          // candidate -> fonts + previewChanged()
-    void previewSettings(const Settings& s);
+    void previewSettings(const Settings& s);   // fonts re-applied only when fontKey() changed
+    static QString fontKey(const Settings& s);   // the font fields Fonts::apply reads
 
     Settings* m_live;
     Fonts* m_fonts;
     Settings m_candidate{QString()};   // never loaded or saved
     Settings m_original{QString()};
+    QString m_appliedFontKey;
 
     FontSection m_ui, m_log;
     QCheckBox* m_wordWrap = nullptr;

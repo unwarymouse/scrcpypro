@@ -101,6 +101,7 @@ SettingsDialog::SettingsDialog(Settings* live, Fonts* fonts, QWidget* parent)
 {
     m_original.applyJson(live->toJson());
     m_candidate.applyJson(live->toJson());
+    m_appliedFontKey = fontKey(m_original);   // the fonts already show the live settings
 
     setWindowTitle(QStringLiteral("Settings"));
     setModal(true);
@@ -367,9 +368,19 @@ void SettingsDialog::preview()
 
 void SettingsDialog::previewSettings(const Settings& s)
 {
-    if (m_fonts)
+    // Re-applying every registered widget's font is costly; do it only when a font field changed
+    // (not on every keystroke in a path field).
+    const QString key = fontKey(s);
+    if (m_fonts && key != m_appliedFontKey) {
         m_fonts->apply(s);
+        m_appliedFontKey = key;
+    }
     emit previewChanged(s);
+}
+
+QString SettingsDialog::fontKey(const Settings& s)
+{
+    return QStringLiteral("%1/%2/%3/%4").arg(s.uiFontFamily).arg(s.uiFontSize).arg(s.logFontFamily).arg(s.logFontSize);
 }
 
 void SettingsDialog::accept()
