@@ -696,7 +696,7 @@ private slots:
         QVERIFY(!toolbar->isVisible());
         auto* hint = child<QLabel>(tab, "fullscreenHint");   // capture is on: how to get out
         QVERIFY(hint && hint->isVisible());
-        QCOMPARE(hint->text(), QStringLiteral("Ctrl+Alt+Esc releases the keyboard; F11 leaves fullscreen"));
+        QCOMPARE(hint->text(), QStringLiteral("Ctrl+Alt+Esc releases the keyboard, then Esc or F11 leaves full screen"));
         QVERIFY(!w->sidebar()->isVisible());
         QVERIFY(!rig.tabs()->tabBar()->isVisible());
         QTest::keyClick(view, Qt::Key_Escape);   // captured: the device gets it
@@ -1083,6 +1083,17 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(adbConnectCount(adbLog, kSerial) == first + 1, 3000);
             QTRY_COMPARE_WITH_TIMEOUT(rig.console().count(QStringLiteral("adb connect %1 → connected to").arg(kSerial)), 2, 3000);
             QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            // Ordering: the reconnect's `adb connect` ran before the redeploy's push.
+            const QStringList lines = adbLogLines(adbLog);
+            QList<qsizetype> connects, pushes;
+            for (qsizetype i = 0; i < lines.size(); ++i) {
+                if (lines.at(i).trimmed() == QStringLiteral("connect ") + kSerial)
+                    connects << i;
+                else if (lines.at(i).contains(QStringLiteral(" push ")))
+                    pushes << i;
+            }
+            QVERIFY2(connects.size() == 2 && pushes.size() >= 2, qPrintable(lines.join(QLatin1Char('\n'))));
+            QVERIFY2(connects.at(1) < pushes.at(1), qPrintable(lines.join(QLatin1Char('\n'))));
             qunsetenv("FAKE_SCRCPY_FLAGS");
         }
         QFile::remove(adbLog);
