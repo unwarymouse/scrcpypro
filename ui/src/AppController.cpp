@@ -82,7 +82,7 @@ QString existingIn(const QString& dir, const QString& file)
     if (dir.isEmpty())
         return {};
     const QString path = QDir(dir).filePath(file);
-    return QFileInfo::exists(path) ? QDir::cleanPath(path) : QString();
+    return QFileInfo(path).isFile() ? QDir::cleanPath(path) : QString();   // a same-named folder is no match
 }
 
 QString legacyDir()
@@ -91,13 +91,18 @@ QString legacyDir()
     return legacy.isEmpty() ? QString() : QFileInfo(legacy).absolutePath();
 }
 
+// The bundle keeps the jar in <appDir>/scrcpy-server/ (cmake/BundleTools.cmake); the app folder itself
+// is the older fallback.
 QString bundledServerPath()
 {
-    const QString dir = QCoreApplication::applicationDirPath();
-    for (const QString& name : {QStringLiteral("scrcpy-server"), QStringLiteral("scrcpy-server-v%1").arg(QLatin1String(kServerVersion))}) {
-        const QString path = existingIn(dir, name);
-        if (!path.isEmpty())
-            return path;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString versioned = QStringLiteral("scrcpy-server-v%1").arg(QLatin1String(kServerVersion));
+    for (const QString& dir : {QDir(appDir).filePath(QStringLiteral("scrcpy-server")), appDir}) {
+        for (const QString& name : {QStringLiteral("scrcpy-server"), versioned}) {
+            const QString path = existingIn(dir, name);
+            if (!path.isEmpty())
+                return path;
+        }
     }
     return {};
 }
