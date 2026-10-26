@@ -72,7 +72,8 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
     auto* rv = new QVBoxLayout(right);
     rv->setContentsMargins(0, 0, 0, 0);
     rv->setSpacing(0);
-    rv->addWidget(buildHeader(fonts));
+    m_header = buildHeader(fonts);
+    rv->addWidget(m_header);
 
     m_tabs = new QTabWidget(right);
     m_tabs->setObjectName(QStringLiteral("sessionTabs"));
@@ -87,13 +88,15 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
         if (index > 0)
             emit tabCloseRequested(index);
     });
+    connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::updateChrome);
     rv->addWidget(m_tabs, 1);
 
     m_splitter->addWidget(right);
     m_splitter->setStretchFactor(0, 0);
     m_splitter->setStretchFactor(1, 1);
     v->addWidget(m_splitter, 1);
-    v->addWidget(buildStatusBar(fonts));
+    m_statusBar = buildStatusBar(fonts);
+    v->addWidget(m_statusBar);
     setCentralWidget(central);
 
     // F5/F6 are the Sidebar's own shortcuts; binding them here too would make them ambiguous.
@@ -173,6 +176,13 @@ int MainWindow::addSessionTab(QWidget* page, const QString& title, const QColor&
     return index;
 }
 
+void MainWindow::setSessionTabDot(QWidget* page, const QColor& dot)
+{
+    const int index = m_tabs->indexOf(page);
+    if (index > 0)
+        m_tabs->setTabIcon(index, dotIcon(dot));
+}
+
 void MainWindow::setStatus(const QString& text, const QColor& dot)
 {
     m_statusDot->setStyleSheet(dotStyle(dot));
@@ -202,11 +212,31 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
 void MainWindow::toggleFullscreen()
 {
-    if (isFullScreen())
-        showNormal();
-    else
+    setFullscreenMode(!m_fullscreen);
+}
+
+void MainWindow::setFullscreenMode(bool on)
+{
+    if (on == m_fullscreen)
+        return;
+    m_fullscreen = on;
+    if (on)
         showFullScreen();
+    else
+        showNormal();
+    updateChrome();
     emit fullscreenToggled();
+}
+
+void MainWindow::updateChrome()
+{
+    if (!m_statusBar)
+        return;   // still constructing
+    const bool chrome = !(m_fullscreen && m_tabs->currentIndex() > 0);
+    m_sidebar->setVisible(chrome);
+    m_header->setVisible(chrome);
+    m_tabs->tabBar()->setVisible(chrome);
+    m_statusBar->setVisible(chrome);
 }
 
 void MainWindow::closeCurrentTab()

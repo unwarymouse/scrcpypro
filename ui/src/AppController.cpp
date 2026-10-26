@@ -5,9 +5,11 @@
 #include "sp/Version.h"
 #include "sp/adb/AdbClient.h"
 #include "sp/session/ExternalSession.h"
+#include "sp/session/ScrcpySession.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/MainWindow.h"
+#include "sp/ui/NativeSessionManager.h"
 #include "sp/ui/SettingsDialog.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
@@ -201,6 +203,14 @@ AppController::AppController(const QString& configDir, QObject* parent)
     m_fonts->apply(*m_settings);
     m_window = std::make_unique<MainWindow>(m_settings.get(), m_fonts.get());
     m_tray = new TrayController(m_window.get(), this);
+    m_native = std::make_unique<NativeSessionManager>(m_window.get(), m_fonts.get());
+    m_native->setScreenshotDir(m_settings->screenshotDir);
+    connect(m_native.get(), &NativeSessionManager::log, this,
+            [this](const QString& line, const QString& prefix, const QColor& color) { log(line, prefix, color); });
+    connect(m_native.get(), &NativeSessionManager::firstStreaming, this, &AppController::onNativeStreaming);
+    connect(m_native.get(), &NativeSessionManager::ended, this, [this](const QString& serial) {
+        afterSessionEnded(SessionOptions::isWirelessSerial(serial) ? serial.section(QLatin1Char(':'), 0, 0) : serial);
+    });
 
     Sidebar* sidebar = m_window->sidebar();
     sidebar->setOptions(m_settings->defaultOptions);
@@ -224,11 +234,10 @@ AppController::AppController(const QString& configDir, QObject* parent)
     connect(m_window.get(), &MainWindow::settingsRequested, this, &AppController::openSettings);
     connect(m_window.get(), &MainWindow::quitRequested, this, &AppController::shutdown);
     connect(m_window.get(), &MainWindow::tabCloseRequested, this, [this](int index) {
-        // Session tabs arrive with native mode (next task); until then just drop the page.
-        QWidget* page = m_window->tabs()->widget(index);
-        m_window->tabs()->removeTab(index);
-        if (page)
-            page->deleteLater();
+        // The tab's close button and Ctrl+W: a user stop; the tab goes once the session has stopped.
+        const QString serial = m_native->serialOfTab(m_window->tabs()->widget(index));
+        if (!serial.isEmpty())
+            disconnectSession(serial);
     });
     connect(m_tray, &TrayController::quitRequested, m_window.get(), &QWidget::close);
     connect(m_settings.get(), &Settings::changed, this, &AppController::applySettings);
@@ -237,6 +246,8 @@ AppController::AppController(const QString& configDir, QObject* parent)
 AppController::~AppController()
 {
     m_shuttingDown = m_shutdownDone = true;
+    disconnect(m_native.get(), nullptr, this, nullptr);
+    m_native.reset();   // deletes the tabs, then stops their sessions (bounded)
     for (auto& [serial, s] : m_sessions) {
         if (s->proc) {
             disconnect(s->proc, nullptr, this, nullptr);
@@ -264,6 +275,16 @@ void AppController::setRecordPathPicker(std::function<QString(const QString& sug
     m_recordPathPicker = std::move(picker);
 }
 
+void AppController::setServerJarPathForTests(const QString& path)
+{
+    m_serverJarForTests = path;
+}
+
+void AppController::setNativePortRangeForTests(int first, int last)
+{
+    m_native->setPortRange(first, last);
+}
+
 MainWindow* AppController::window()
 {
     return m_window.get();
@@ -281,7 +302,12 @@ DeviceStore* AppController::store()
 
 bool AppController::hasSession(const QString& serial) const
 {
-    return m_sessions.count(serial) > 0;
+    return m_sessions.count(serial) > 0 || m_native->has(serial);
+}
+
+int AppController::sessionCount() const
+{
+    return int(m_sessions.size()) + m_native->count();
 }
 
 AdbClient* AppController::adb()
@@ -453,8 +479,9 @@ void AppController::shutdown()
     }
     for (const QString& serial : idle)
         endSession(serial);
+    m_native->stopAll();   // user stops: no reconnect; each one ends (and is removed) asynchronously
 
-    if (m_sessions.empty())
+    if (sessionCount() == 0)
         finishShutdown();
     else
         QTimer::singleShot(kShutdownGraceMs, this, &AppController::finishShutdown);
@@ -490,6 +517,7 @@ void AppController::applySettings()
     m_fonts->apply(*m_settings);
     m_window->console()->applyLogStyle(*m_settings);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
+    m_native->setScreenshotDir(m_settings->screenshotDir);
     if (m_settings->adbPathOverride != m_adbOverrideInUse && m_ownedAdb) {
         m_adbOverrideInUse = m_settings->adbPathOverride;
         log(QStringLiteral("The adb path change takes effect the next time scrcpy pro starts."));
@@ -503,7 +531,7 @@ void AppController::detect()
     if (m_shuttingDown || discovery()->isRunning())
         return;
     m_window->sidebar()->setScanning(true);
-    if (m_sessions.empty())
+    if (sessionCount() == 0)
         m_window->setStatus(QStringLiteral("scanning…"), QColor(theme::kAccent));
     discovery()->run();
 }
@@ -522,7 +550,7 @@ void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, c
         serials << d.entry.serial;
     if (!serials.isEmpty())
         log(QStringLiteral("Found: %1").arg(serials.join(QStringLiteral(", "))));
-    if (m_sessions.empty()) {
+    if (sessionCount() == 0) {
         if (online.isEmpty())
             m_window->setStatus(QStringLiteral("no devices found"), QColor(theme::kMuted));
         else
@@ -540,6 +568,11 @@ void AppController::rebuildRows()
 
     const auto markSession = [this](SidebarDevice& d, const QStringList& serials) {
         for (const QString& serial : serials) {
+            if (!serial.isEmpty() && m_native->has(serial)) {
+                d.connected = true;
+                d.sessionColor = m_native->color(serial);
+                return;
+            }
             const auto it = m_sessions.find(serial);
             if (!serial.isEmpty() && it != m_sessions.end()) {
                 d.connected = true;
@@ -674,12 +707,19 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
         log(QStringLiteral("ERROR: No device selected and no IP entered."));
         return;
     }
-    if (m_sessions.count(serial)) {
+    if (!external && m_native->has(serial) && m_native->session(serial)->state() == ScrcpySession::State::Stopped) {
+        log(QStringLiteral("Retrying %1…").arg(serial));   // its tab shows an error: start it again
+        m_native->retry(serial);
+        return;
+    }
+    if (hasSession(serial)) {
         log(QStringLiteral("Already connected to %1.").arg(serial));
         return;
     }
-    if (!external)
-        log(QStringLiteral("Native tabs land in the next task — opening an external scrcpy window instead."));
+    if (!external) {
+        connectNative(idOrEndpoint, serial);
+        return;
+    }
 
     const SessionOptions options = optionsFor(idOrEndpoint, serial);
     const bool wireless = SessionOptions::isWirelessSerial(serial);
@@ -716,24 +756,89 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
     s->token = m_nextToken++;
     m_sessions[serial] = std::move(session);
 
-    if (const DiscoveredDevice* d = onlineDevice(serial)) {
-        QStringList parts;
-        for (const QString& part : {d->manufacturer, d->model})
-            if (!part.isEmpty())
-                parts << part;
-        if (!d->android.isEmpty())
-            parts << QStringLiteral("Android %1").arg(d->android);
-        if (d->battery >= 0)
-            parts << QStringLiteral("\U0001F50B %1%").arg(d->battery);
-        if (!parts.isEmpty())
-            log(QStringLiteral("  ") + parts.join(QStringLiteral(" · ")), serial, s->color);
-    }
+    logDeviceInfo(serial, s->color);
     if (!recordBase.isEmpty())
         log(QStringLiteral("Recording → %1  (close the scrcpy window to finalise)").arg(native(recordBase)), serial, s->color);
     m_window->setStatus(QStringLiteral("connecting → %1").arg(ip), QColor(theme::kAccent));
     updateTitle();
     rebuildRows();
     launch(serial, s->token);
+}
+
+void AppController::logDeviceInfo(const QString& serial, const QColor& color)
+{
+    const DiscoveredDevice* d = onlineDevice(serial);
+    if (!d)
+        return;
+    QStringList parts;
+    for (const QString& part : {d->manufacturer, d->model})
+        if (!part.isEmpty())
+            parts << part;
+    if (!d->android.isEmpty())
+        parts << QStringLiteral("Android %1").arg(d->android);
+    if (d->battery >= 0)
+        parts << QStringLiteral("\U0001F50B %1%").arg(d->battery);
+    if (!parts.isEmpty())
+        log(QStringLiteral("  ") + parts.join(QStringLiteral(" · ")), serial, color);
+}
+
+// ── sessions (native tabs) ───────────────────────────────────────────────────
+
+void AppController::connectNative(const QString& idOrEndpoint, const QString& serial)
+{
+    const QString jar = m_serverJarForTests.isEmpty() ? bundledServerPath() : m_serverJarForTests;
+    const SessionOptions options = optionsFor(idOrEndpoint, serial);
+    const QStringList colors = theme::sessionColors();
+    const QColor color(colors.at(m_colorIndex % colors.size()));
+    if (!m_native->open(adb(), serial, options, jar, nativeTitle(idOrEndpoint, serial), color))
+        return;   // logged
+    ++m_colorIndex;
+    logDeviceInfo(serial, color);
+    updateTitle();
+    rebuildRows();
+}
+
+// The tab title: the remembered device's nickname or model, else the online model, else the serial.
+QString AppController::nativeTitle(const QString& idOrEndpoint, const QString& serial) const
+{
+    const DiscoveredDevice* d = onlineDevice(serial);
+    std::optional<DeviceRecord> r = m_store->byEndpoint(serial);
+    if (!r && d && !d->hwSerial.isEmpty())
+        r = m_store->byId(d->hwSerial);
+    if (!r)
+        r = m_store->byId(idOrEndpoint.trimmed());
+    if (r)
+        return r->displayName();
+    if (d && !d->model.isEmpty())
+        return d->model;
+    return serial;
+}
+
+void AppController::onNativeStreaming(const QString& serial)
+{
+    rememberOnConnect(serial, m_native->color(serial));
+    if (!m_shuttingDown)
+        Toast::show(QStringLiteral("Connected"), QStringLiteral("mirroring %1").arg(serial));
+    updateTitle();
+    rebuildRows();
+}
+
+// Detect only refreshes devices the store knows; a new one is remembered once the user has
+// connected to it (the Python launcher's known_devices rule), so Forget sticks.
+void AppController::rememberOnConnect(const QString& serial, const QColor& color)
+{
+    const bool wireless = SessionOptions::isWirelessSerial(serial);
+    const DiscoveredDevice* d = onlineDevice(serial);
+    const QString hw = d && !d->hwSerial.isEmpty() ? d->hwSerial : (wireless ? QString() : serial);
+    const bool known = (wireless && m_store->byEndpoint(serial)) || (!hw.isEmpty() && m_store->byId(hw));
+    if (known)
+        return;
+    m_store->remember(wireless ? serial : QString(), hw, d ? d->model : QString(), d ? d->manufacturer : QString(),
+                      d ? d->android : QString());
+    m_store->save();
+    log(wireless ? QStringLiteral("Saved %1 for auto-connect on next startup.").arg(serial)
+                 : QStringLiteral("Remembered %1.").arg(serial),
+        serial, color);
 }
 
 AppController::Session* AppController::liveSession(const QString& serial, quint64 token)
@@ -801,19 +906,7 @@ void AppController::onSessionStarted(const QString& serial, quint64 token)
         return;
     m_window->setStatus(QStringLiteral("connected → %1").arg(s->ip), QColor(theme::kAccent));
     if (s->attempt == 0) {
-        // Detect only refreshes devices the store knows; a new one is remembered once the user
-        // has connected to it (the Python launcher's known_devices rule), so Forget sticks.
-        const DiscoveredDevice* d = onlineDevice(serial);
-        const QString hw = d && !d->hwSerial.isEmpty() ? d->hwSerial : (s->wireless ? QString() : serial);
-        const bool known = (s->wireless && m_store->byEndpoint(serial)) || (!hw.isEmpty() && m_store->byId(hw));
-        if (!known) {
-            m_store->remember(s->wireless ? serial : QString(), hw, d ? d->model : QString(),
-                              d ? d->manufacturer : QString(), d ? d->android : QString());
-            m_store->save();
-            log(s->wireless ? QStringLiteral("Saved %1 for auto-connect on next startup.").arg(serial)
-                            : QStringLiteral("Remembered %1.").arg(serial),
-                serial, s->color);
-        }
+        rememberOnConnect(serial, s->color);
         if (!m_shuttingDown)
             Toast::show(QStringLiteral("Connected"), QStringLiteral("scrcpy connected to %1").arg(serial));
     } else {
@@ -860,8 +953,12 @@ void AppController::onSessionExited(const QString& serial, quint64 token, int co
 void AppController::disconnectSession(const QString& serial)
 {
     QString key = serial;
-    if (!m_sessions.count(key))
+    if (!hasSession(key))
         key = serialFor(serial);
+    if (m_native->has(key)) {
+        m_native->stop(key);   // user stop: no reconnect; ended() follows once it has stopped
+        return;
+    }
     const auto it = m_sessions.find(key);
     if (it == m_sessions.end())
         return;
@@ -884,9 +981,13 @@ void AppController::endSession(const QString& serial)
         proc->deleteLater();
     }
     m_sessions.erase(it);
+    afterSessionEnded(ip);
+}
 
+void AppController::afterSessionEnded(const QString& ip)
+{
     updateTitle();
-    const int n = int(m_sessions.size());
+    const int n = sessionCount();
     if (n == 0)
         m_window->setStatus(QStringLiteral("idle"), QColor(theme::kMuted));
     else
@@ -894,14 +995,21 @@ void AppController::endSession(const QString& serial)
     if (n == 0 && !m_shuttingDown)
         Toast::show(QStringLiteral("Disconnected"), QStringLiteral("%1 disconnected").arg(ip));
     rebuildRows();
-    if (m_shuttingDown && m_sessions.empty())
+    if (m_shuttingDown && n == 0)
         finishShutdown();
 }
 
 void AppController::updateTitle()
 {
-    const int n = int(m_sessions.size());
-    m_window->setTitleForSessions(n, n == 1 ? m_sessions.begin()->second->ip : QString());
+    const int n = sessionCount();
+    QString single;
+    if (n == 1 && !m_sessions.empty()) {
+        single = m_sessions.begin()->second->ip;
+    } else if (n == 1) {
+        const QString serial = m_native->serials().constFirst();
+        single = SessionOptions::isWirelessSerial(serial) ? serial.section(QLatin1Char(':'), 0, 0) : serial;
+    }
+    m_window->setTitleForSessions(n, single);
 }
 
 // ── device actions ───────────────────────────────────────────────────────────

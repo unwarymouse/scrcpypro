@@ -1,0 +1,87 @@
+#pragma once
+
+#include "sp/SessionOptions.h"
+
+#include <QColor>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+#include <map>
+#include <memory>
+
+namespace sp {
+class AdbClient;
+class ScrcpySession;
+} // namespace sp
+
+namespace sp::ui {
+
+class Fonts;
+class MainWindow;
+class SessionTab;
+
+// The native (in-app tab) sessions of AppController: one ScrcpySession + SessionTab per adb serial.
+// Resolving the device, the options and the title, and the "Already connected" check stay with
+// the controller; this class runs the sessions:
+//
+//   open()  -> (wireless: `adb connect`) -> session start -> tab in the main window
+//   stop()  -> user stop (no reconnect); the tab and the session go once the session is Stopped
+//   a terminal error keeps the tab, showing "Error: …" with Retry (start again) and Close (stop()).
+//
+// Tab state (dot colour, header status) follows the session; full screen is shared with the main
+// window (F11, the tab's Fullscreen button, Escape). Session output goes to the console under the
+// session colour through log().
+class NativeSessionManager : public QObject {
+    Q_OBJECT
+public:
+    NativeSessionManager(MainWindow* window, Fonts* fonts, QObject* parent = nullptr);
+    ~NativeSessionManager() override;   // deletes every tab, then its session (joins its threads)
+
+    void setPortRange(int first, int last);   // every later session (tests: the fake server's port)
+    void setScreenshotDir(const QString& dir);   // for every tab, now and later
+
+    // Starts a session for `serial` and adds its tab (made current). Returns false (and logs) when
+    // `serverJarPath` is empty or the serial already has a native session.
+    bool open(AdbClient* adb, const QString& serial, const SessionOptions& options, const QString& serverJarPath,
+              const QString& title, const QColor& color);
+
+    bool has(const QString& serial) const;
+    int count() const;
+    QStringList serials() const;
+    QColor color(const QString& serial) const;
+    bool isStreaming(const QString& serial) const;
+    ScrcpySession* session(const QString& serial) const;
+    SessionTab* tab(const QString& serial) const;
+    QString serialOfTab(const QWidget* page) const;   // "" if `page` is not one of ours
+
+    void stop(const QString& serial);   // user stop: no reconnect; tab + session removed when Stopped
+    void stopAll();                     // shutdown: stop() every session
+    void retry(const QString& serial);  // start a Stopped (errored) session again and show its tab
+
+signals:
+    void log(const QString& line, const QString& prefix, const QColor& color);
+    void firstStreaming(const QString& serial);   // once per session, the first time it streams
+    void ended(const QString& serial);            // tab and session removed
+    void changed();                               // a session was added or removed (rows, title)
+
+private:
+    struct Entry;
+
+    Entry* entry(const QString& serial) const;
+    void startSession(const QString& serial);
+    void onStateChanged(const QString& serial);
+    void remove(const QString& serial);
+    void syncFullscreen();
+
+    MainWindow* m_window;
+    Fonts* m_fonts;
+    int m_portFirst = 0, m_portLast = 0;
+    QString m_screenshotDir;
+    quint64 m_nextToken = 1;
+    std::map<QString, std::unique_ptr<Entry>> m_entries;   // by adb serial
+};
+
+} // namespace sp::ui
