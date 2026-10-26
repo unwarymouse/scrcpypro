@@ -21,6 +21,7 @@ extern "C" {
 }
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -87,6 +88,18 @@ int adbConnectCount(const QString& logPath, const QString& endpoint)
     const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     const QString wanted = QStringLiteral("connect ") + endpoint;
     return int(std::count_if(lines.cbegin(), lines.cend(), [&](const QString& l) { return l.trimmed() == wanted; }));
+}
+
+// Every line of the fake adb's invocation log (the args joined by spaces), in order.
+QStringList adbLogLines(const QString& logPath)
+{
+    QFile f(logPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (QString& l : lines)
+        l = l.trimmed();
+    return lines;
 }
 
 QByteArray readBytes(const QString& path)
@@ -953,6 +966,8 @@ private slots:
         r.endpoints = QStringList{kSerial};
         r.model = QStringLiteral("Pixel 8 Pro");
         c.store()->upsert(r);
+        c.settings()->forceWirelessAdb = false;   // else the USB connect switches the device to Wi-Fi first
+        c.window()->sidebar()->setForceWireless(false);
         QVERIFY(rig.startAndDetect());
 
         c.connectTo(kPixelSerial, false);   // online over USB only: keyed by the USB serial
@@ -987,6 +1002,163 @@ private slots:
         emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("disconnect"));
         QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
         QCOMPARE(c.sessionCount(), 0);
+    }
+
+    // Force Wireless (on by default) and a device online over USB only: read its Wi-Fi address,
+    // `adb tcpip 5555`, `adb connect <ip>:5555`, then the tab mirrors over Wi-Fi and the device's
+    // record gains the endpoint.
+    void usb_with_force_wireless_switches_to_wifi()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(c.settings()->forceWirelessAdb);   // the default
+        QVERIFY(c.window()->sidebar()->forceWireless());
+        QVERIFY(rig.startAndDetect());
+        QVERIFY(c.store()->devices().isEmpty());
+        QVERIFY(QFile::remove(adbLog));   // only the connect's commands from here on
+
+        c.connectTo(kPixelSerial, false);
+        QCOMPARE(rig.tabs()->count(), 1);   // no tab while it switches
+        c.connectTo(kPixelSerial, false);   // a second click meanwhile starts no second switch
+        QVERIFY2(rig.console().contains(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(kPixelSerial)),
+                 qPrintable(rig.console()));
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 2, 15000);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kSerial);
+        QVERIFY(c.hasSession(kSerial));
+        QVERIFY(!c.hasSession(kPixelSerial));
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        const QStringList lines = adbLogLines(adbLog);
+        const QString usb = QStringLiteral("-s %1 ").arg(kPixelSerial);
+        const qsizetype addr = lines.indexOf(usb + QStringLiteral("shell ip -f inet addr show wlan0"));
+        const qsizetype tcpip = lines.indexOf(usb + QStringLiteral("tcpip 5555"));
+        const qsizetype connect = lines.indexOf(QStringLiteral("connect ") + kSerial);
+        QVERIFY2(addr >= 0 && tcpip > addr && connect > tcpip, qPrintable(lines.join(QLatin1Char('\n'))));
+        QCOMPARE(lines.count(usb + QStringLiteral("tcpip 5555")), 1);
+        QVERIFY(!lines.contains(usb + QStringLiteral("shell ip route")));   // wlan0 answered
+        // The session itself deploys over Wi-Fi.
+        const QString pushOverWifi = QStringLiteral("-s %1 push ").arg(kSerial);
+        QVERIFY2(std::any_of(lines.cbegin() + connect, lines.cend(),
+                             [&](const QString& l) { return l.startsWith(pushOverWifi); }),
+                 qPrintable(lines.join(QLatin1Char('\n'))));
+
+        const QString console = rig.console();
+        const QStringList steps{
+            QStringLiteral("Force Wireless: adb -s %1 shell ip -f inet addr show wlan0 → 192.168.1.190").arg(kPixelSerial),
+            QStringLiteral("Force Wireless: adb -s %1 tcpip 5555 → restarting in TCP mode port: 5555").arg(kPixelSerial),
+            QStringLiteral("Force Wireless: adb connect %1 → connected to %1").arg(kSerial)};
+        for (const QString& step : steps)
+            QVERIFY2(console.contains(step), qPrintable(step + QStringLiteral("\n---\n") + console));
+        QVERIFY2(!console.contains(QStringLiteral("WARNING")), qPrintable(console));
+
+        // The device (hw serial = the USB serial) is remembered with its new endpoint.
+        const std::optional<sp::DeviceRecord> r = c.store()->byEndpoint(kSerial);
+        QVERIFY(r.has_value());
+        QCOMPARE(r->id, kPixelSerial);
+        QCOMPARE(r->usbSerial, kPixelSerial);
+        QCOMPARE(c.store()->devices().size(), 1);
+        sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
+        QVERIFY(saved.load());
+        QVERIFY(saved.byEndpoint(kSerial).has_value());
+        QTRY_VERIFY(rig.row(kPixelSerial) && rig.row(kPixelSerial)->connected);
+
+        c.connectTo(kPixelSerial, false);   // the USB serial finds the Wi-Fi session
+        QCOMPARE(rig.tabs()->count(), 2);
+        QVERIFY2(rig.console().contains(QStringLiteral("Already connected to %1").arg(kSerial)), qPrintable(rig.console()));
+        QCOMPARE(adbLogLines(adbLog).count(usb + QStringLiteral("tcpip 5555")), 1);
+    }
+
+    // No Wi-Fi address (no wlan0, no wlan route): no `adb tcpip` (adbd is not restarted for nothing),
+    // a WARNING, and the tab mirrors over USB.
+    void force_wireless_falls_back_to_usb_when_no_ip()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb,nowlan");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+
+        c.connectTo(kPixelSerial, false);
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 2, 8000);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kPixelSerial);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        const QStringList lines = adbLogLines(adbLog);
+        const QString usb = QStringLiteral("-s %1 ").arg(kPixelSerial);
+        QVERIFY(lines.contains(usb + QStringLiteral("shell ip -f inet addr show wlan0")));
+        QVERIFY(lines.contains(usb + QStringLiteral("shell ip route")));   // the fallback
+        QVERIFY2(!lines.contains(usb + QStringLiteral("tcpip 5555")), qPrintable(lines.join(QLatin1Char('\n'))));
+        const QString console = rig.console();
+        QVERIFY2(console.contains(QStringLiteral("WARNING: Force Wireless: reading the Wi-Fi address failed — mirroring over USB")),
+                 qPrintable(console));
+        QVERIFY(!c.store()->byEndpoint(kSerial).has_value());
+        QTRY_VERIFY(c.store()->byId(kPixelSerial).has_value());   // remembered once it streamed, as a USB device
+    }
+
+    // `adb tcpip` worked but `adb connect` keeps failing: a WARNING and the tab mirrors over USB.
+    void force_wireless_falls_back_to_usb_when_connect_fails()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb,connectfail");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+
+        c.connectTo(kPixelSerial, false);
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 2, 15000);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kPixelSerial);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(adbLogLines(adbLog).contains(QStringLiteral("-s %1 tcpip 5555").arg(kPixelSerial)));
+        QVERIFY(adbConnectCount(adbLog, kSerial) >= 1);
+        const QString console = rig.console();
+        QVERIFY2(console.contains(QStringLiteral("WARNING: Force Wireless: adb connect %1 failed — mirroring over USB").arg(kSerial)),
+                 qPrintable(console));
+        QVERIFY(!c.store()->byEndpoint(kSerial).has_value());
+    }
+
+    // Force Wireless off: the USB serial at once, no Wi-Fi commands.
+    void force_wireless_off_uses_usb()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+        child<QCheckBox>(c.window()->sidebar(), "forceWireless")->click();   // the user unticks it
+        QVERIFY(!c.settings()->forceWirelessAdb);
+
+        c.connectTo(kPixelSerial, false);
+        QCOMPARE(rig.tabs()->count(), 2);   // at once, like any USB connect
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kPixelSerial);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        const QStringList lines = adbLogLines(adbLog);
+        for (const QString& l : lines)
+            QVERIFY2(!l.contains(QStringLiteral("tcpip")) && !l.contains(QStringLiteral(" ip "))
+                         && !l.startsWith(QStringLiteral("connect ")),
+                     qPrintable(lines.join(QLatin1Char('\n'))));
+        QVERIFY(!rig.console().contains(QStringLiteral("Force Wireless")));
     }
 };
 

@@ -920,6 +920,10 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
         log(QStringLiteral("Already connected to %1.").arg(existing));
         return;
     }
+    if (m_native->isSwitching(serial)) {   // a Force Wireless switch of this device is running
+        log(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(serial));
+        return;
+    }
     if (!external) {
         connectNative(idOrEndpoint, serial);
         return;
@@ -984,7 +988,6 @@ void AppController::logDeviceInfo(const QString& serial, const QColor& color)
 
 void AppController::connectNative(const QString& idOrEndpoint, const QString& serial)
 {
-    const QString jar = m_serverJarForTests.isEmpty() ? bundledServerPath() : m_serverJarForTests;
     SessionOptions options = optionsFor(idOrEndpoint, serial);
     if (options.codec == SessionOptions::Codec::AV1) {
         // The in-app decoder path is H.264/H.265 only for now; refuse instead of a tab that never shows a frame.
@@ -1007,15 +1010,78 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
     }
     const QStringList colors = theme::sessionColors();
     const QColor color(colors.at(m_colorIndex % colors.size()));
-    if (!m_native->open(adb(), serial, options, jar, nativeTitle(idOrEndpoint, serial), color, recordPath))
-        return;   // logged
-    ++m_colorIndex;
-    logDeviceInfo(serial, color);
+
+    // Force Wireless: a USB serial goes over Wi-Fi (the device's own Wi-Fi transport if it is online,
+    // else adb tcpip + connect first), so the cable is free; any failure mirrors over USB.
+    if (m_settings->forceWirelessAdb && !SessionOptions::isWirelessSerial(serial)) {
+        if (const QString wireless = onlineWirelessSerial(serial); !wireless.isEmpty()) {
+            log(QStringLiteral("Force Wireless: %1 is online over Wi-Fi as %2.").arg(serial, wireless), serial, color);
+            if (openNative(idOrEndpoint, wireless, serial, options, recordPath, color))
+                ++m_colorIndex;
+            return;
+        }
+        ++m_colorIndex;   // reserved for the tab, whichever serial it opens on
+        QPointer<AppController> self(this);
+        m_native->switchToWireless(adb(), serial, color,
+                                   [self, idOrEndpoint, serial, options, recordPath, color](const QString& endpoint) {
+            if (!self || self->m_shuttingDown)
+                return;
+            if (!endpoint.isEmpty())
+                self->rememberSwitchedEndpoint(serial, endpoint, color);
+            self->openNative(idOrEndpoint, endpoint.isEmpty() ? serial : endpoint, serial, options, recordPath, color);
+        });
+        return;
+    }
+    if (openNative(idOrEndpoint, serial, serial, options, recordPath, color))
+        ++m_colorIndex;
+}
+
+// Opens the tab on `serial`; `infoSerial` is the online serial the device details come from
+// (the USB serial after a Force Wireless switch, whose endpoint Discovery has not seen yet).
+bool AppController::openNative(const QString& idOrEndpoint, const QString& serial, const QString& infoSerial,
+                               const SessionOptions& options, const QString& recordPath, const QColor& color)
+{
+    const QString jar = m_serverJarForTests.isEmpty() ? bundledServerPath() : m_serverJarForTests;
+    QString title = nativeTitle(idOrEndpoint, serial);
+    if (title == serial && serial != infoSerial)
+        title = nativeTitle(idOrEndpoint, infoSerial);
+    if (!m_native->open(adb(), serial, options, jar, title, color, recordPath))
+        return false;   // logged
+    logDeviceInfo(onlineDevice(serial) ? serial : infoSerial, color);
     if (!recordPath.isEmpty())
         log(QStringLiteral("Recording → %1  (a new file after each reconnect)").arg(native(recordPath)),
             serial, color);
     updateTitle();
     rebuildRows();
+    return true;
+}
+
+// After a Force Wireless switch: the device (hw serial from Discovery, else the USB serial) keeps
+// its USB serial and gains the endpoint, so its row, options and title follow the Wi-Fi session.
+void AppController::rememberSwitchedEndpoint(const QString& usbSerial, const QString& endpoint, const QColor& color)
+{
+    const DiscoveredDevice* d = onlineDevice(usbSerial);
+    const QString hw = d && !d->hwSerial.isEmpty() ? d->hwSerial : usbSerial;
+    DeviceRecord r = m_store->remember(endpoint, hw, d ? d->model : QString(), d ? d->manufacturer : QString(),
+                                       d ? d->android : QString());
+    if (r.usbSerial.isEmpty()) {
+        r.usbSerial = usbSerial;
+        m_store->upsert(r);
+    }
+    m_store->save();
+    log(QStringLiteral("Saved %1 for auto-connect on next startup.").arg(endpoint), usbSerial, color);
+}
+
+// A device online over USB whose Wi-Fi transport is online too: that serial ("" = none).
+QString AppController::onlineWirelessSerial(const QString& usbSerial) const
+{
+    const DiscoveredDevice* usb = onlineDevice(usbSerial);
+    const QString hw = usb && !usb->hwSerial.isEmpty() ? usb->hwSerial : usbSerial;
+    const std::optional<DeviceRecord> r = m_store->byId(hw);
+    for (const DiscoveredDevice& d : m_online)
+        if (d.entry.isWireless() && ((!d.hwSerial.isEmpty() && d.hwSerial == hw) || (r && sameDevice(*r, d))))
+            return d.entry.serial;
+    return {};
 }
 
 // The tab title: the remembered device's nickname or model, else the online model, else the serial.

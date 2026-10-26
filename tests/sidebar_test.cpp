@@ -426,12 +426,16 @@ private slots:
     {
         Fonts fonts;
         Sidebar s(&fonts);
-        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless", "uhidKeyboard", "forceWireless"}) {
+        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless", "uhidKeyboard"}) {
             const QString tip = child<QCheckBox>(s, name)->toolTip();
             QVERIFY2(tip.startsWith(QStringLiteral("External scrcpy window only")), qPrintable(QString::fromLatin1(name) + ": " + tip));
         }
         QVERIFY(child<QCheckBox>(s, "uhidKeyboard")->toolTip().contains(QStringLiteral("not implemented")));
-        QVERIFY(child<QCheckBox>(s, "forceWireless")->toolTip().contains(QStringLiteral("current transport")));
+        // Force Wireless works in tabs too (since Phase 4): the tooltip says how.
+        const QString wireless = child<QCheckBox>(s, "forceWireless")->toolTip();
+        QVERIFY2(!wireless.contains(QStringLiteral("External scrcpy window only")), qPrintable(wireless));
+        QVERIFY2(wireless.contains(QStringLiteral("in tabs and external windows")) && wireless.contains(QStringLiteral("adb tcpip 5555")),
+                 qPrintable(wireless));
     }
 
     void set_devices_keeps_selection()
