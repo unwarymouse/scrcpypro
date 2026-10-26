@@ -10,6 +10,7 @@
 #include "sp/ui/Fonts.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/NativeSessionManager.h"
+#include "sp/ui/PairDialog.h"
 #include "sp/ui/SettingsDialog.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
@@ -254,6 +255,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     connect(sidebar, &Sidebar::connectRequested, this, &AppController::connectTo);
     connect(sidebar, &Sidebar::deviceAction, this, &AppController::onDeviceAction);
     connect(sidebar, &Sidebar::screenshotRequested, this, &AppController::takeAdbScreenshot);
+    connect(sidebar, &Sidebar::pairRequested, this, &AppController::openPairDialog);
     connect(sidebar, &Sidebar::optionsChanged, this, [this](const SessionOptions& options) {
         m_settings->defaultOptions = options;
         m_settings->save();
@@ -558,6 +560,42 @@ void AppController::applySettings()
     }
 }
 
+// ── pairing ──────────────────────────────────────────────────────────────────
+
+void AppController::openPairDialog()
+{
+    if (m_pairDialog) {
+        m_pairDialog->raise();
+        m_pairDialog->activateWindow();
+        return;
+    }
+    auto* dialog = new PairDialog(adb(), m_window.get());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &PairDialog::log, this, [this](const QString& line) { log(line); });
+    connect(dialog, &PairDialog::paired, this, &AppController::onPaired);
+    m_pairDialog = dialog;
+    dialog->show();
+}
+
+// A paired device is remembered at once (unlike a Detect sighting): pairing is an explicit
+// "I want this phone", and its endpoint then auto-connects on the next startup.
+void AppController::onPaired(const QString& endpoint)
+{
+    if (m_shuttingDown)
+        return;
+    m_store->remember(endpoint);
+    if (m_store->save())
+        log(QStringLiteral("Paired %1; saved for auto-connect on next startup.").arg(endpoint), endpoint);
+    else
+        log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
+    Toast::show(QStringLiteral("Paired"), QStringLiteral("%1 is paired and connected").arg(endpoint));
+    rebuildRows();   // the row shows now even if a Detect pass is already running
+    if (discovery()->isRunning())
+        m_detectAgain = true;   // that pass took its endpoint list before this one was remembered
+    else
+        detect();
+}
+
 // ── detect / rows ────────────────────────────────────────────────────────────
 
 void AppController::detect()
@@ -591,6 +629,10 @@ void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, c
             m_window->setStatus(QStringLiteral("%1 device(s) found").arg(online.size()), QColor(theme::kAccent));
     }
     emit detectFinished();
+    if (m_detectAgain) {
+        m_detectAgain = false;
+        detect();   // Discovery is idle again before it emits finished()
+    }
 }
 
 // Every remembered device (offline ones muted, unreachable endpoints marked) merged with the

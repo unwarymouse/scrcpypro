@@ -190,6 +190,16 @@ void Sidebar::build()
     ipH->addWidget(m_port);
     col->addWidget(ipRow);
 
+    // Android 11+ wireless debugging: pair with a code (PairDialog, opened by the controller).
+    m_pair = new QPushButton(QStringLiteral("Pair new device…"), content);
+    m_pair->setObjectName(QStringLiteral("ghost"));
+    m_pair->setToolTip(QStringLiteral("Pair an Android 11+ phone over Wi-Fi with a pairing code"));
+    if (m_fonts)
+        m_fonts->reg(m_pair, QStringLiteral("ui_sm"));
+    connect(m_pair, &QPushButton::clicked, this, &Sidebar::pairRequested);
+    col->addSpacing(4);
+    col->addWidget(m_pair);
+
     div();
 
     // SCRCPY OPTIONS
