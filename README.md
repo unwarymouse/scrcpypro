@@ -2,10 +2,95 @@
 
 A desktop app (C++20, Qt 6) that lists, remembers and connects Android devices over adb and
 mirrors each one inside its own tab. It is a native client for the stock scrcpy-server 3.3.4:
-video is decoded with FFmpeg and drawn with OpenGL, and touch, keys and clipboard are forwarded
-to the device. It can also launch an external scrcpy window as a fallback.
+the app pushes the server to the device, decodes the video with FFmpeg, draws it with OpenGL
+(QPainter when OpenGL is unavailable), and forwards touch, scroll, keys and clipboard to the
+device. H.264 has been tested on a real phone and H.265 with captured fixtures. You can select AV1,
+but nobody has tested it. A device can also be opened in an external scrcpy window, like the Python launcher
+this app replaces.
 
-**Status:** phase 1 in progress (repository skeleton, build script and smoke test are in place).
+Version 0.1.0 (phases 1–3 of the plan). Windows 10 x64 is the built and tested platform; the
+Linux build is described below but has not been built or run yet.
+
+## Features
+
+- **Sidebar:** Detect (F5) and the device list. Each row shows the model or nickname, the endpoint,
+  Android version, battery and whether a session is live. A right-click menu offers Connect,
+  Connect in external window, Disconnect, Rename…, Take Screenshot… (`adb exec-out screencap`),
+  Copy 'adb connect' command, Switch USB → Wi-Fi (adb tcpip), Disconnect ADB and Forget device.
+  You can also type an IP and port under *Manual connection*.
+- **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
+  force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
+  auto-reconnect. Fullscreen, always on top, borderless and recording apply to external windows only.
+- **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
+  on/off, Vol −, Vol +, Rotate, Screenshot, Capture keys, Fullscreen, Stats) above the video, which
+  is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
+  "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
+  Wireless sessions reconnect automatically, up to 3 tries.
+- **Input in the video:**
+
+  | Input | Sends |
+  |---|---|
+  | Left button | finger |
+  | Ctrl or Shift + left button | second finger at the mirrored point (pinch/rotate) |
+  | Right button | Back (or screen on) |
+  | Middle button | Home |
+  | Back side button | app switch |
+  | Forward side button | notification panel |
+  | Wheel | scroll |
+  | Keys and text | forwarded to the device |
+  | Ctrl+V | pastes the PC clipboard on the device |
+
+  With clipboard sync on, text copied on the device lands on the PC clipboard.
+- **Screenshots:** the tab's Screenshot button saves the last decoded frame as a PNG. Files go to
+  the Screenshots folder from Settings, or to Pictures if none is set, and a save dialog asks for
+  the name.
+- **Console tab:** every adb command, server line and state change, coloured per session.
+- **Settings (⚙):** UI and log fonts, word wrap, adb/scrcpy path overrides, screenshot and
+  recording folders, restart the adb server on launch, minimize to tray.
+- **Tray icon**, and the window remembers its geometry.
+
+## Hotkeys
+
+| Key | Action |
+|---|---|
+| F5 | Detect devices (anywhere in the window) |
+| F6 | Connect the selected device or the typed address (anywhere in the window) |
+| F11 | Full screen. The current session tab gets the whole screen. |
+| Ctrl+W | Close the current session tab (stops its session) |
+| Ctrl+Alt+Esc | Release keyboard capture |
+| Esc | Leave full screen (only while keyboard capture is off) |
+
+Keyboard capture is **on** by default. While the video has focus, every key goes to the device,
+including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Capture keys* toggle first, then the
+application shortcuts work again. When you enter full screen with capture on, a hint shows for
+4 s.
+
+## External-window mode
+
+Tick *Open in external scrcpy window* in the sidebar, or pick *Connect in external window* from a
+row's menu, and the device runs in a stock `scrcpy` process instead of a tab. Its output goes to
+the console. This mode needs a scrcpy binary, which the bundle does not include. The app looks for
+it in this order: the Settings override, next to `scrcpy_pro.exe`, the old launcher's folder
+`D:\apps\scrcpy`, then `scrcpy` on `PATH`. This is the only mode that can record (`--record`).
+
+## Configuration
+
+| File | Contents |
+|---|---|
+| `%LOCALAPPDATA%\scrcpy_pro\settings.json` | options, window geometry, fonts, paths, behaviour |
+| `%LOCALAPPDATA%\scrcpy_pro\devices.json` | remembered devices (keyed by hardware serial, with endpoints, nickname and per-device option overrides) |
+
+On Linux the folder is `~/.config/scrcpy_pro/`. On the first run, when `devices.json` does not
+exist yet, the app imports the known devices of the old Python launcher. It reads
+`D:\apps\scrcpy\scrcpy_gui_settings.json`, or a `scrcpy_gui_settings.json` next to the exe. The
+import runs once.
+
+A device is remembered the first time a session to it connects (for a tab, on its first frame).
+After that, Detect runs `adb connect` on it automatically. *Forget device* removes it.
+
+The app uses the adb next to the exe (`adb\adb.exe` in the bundle) unless Settings overrides it.
+With *Restart the adb server on launch* on (the default), startup runs `adb kill-server` /
+`start-server` once. That ends any other program's adb connections, for example another scrcpy.
 
 ## Build prerequisites
 
@@ -19,12 +104,16 @@ and gotchas. In short:
 | Qt 6 (Core, Network, Concurrent, Widgets, OpenGLWidgets, Test) | 6.10.3 at `C:\Qt\6.10.3\msvc2022_64` | distro Qt ≥ 6.4 |
 | FFmpeg (avcodec, avformat, avutil, swscale) | n8.1.3 LGPL shared in `third_party/ffmpeg` | distro FFmpeg ≥ 6.1 |
 
+`third_party/` (not in git, see [third_party/README.md](third_party/README.md)) also holds
+`platform-tools-windows/`, `platform-tools-linux/` (adb 37.0.1) and
+`scrcpy-server/scrcpy-server-v3.3.4`. The build copies adb and the server next to the exe.
+
 The code must stay within the API floor of Qt 6.4 and FFmpeg 6.1, even though Windows builds
 with newer versions.
 
-## Build and test
+## Build and test (Windows)
 
-Windows, from PowerShell (not Git Bash), in the repository root:
+From PowerShell (not Git Bash), in the repository root:
 
 ```powershell
 pwsh ./build.ps1                        # configure + build + run all tests (release)
@@ -33,16 +122,29 @@ pwsh ./build.ps1 -NoTest                # configure + build only
 pwsh ./build.ps1 -TestFilter smoke      # run only the tests matching a regex (ctest -R)
 ```
 
-Build trees go to `build/win-release` and `build/win-debug`. Tests run under ctest headless
-(`QT_QPA_PLATFORM=offscreen`) with a timeout, and get the Qt and FFmpeg DLL folders on `PATH`.
+Build trees go to `build/win-release` and `build/win-debug`. The app is
+`build/win-release/app/scrcpy_pro.exe`, with `adb/` and `scrcpy-server/` beside it. Tests run
+under ctest headless (`QT_QPA_PLATFORM=offscreen`) with a timeout. They get the Qt and FFmpeg DLL
+folders on `PATH`, and each one writes its QtTest log to
+`build/win-release/Testing/logs/<test>.txt`. Read that file when a test fails.
 
-Linux:
+Two tests need a real phone and skip unless `SCRCPY_PRO_DEVICE` is set:
 
-```bash
-cmake --preset linux-release && cmake --build build/linux-release && ctest --preset linux-release
+```powershell
+# core pipeline: one ScrcpySession against the phone
+$env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'; pwsh ./build.ps1 -TestFilter device_integration
+
+# the whole app on the real windowing platform (run the exe directly; ctest forces offscreen)
+$env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
+$env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'
+.\build\win-release\tests\gui_live_test.exe
 ```
 
-To check a build without opening a window, run the app with `--self-test`; it prints the
+`gui_live_test` saves its window and tab grabs, a screenshot and the console text to
+`build/win-release/Testing/logs/gui_live_*`. Each device test sends one Back key press, and
+`gui_live_test` also sends one Home press.
+
+To check a build without opening a window, run the app with `--self-test`. It prints the
 version and exits 0. The exe is a GUI-subsystem program, so capture its output explicitly:
 
 ```powershell
@@ -50,21 +152,64 @@ $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
 .\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.1.0
 ```
 
+## Deploy (Windows)
+
+```powershell
+pwsh ./build.ps1                   # build first
+pwsh ./tools/deploy_windows.ps1    # -> dist/scrcpy_pro-<version>-win64/ and dist/scrcpy_pro-<version>-win64.zip
+```
+
+The folder holds everything the app needs: the exe, `adb/`, `scrcpy-server/`, the Qt runtime
+(windeployqt), the FFmpeg DLLs, the VC++ runtime, `LICENSE`, `THIRD_PARTY_NOTICES.txt` and
+`licenses/`. The script runs `--self-test` with `PATH=C:\Windows\System32;C:\Windows` before it
+zips. It refuses to overwrite a bundle whose adb server is still running. If that happens, run
+`dist\scrcpy_pro-<version>-win64\adb\adb.exe kill-server` first.
+
+## Linux (untested)
+
+Nobody has built or run this yet. These steps come from
+[docs/research/toolchain.md §8](docs/research/toolchain.md) (Ubuntu 24.04):
+
+```bash
+sudo apt install build-essential cmake ninja-build pkg-config \
+  qt6-base-dev qt6-multimedia-dev \
+  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+  android-tools-adb
+cmake --preset linux-release && cmake --build build/linux-release && ctest --preset linux-release
+```
+
+Ubuntu 24.04 has Qt 6.4.2 and FFmpeg 6.1. That is the API floor the code keeps to. You can also
+install Qt 6.10.3 with aqtinstall and point `CMAKE_PREFIX_PATH` at it. The build stages
+`third_party/platform-tools-linux/adb` and the server next to the binary. There is no Linux package
+or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
+
+## Known limitations
+
+- No recording in tabs. Use an external window to record (the native recorder is phase 4).
+- No audio (the server runs with `audio=false`).
+- A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
+  counter drops to 0 on an idle screen. That is not an error.
+- No wireless pairing wizard. For Android 11+ pairing, run `adb pair` yourself. There is also no
+  detach/re-dock of tabs, no per-device options dialog (*Options override…* says "phase 4"), and no
+  stats overlay beyond the fps/bitrate label.
+- Decoding is software only (FFmpeg on the CPU).
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `CMakeLists.txt`, `CMakePresets.json` | project, options, presets `win-msvc-release`, `win-msvc-debug`, `linux-release` |
-| `cmake/FindFFmpeg.cmake` | `FFmpeg::FFmpeg` from `FFMPEG_ROOT` (Windows import libs) or pkg-config (Linux) |
+| `cmake/` | `FindFFmpeg.cmake` (`FFmpeg::FFmpeg`), `BundleTools.cmake` (adb + server beside the exe) |
 | `build.ps1` | Windows: vcvars64 + CMake preset + build + ctest |
-| `core/` | static lib `scrcpy_core` (Qt Core/Network/Concurrent + FFmpeg): adb driver, device store, settings, wire protocol, decoder, session; headers in `core/include/sp/` |
-| `ui/` | lib `scrcpy_ui` (Qt Widgets/OpenGLWidgets): main window, sidebar, console, video view, session tab; headers in `ui/include/sp/ui/` |
+| `core/` | static lib `scrcpy_core` (Qt Core/Network/Concurrent + FFmpeg): adb driver, discovery, device store, settings, wire protocol, decoder, server deployer, session; headers in `core/include/sp/` |
+| `ui/` | lib `scrcpy_ui` (Qt Widgets/OpenGLWidgets): main window, sidebar, console, video view, session tab, app controller; headers in `ui/include/sp/ui/` |
 | `app/` | the `scrcpy_pro` executable |
-| `tests/` | one Qt Test executable per area (`sp_add_test` in `tests/CMakeLists.txt`), fakes and captured fixtures |
-| `tools/` | fixture capture and deployment scripts |
-| `third_party/` | FFmpeg, platform-tools and scrcpy-server (not in git; see `third_party/README.md`) |
+| `tests/` | one Qt Test executable per area (`sp_add_test` in `tests/CMakeLists.txt`), fakes (`fake_adb.py`, `fake_scrcpy_server.py`, `fake_scrcpy_bin.py`) and captured fixtures |
+| `tools/` | `deploy_windows.ps1`, fixture capture scripts |
+| `third_party/` | FFmpeg, platform-tools and scrcpy-server (not in git) |
 | `docs/` | design spec, implementation plan, research notes |
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE). FFmpeg (LGPL) and Qt are linked dynamically.
+Apache License 2.0, see [LICENSE](LICENSE). FFmpeg (LGPL) and Qt are linked dynamically; see
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
