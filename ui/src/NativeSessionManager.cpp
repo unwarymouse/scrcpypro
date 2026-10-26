@@ -82,6 +82,11 @@ void NativeSessionManager::setRecordPathPicker(std::function<QString(const QStri
             e->tab->setRecordPathPicker(m_recordPicker);
 }
 
+void NativeSessionManager::setShowStats(bool on)
+{
+    m_showStats = on;
+}
+
 NativeSessionManager::Entry* NativeSessionManager::entry(const QString& serial) const
 {
     const auto it = m_entries.find(serial);
@@ -176,6 +181,11 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     tab->setScreenshotDir(m_screenshotDir);
     tab->setRecordDir(m_recordDir);
     tab->setRecordPathPicker(m_recordPicker);
+    tab->setShowStats(m_showStats);
+    connect(tab, &SessionTab::statsToggled, this, [this](bool on) {
+        m_showStats = on;
+        emit showStatsChanged(on);
+    });
     connect(tab, &SessionTab::log, this, [this, serial, color](const QString& line) { emit log(line, serial, color); });
     connect(tab, &SessionTab::closeRequested, this, [this, serial] { stop(serial); });
     tab->setRetryHandler([this, serial] { retry(serial); });

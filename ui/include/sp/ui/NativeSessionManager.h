@@ -51,6 +51,10 @@ public:
     void setScreenshotDir(const QString& dir);   // for every tab, now and later
     void setRecordDir(const QString& dir);       // for every tab, now and later
     void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);   // ditto; {} = dialog
+    // Whether later tabs open with the stats overlay; a tab's Stats toggle updates it and emits
+    // showStatsChanged() (the controller saves it as Settings::showStats).
+    void setShowStats(bool on);
+    bool showStats() const { return m_showStats; }
 
     // Starts a session for `serial` and adds its tab (made current). Returns false (and logs) when
     // `serverJarPath` is empty or the serial already has a native session. A non-empty
@@ -77,6 +81,7 @@ signals:
     void firstStreaming(const QString& serial);   // once per session, the first time it streams
     void ended(const QString& serial);            // tab and session removed
     void changed();   // a session was added, removed, streams again or ended in an error (rows, title)
+    void showStatsChanged(bool on);   // the user toggled a tab's stats overlay
 
 private:
     struct Entry;
@@ -95,6 +100,7 @@ private:
     QString m_screenshotDir;
     QString m_recordDir;
     std::function<QString(const QString&)> m_recordPicker;
+    bool m_showStats = false;
     quint64 m_nextToken = 1;
     std::map<QString, std::unique_ptr<Entry>> m_entries;   // by adb serial
 };

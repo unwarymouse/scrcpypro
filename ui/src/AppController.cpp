@@ -7,9 +7,11 @@
 #include "sp/session/ExternalSession.h"
 #include "sp/session/ScrcpySession.h"
 #include "sp/ui/ConsoleWidget.h"
+#include "sp/ui/DeviceOptionsDialog.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/NativeSessionManager.h"
+#include "sp/ui/PairDialog.h"
 #include "sp/ui/SettingsDialog.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
@@ -28,7 +30,6 @@
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMessageBox>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -37,6 +38,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -220,6 +222,11 @@ AppController::AppController(const QString& configDir, QObject* parent)
     m_native = std::make_unique<NativeSessionManager>(m_window.get(), m_fonts.get());
     m_native->setScreenshotDir(m_settings->screenshotDir);
     m_native->setRecordDir(recordDir());
+    m_native->setShowStats(m_settings->showStats);
+    connect(m_native.get(), &NativeSessionManager::showStatsChanged, this, [this](bool on) {
+        m_settings->showStats = on;
+        m_settings->save();
+    });
     connect(m_native.get(), &NativeSessionManager::log, this,
             [this](const QString& line, const QString& prefix, const QColor& color) { log(line, prefix, color); });
     connect(m_native.get(), &NativeSessionManager::firstStreaming, this, &AppController::onNativeStreaming);
@@ -241,6 +248,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     connect(sidebar, &Sidebar::connectRequested, this, &AppController::connectTo);
     connect(sidebar, &Sidebar::deviceAction, this, &AppController::onDeviceAction);
     connect(sidebar, &Sidebar::screenshotRequested, this, &AppController::takeAdbScreenshot);
+    connect(sidebar, &Sidebar::pairRequested, this, &AppController::openPairDialog);
     connect(sidebar, &Sidebar::optionsChanged, this, [this](const SessionOptions& options) {
         m_settings->defaultOptions = options;
         m_settings->save();
@@ -406,6 +414,7 @@ QString AppController::scrcpyPath() const
 void AppController::startup()
 {
     m_window->show();
+    m_startupDiscovery = true;   // the first Detect pass to end auto-mirrors
     logPaths();
     for (const QString& note : std::as_const(m_startupNotes))
         log(note);
@@ -563,6 +572,42 @@ void AppController::applySettings()
     }
 }
 
+// ── pairing ──────────────────────────────────────────────────────────────────
+
+void AppController::openPairDialog()
+{
+    if (m_pairDialog) {
+        m_pairDialog->raise();
+        m_pairDialog->activateWindow();
+        return;
+    }
+    auto* dialog = new PairDialog(adb(), m_window.get());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &PairDialog::log, this, [this](const QString& line) { log(line); });
+    connect(dialog, &PairDialog::paired, this, &AppController::onPaired);
+    m_pairDialog = dialog;
+    dialog->show();
+}
+
+// A paired device is remembered at once (unlike a Detect sighting): pairing is an explicit
+// "I want this phone", and its endpoint then auto-connects on the next startup.
+void AppController::onPaired(const QString& endpoint)
+{
+    if (m_shuttingDown)
+        return;
+    m_store->remember(endpoint);
+    if (m_store->save())
+        log(QStringLiteral("Paired %1; saved for auto-connect on next startup.").arg(endpoint), endpoint);
+    else
+        log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
+    Toast::show(QStringLiteral("Paired"), QStringLiteral("%1 is paired and connected").arg(endpoint));
+    rebuildRows();   // the row shows now even if a Detect pass is already running
+    if (discovery()->isRunning())
+        m_detectAgain = true;   // that pass took its endpoint list before this one was remembered
+    else
+        detect();
+}
+
 // ── detect / rows ────────────────────────────────────────────────────────────
 
 void AppController::detect()
@@ -595,7 +640,13 @@ void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, c
         else
             m_window->setStatus(QStringLiteral("%1 device(s) found").arg(online.size()), QColor(theme::kAccent));
     }
+    if (std::exchange(m_startupDiscovery, false))
+        autoMirrorOnStartup();
     emit detectFinished();
+    if (m_detectAgain) {
+        m_detectAgain = false;
+        detect();   // Discovery is idle again before it emits finished()
+    }
 }
 
 // Every remembered device (offline ones muted, unreachable endpoints marked) merged with the
@@ -777,8 +828,74 @@ void AppController::onDeviceAction(const QString& id, const QString& action)
     else if (action == QLatin1String("forget"))
         forgetDevice(id);
     else if (action == QLatin1String("options"))
-        QMessageBox::information(m_window.get(), QStringLiteral("Device options"),
-                                 QStringLiteral("The per-device options dialog comes in phase 4."));
+        openDeviceOptions(id);
+}
+
+// Startup only (never a later Detect): one native tab per online remembered device with autoMirror,
+// in store order, unless it already has a session.
+void AppController::autoMirrorOnStartup()
+{
+    for (const DeviceRecord& r : m_store->devices()) {   // a copy: connectTo() rebuilds rows and may save
+        if (m_shuttingDown)
+            return;
+        if (!r.autoMirror)
+            continue;
+        const bool online = std::any_of(m_online.cbegin(), m_online.cend(),
+                                        [&r](const DiscoveredDevice& d) { return sameDevice(r, d); });
+        if (!online || !existingSessionKey(r.id).isEmpty())
+            continue;
+        log(QStringLiteral("Auto-mirroring %1").arg(r.displayName()));
+        connectTo(r.id, false);
+    }
+}
+
+// ── per-device options ───────────────────────────────────────────────────────
+
+void AppController::openDeviceOptions(const QString& id)
+{
+    if (m_shuttingDown)
+        return;
+    if (m_deviceOptionsDialog) {
+        m_deviceOptionsDialog->raise();
+        m_deviceOptionsDialog->activateWindow();
+        return;
+    }
+    std::optional<DeviceRecord> r = m_store->byId(id);
+    if (!r)
+        r = m_store->byEndpoint(id);
+    if (!r) {
+        log(QStringLiteral("%1 is not remembered yet; connect to it once to give it its own options.").arg(id));
+        return;
+    }
+    auto* dialog = new DeviceOptionsDialog(*r, m_window->sidebar()->options(), m_fonts.get(), m_window.get());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    const QString recordId = r->id;
+    connect(dialog, &QDialog::accepted, this, [this, dialog, recordId] { applyDeviceOptions(recordId, dialog->result()); });
+    m_deviceOptionsDialog = dialog;
+    dialog->show();
+}
+
+// The dialog's fields go onto the record as it is now: a Detect pass may have refreshed it (endpoints,
+// last seen) or merged it into its hardware-serial record while the dialog was open.
+void AppController::applyDeviceOptions(const QString& id, const DeviceRecord& edited)
+{
+    std::optional<DeviceRecord> current = m_store->byId(id);
+    for (qsizetype i = 0; !current && i < edited.endpoints.size(); ++i)
+        current = m_store->byEndpoint(edited.endpoints.at(i));
+    if (!current) {
+        log(QStringLiteral("%1 was forgotten while its options were open; nothing saved.").arg(edited.displayName()));
+        return;
+    }
+    current->nickname = edited.nickname;
+    current->autoConnect = edited.autoConnect;
+    current->autoMirror = edited.autoMirror;
+    current->optionsOverride = edited.optionsOverride;
+    m_store->upsert(*current);
+    if (m_store->save())
+        log(QStringLiteral("Saved the options of %1.").arg(current->displayName()));
+    else
+        log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
+    rebuildRows();
 }
 
 // ── sessions (external window) ───────────────────────────────────────────────

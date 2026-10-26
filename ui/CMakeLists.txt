@@ -5,15 +5,19 @@
 add_library(scrcpy_ui STATIC
     include/sp/ui/AppController.h
     include/sp/ui/ConsoleWidget.h
+    include/sp/ui/DeviceOptionsDialog.h
     include/sp/ui/DeviceRow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
     include/sp/ui/KeyMap.h
     include/sp/ui/MainWindow.h
     include/sp/ui/NativeSessionManager.h
+    include/sp/ui/OptionsPanel.h
+    include/sp/ui/PairDialog.h
     include/sp/ui/SessionTab.h
     include/sp/ui/SettingsDialog.h
     include/sp/ui/Sidebar.h
+    include/sp/ui/StatsOverlay.h
     include/sp/ui/Theme.h
     include/sp/ui/Toast.h
     include/sp/ui/TrayController.h
@@ -22,15 +26,19 @@ add_library(scrcpy_ui STATIC
     resources/ui.qrc
     src/AppController.cpp
     src/ConsoleWidget.cpp
+    src/DeviceOptionsDialog.cpp
     src/DeviceRow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp
     src/KeyMap.cpp
     src/MainWindow.cpp
     src/NativeSessionManager.cpp
+    src/OptionsPanel.cpp
+    src/PairDialog.cpp
     src/SessionTab.cpp
     src/SettingsDialog.cpp
     src/Sidebar.cpp
+    src/StatsOverlay.cpp
     src/Theme.cpp
     src/Toast.cpp
     src/TrayController.cpp

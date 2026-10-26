@@ -5,6 +5,7 @@
 #include "sp/video/Decoder.h"
 #include "sp/video/Recorder.h"
 #include "sp/ui/Fonts.h"
+#include "sp/ui/StatsOverlay.h"
 #include "sp/ui/Theme.h"
 #include "sp/ui/Toast.h"
 #include "sp/ui/VideoView.h"
@@ -51,7 +52,6 @@ QString toolbarStyle()
                "  padding: 3px 8px; color: %3; }"
                "QToolButton:hover { background: %2; color: %4; }"
                "QToolButton:checked { background: %5; border-color: %6; color: %4; }"
-               "QLabel#statsLabel { color: %3; background: transparent; }"
                "QToolButton#recordButton:checked { background: %7; border-color: %7; color: #ffffff; }"
                "QLabel#recordLabel { color: %7; background: transparent; font-weight: bold; }")
         .arg(QLatin1String(theme::kBgPanel), QLatin1String(theme::kBorder), QLatin1String(theme::kTextSec),
@@ -129,6 +129,15 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
     m_fullscreenHint->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_fullscreenHint->hide();
     grid->addWidget(m_fullscreenHint, 0, 0, Qt::AlignTop | Qt::AlignHCenter);
+    // Stats: a sibling over the view's top-left corner (works on the QPainter fallback too).
+    m_stats = new StatsOverlay(session, fonts, area);
+    grid->addWidget(m_stats, 0, 0, Qt::AlignTop | Qt::AlignLeft);
+    connect(m_statsButton, &QToolButton::toggled, this, [this](bool on) {
+        m_stats->setVisible(on);
+        if (on)
+            m_stats->raise();
+        emit statsToggled(on);
+    });
     m_hintTimer = new QTimer(this);
     m_hintTimer->setSingleShot(true);
     m_hintTimer->setInterval(kFullscreenHintMs);
@@ -154,7 +163,6 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
         m_error = reason;
         updateOverlay();
     });
-    connect(session, &ScrcpySession::statsChanged, this, &SessionTab::onStats);
     connect(session, &ScrcpySession::recordingChanged, this, [this] {
         updateRecordUi();
         emit statusChanged(statusText(), statusColor());
@@ -223,22 +231,18 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     m_captureButton->setChecked(m_capture);
     m_fullscreenButton = addButton(bar, "fullscreenButton", QStringLiteral("Fullscreen"),
                                    QStringLiteral("Full screen (F11 or Esc to leave while key capture is off)"));
-    m_statsButton = addButton(bar, "statsButton", QStringLiteral("Stats"), QStringLiteral("Show fps and bitrate"));
+    m_statsButton = addButton(bar, "statsButton", QStringLiteral("Stats"),
+                              QStringLiteral("Show resolution, fps, bitrate and skipped frames over the video"));
     m_statsButton->setCheckable(true);
     h->addStretch(1);
-    m_statsLabel = new QLabel(bar);
-    m_statsLabel->setObjectName(QStringLiteral("statsLabel"));
-    m_statsLabel->setVisible(false);
     m_recordLabel = new QLabel(bar);
     m_recordLabel->setObjectName(QStringLiteral("recordLabel"));
     m_recordLabel->setVisible(false);
     h->addWidget(m_recordLabel);
-    h->addWidget(m_statsLabel);
 
     if (fonts) {
         for (QToolButton* b : bar->findChildren<QToolButton*>())
             fonts->reg(b, QStringLiteral("label_sm"));
-        fonts->reg(m_statsLabel, QStringLiteral("label_sm"));
         fonts->reg(m_recordLabel, QStringLiteral("label_sm"));
     }
 
@@ -261,7 +265,6 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     connect(m_recordButton, &QToolButton::clicked, this, &SessionTab::toggleRecording);
     connect(m_captureButton, &QToolButton::toggled, this, &SessionTab::setCaptureKeyboard);
     connect(m_fullscreenButton, &QToolButton::clicked, this, [this] { setFullscreen(!m_fullscreen); });
-    connect(m_statsButton, &QToolButton::toggled, m_statsLabel, &QLabel::setVisible);
     return bar;
 }
 
@@ -419,14 +422,20 @@ void SessionTab::onStateChanged(ScrcpySession::State state)
     emit statusChanged(statusText(), statusColor());
 }
 
-void SessionTab::onStats(const ScrcpySession::Stats& stats)
+void SessionTab::setShowStats(bool on)
 {
-    m_statsLabel->setText(QStringLiteral("%1 fps · %2 Mbps · %3×%4 · %5 skipped")
-                              .arg(stats.fps, 0, 'f', 0)
-                              .arg(stats.mbps, 0, 'f', 1)
-                              .arg(stats.size.width())
-                              .arg(stats.size.height())
-                              .arg(stats.skippedFrames));
+    {
+        const QSignalBlocker block(m_statsButton);
+        m_statsButton->setChecked(on);
+    }
+    m_stats->setVisible(on);
+    if (on)
+        m_stats->raise();
+}
+
+bool SessionTab::showStats() const
+{
+    return m_statsButton->isChecked();
 }
 
 void SessionTab::updateRecordUi()
