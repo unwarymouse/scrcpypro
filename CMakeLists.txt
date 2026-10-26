@@ -11,6 +11,9 @@ option(SP_BUILD_TESTS "Build tests" ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Concurrent Widgets OpenGLWidgets Test)
+if(POLICY CMP0144)
+    cmake_policy(SET CMP0144 NEW)   # FFMPEG_ROOT (cached by FindFFmpeg) is meant as a search root; silences the reconfigure warning
+endif()
 find_package(FFmpeg REQUIRED)   # cmake/FindFFmpeg.cmake -> FFmpeg::FFmpeg, FFMPEG_BIN_DIR
 
 if(MSVC)

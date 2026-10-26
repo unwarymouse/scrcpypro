@@ -1,2 +1,23 @@
 qt_add_executable(scrcpy_pro WIN32 src/main.cpp)
 target_link_libraries(scrcpy_pro PRIVATE scrcpy_ui)
+
+# The app finds adb/ and scrcpy-server/ beside its executable, so the install tree keeps them in one
+# app folder: the prefix itself on Windows (a flat bundle, see tools/deploy_windows.ps1), a private
+# lib/scrcpy_pro/ elsewhere so adb/ never lands in bin/ beside a system adb.
+include(GNUInstallDirs)
+if(WIN32)
+    set(_sp_default_app_dir ".")
+    set(_sp_default_doc_dir ".")
+else()
+    set(_sp_default_app_dir "${CMAKE_INSTALL_LIBDIR}/scrcpy_pro")
+    set(_sp_default_doc_dir "${CMAKE_INSTALL_DOCDIR}")
+endif()
+set(SP_INSTALL_APP_DIR "${_sp_default_app_dir}" CACHE STRING "Install directory of the executable and its adb/, scrcpy-server/")
+set(SP_INSTALL_DOC_DIR "${_sp_default_doc_dir}" CACHE STRING "Install directory of LICENSE and THIRD_PARTY_NOTICES.txt")
+
+install(TARGETS scrcpy_pro RUNTIME DESTINATION "${SP_INSTALL_APP_DIR}")
+install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt"
+        DESTINATION "${SP_INSTALL_DOC_DIR}")
+
+include(BundleTools)
+sp_bundle_tools(scrcpy_pro "${SP_INSTALL_APP_DIR}")

@@ -2,6 +2,7 @@
 build/
 build-*/
 out/
+dist/
 *.user
 CMakeUserPresets.json
 # large reference clones and downloaded SDKs (see docs/research/toolchain.md to recreate)
