@@ -1,0 +1,548 @@
+#include "sp/IVideoSurface.h"
+#include "sp/SessionOptions.h"
+#include "sp/VideoFrame.h"
+#include "sp/adb/AdbClient.h"
+#include "sp/net/Socket.h"
+#include "sp/protocol/Constants.h"
+#include "sp/protocol/ControlMessage.h"
+#include "sp/session/ControlWriter.h"
+#include "sp/session/ScrcpySession.h"
+
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QHostAddress>
+#include <QPointer>
+#include <QProcess>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QtEndian>
+#include <QtTest>
+
+#include <algorithm>
+#include <memory>
+
+using namespace sp;
+using State = ScrcpySession::State;
+
+namespace {
+
+const QString kSerial = QStringLiteral("192.168.1.190:5555");
+const QString kJar = QStringLiteral("C:/fake/scrcpy-server-v3.3.4");
+const QString kFixtureName = QStringLiteral("Pixel 8 Pro");
+const QSize kPortrait(216, 480), kLandscape(480, 216);   // the fixture rotates after packet 14 and back
+
+quint16 freePort()
+{
+    QTcpServer probe;
+    if (!probe.listen(QHostAddress::LocalHost, 0))
+        return 0;
+    return probe.serverPort();
+}
+
+QStringList readLines(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    return QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+QByteArray readBytes(const QString& path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+int countContaining(const QStringList& lines, const QString& needle)
+{
+    return int(std::count_if(lines.cbegin(), lines.cend(), [&](const QString& l) { return l.contains(needle); }));
+}
+
+// Test double for the video view: records what was presented.
+class RecordingSurface : public IVideoSurface
+{
+public:
+    void present(const VideoFrame& frame) override
+    {
+        sizes << frame.size();
+        m_last = frame.size();
+    }
+    QSize presentedFrameSize() const override { return m_last; }
+    QRect displayedVideoRect() const override { return QRect(QPoint(0, 0), m_last); }
+
+    QList<QSize> sizes;
+
+private:
+    QSize m_last{0, 0};
+};
+
+// One session wired to the fake adb (forward mode) + fake server, recording every signal.
+struct Harness
+{
+    std::unique_ptr<AdbClient> adb;
+    std::unique_ptr<ScrcpySession> session;
+    QList<State> states;
+    QStringList logs, errors, clipboards, names;
+    QList<QSize> sizes;
+    QList<ScrcpySession::Stats> stats;
+    int frameReady = 0;
+
+    Harness(const SessionOptions& options, quint16 port)
+        : adb(std::make_unique<AdbClient>(QStringLiteral("python"), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
+        , session(std::make_unique<ScrcpySession>(adb.get(), kSerial, options, kJar))
+    {
+        session->setPortRange(port, port);
+        ScrcpySession* s = session.get();
+        QObject::connect(s, &ScrcpySession::stateChanged, s, [this](State st) { states << st; });
+        QObject::connect(s, &ScrcpySession::log, s, [this](const QString& l) { logs << l; });
+        QObject::connect(s, &ScrcpySession::errorOccurred, s, [this](const QString& e) { errors << e; });
+        QObject::connect(s, &ScrcpySession::clipboardReceived, s, [this](const QString& t) { clipboards << t; });
+        QObject::connect(s, &ScrcpySession::deviceNameChanged, s, [this](const QString& n) { names << n; });
+        QObject::connect(s, &ScrcpySession::videoSizeChanged, s, [this](const QSize& z) { sizes << z; });
+        QObject::connect(s, &ScrcpySession::statsChanged, s, [this](const ScrcpySession::Stats& st) { stats << st; });
+        QObject::connect(s, &ScrcpySession::frameReady, s, [this] { ++frameReady; });
+    }
+
+    ~Harness()
+    {
+        session.reset();   // joins the threads and stops (kills) the fake server
+        QDeadlineTimer deadline(5000);   // fire-and-forget "forward --remove" may still run
+        while (adbBusy() && !deadline.hasExpired())
+            QTest::qWait(20);
+        const QList<QProcess*> procs = adb->findChildren<QProcess*>();
+        for (QProcess* p : procs) {
+            if (p->state() != QProcess::NotRunning) {
+                p->kill();
+                p->waitForFinished(3000);
+            }
+        }
+    }
+
+    bool adbBusy() const
+    {
+        const QList<QProcess*> procs = adb->findChildren<QProcess*>();
+        return std::any_of(procs.begin(), procs.end(), [](QProcess* p) { return p->state() != QProcess::NotRunning; });
+    }
+
+    QList<QThread*> threads() const { return session->findChildren<QThread*>(QString(), Qt::FindDirectChildrenOnly); }
+
+    QStringList threadNames() const
+    {
+        QStringList n;
+        for (QThread* t : threads())
+            n << t->objectName();
+        n.sort();
+        return n;
+    }
+
+    int count(State s) const { return int(states.count(s)); }
+    QString trace() const { return logs.join(QLatin1Char('\n')); }
+};
+
+// A connected loopback pair: `a` for the code under test, `b` for the test playing the device.
+bool socketPair(net::Socket& a, net::Socket& b)
+{
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        const quint16 port = freePort();
+        net::Socket listener;
+        if (port == 0 || !listener.listen(QStringLiteral("127.0.0.1"), port, 1))
+            continue;
+        if (!a.connect(QStringLiteral("127.0.0.1"), port, 2000))
+            return false;
+        std::optional<net::Socket> accepted = listener.accept(2000);
+        if (!accepted)
+            return false;
+        b = std::move(*accepted);
+        return true;
+    }
+    return false;
+}
+
+// Reads until the peer has been quiet for `quietMs`.
+QByteArray drain(net::Socket& peer, int quietMs = 500)
+{
+    QByteArray got;
+    char buf[4096];
+    for (;;) {
+        const int n = peer.recvSome(buf, int(sizeof buf), quietMs);
+        if (n <= 0)
+            return got;
+        got.append(buf, n);
+    }
+}
+
+// Splits a stream of INJECT_TOUCH (32 bytes) and INJECT_KEYCODE (14 bytes) messages.
+QList<QByteArray> splitMessages(const QByteArray& bytes, bool* ok)
+{
+    QList<QByteArray> out;
+    qsizetype pos = 0;
+    *ok = true;
+    while (pos < bytes.size()) {
+        const auto type = proto::ControlType(quint8(bytes[pos]));
+        const int len = type == proto::ControlType::InjectTouch ? 32 : type == proto::ControlType::InjectKeycode ? 14 : 0;
+        if (len == 0 || pos + len > bytes.size()) {
+            *ok = false;
+            return out;
+        }
+        out << bytes.mid(pos, len);
+        pos += len;
+    }
+    return out;
+}
+
+QByteArray move(int x, quint64 pointer = proto::kPointerGenericFinger)
+{
+    return proto::injectTouch(proto::MotionAction::Move, pointer, QPoint(x, x), QSize(216, 480), 1.0f, 0, proto::kButtonPrimary);
+}
+
+int touchX(const QByteArray& msg) { return qFromBigEndian<qint32>(msg.constData() + 10); }
+
+// A ControlWriter on its own QThread (started by start()); joined and deleted on destruction.
+struct WriterThread
+{
+    QThread thread;
+    ControlWriter* writer;
+    bool done = false, error = false;
+    QObject context;
+
+    explicit WriterThread(net::Socket socket) : writer(new ControlWriter(std::move(socket)))
+    {
+        writer->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::started, writer, &ControlWriter::run);
+        QObject::connect(writer, &ControlWriter::finished, &thread, &QThread::quit, Qt::DirectConnection);
+        QObject::connect(writer, &ControlWriter::finished, &context, [this](bool e) {
+            done = true;
+            error = e;
+        });
+    }
+    ~WriterThread()
+    {
+        writer->stop();
+        thread.wait(5000);
+        delete writer;
+    }
+};
+
+} // namespace
+
+class ScrcpySessionTest : public QObject
+{
+    Q_OBJECT
+
+    QTemporaryDir m_dir;
+    QString m_adbLog;
+    int m_counter = 0;
+    quint16 m_port = 0;
+
+private slots:
+    void init()
+    {
+        QVERIFY(m_dir.isValid());
+        m_adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(++m_counter));
+        qputenv("FAKE_ADB_LOG", m_adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse");   // forward mode
+        m_port = freePort();
+        QVERIFY(m_port != 0);
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(m_port));
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+    }
+
+    void cleanup()
+    {
+        qunsetenv("FAKE_ADB_SCENARIO");
+        qunsetenv("FAKE_SCRCPY_PORT");
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+        qunsetenv("FAKE_ADB_LOG");
+    }
+
+    void streams_fixture_end_to_end()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 60");
+        Harness h(SessionOptions{}, m_port);
+        RecordingSurface surface;
+        h.session->attachSurface(&surface);
+        QCOMPARE(h.session->state(), State::Idle);
+        QCOMPARE(h.session->serial(), kSerial);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QCOMPARE(h.session->deviceName(), kFixtureName);
+        QCOMPARE(h.names, QStringList{kFixtureName});
+
+        // Every rotation of the fixture shows up, ending in portrait (frames 216x480*12 480x216*53 216x480*17).
+        QTRY_VERIFY2_WITH_TIMEOUT(h.sizes.size() >= 2 && h.sizes.last() == kPortrait && h.sizes.contains(kLandscape),
+                                  qPrintable(h.trace()), 10000);
+        QCOMPARE(h.session->videoSize(), kPortrait);
+        QVERIFY2(h.frameReady >= 10, qPrintable(QString::number(h.frameReady)));
+        QVERIFY(surface.sizes.size() >= 10);
+        QVERIFY(surface.sizes.contains(kLandscape));
+        QCOMPARE(surface.sizes.last(), kPortrait);
+        QCOMPARE(h.session->lastFrame().size(), kPortrait);
+        QVERIFY(h.errors.isEmpty());
+
+        QTRY_VERIFY_WITH_TIMEOUT(!h.stats.isEmpty(), 3000);
+        QVERIFY(h.session->stats().size.isValid());
+        QVERIFY(std::any_of(h.stats.cbegin(), h.stats.cend(),
+                            [](const ScrcpySession::Stats& st) { return st.fps > 0 && st.mbps > 0; }));
+
+        const QList<QThread*> threads = h.threads();
+        QCOMPARE(h.threadNames(), (QStringList{QStringLiteral("C"), QStringLiteral("D"), QStringLiteral("R"), QStringLiteral("X")}));
+        QList<QPointer<QThread>> watched;
+        for (QThread* t : threads) {
+            QVERIFY(t->isRunning());
+            watched << QPointer<QThread>(t);
+        }
+
+        // A late attach presents the newest frame at once.
+        RecordingSurface second;
+        h.session->attachSurface(&second);
+        QCOMPARE(second.sizes.size(), 1);
+        QCOMPARE(second.sizes.first(), kPortrait);
+        h.session->detachSurface();
+
+        QElapsedTimer timer;
+        timer.start();
+        h.session->stop();
+        h.session->stop();   // idempotent
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(h.states, (QList<State>{State::Deploying, State::Connecting, State::Streaming, State::Stopping, State::Stopped}));
+        QVERIFY(h.threads().isEmpty());
+        for (const QPointer<QThread>& t : watched)
+            QVERIFY(t.isNull());   // joined and deleted
+        QVERIFY(h.errors.isEmpty());
+        QVERIFY(h.logs.contains(QStringLiteral("state: Streaming")));
+    }
+
+    void view_only_has_no_control_threads()
+    {
+        SessionOptions options;
+        options.viewOnly = true;
+        Harness h(options, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QCOMPARE(h.threadNames(), (QStringList{QStringLiteral("D"), QStringLiteral("R")}));
+        // Decoding goes on without a surface; attaching one presents the newest frame at once.
+        QTRY_VERIFY_WITH_TIMEOUT(h.sizes.contains(kLandscape), 8000);
+        RecordingSurface surface;
+        h.session->attachSurface(&surface);
+        QCOMPARE(surface.sizes.size(), 1);
+        QVERIFY(surface.sizes.first().isValid());
+        h.session->sendControl(proto::resetVideo());   // ignored, no crash
+        h.session->sendClipboardAndPaste(QStringLiteral("x"));
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QVERIFY(h.threads().isEmpty());
+        QVERIFY(h.errors.isEmpty());
+        const QStringList calls = readLines(m_adbLog);
+        QCOMPARE(countContaining(calls, QStringLiteral(" control=false")), 1);
+    }
+
+    void reconnect_after_server_exit()
+    {
+        // ~2 s of streaming before the server dies: a shorter stream can end before the deployer
+        // has finished its own handshake under load (seen once: "server exited before connecting").
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Reconnecting) >= 1, qPrintable(h.trace()), 8000);
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) >= 2, qPrintable(h.trace()), 10000);
+        const int firstReconnect = int(h.states.indexOf(State::Reconnecting));
+        QVERIFY(firstReconnect > int(h.states.indexOf(State::Streaming)));
+        QCOMPARE(h.states.mid(firstReconnect, 4),
+                 (QList<State>{State::Reconnecting, State::Deploying, State::Connecting, State::Streaming}));
+        QVERIFY2(countContaining(h.logs, QStringLiteral("attempt 1/3")) >= 1, qPrintable(h.trace()));
+        QVERIFY(h.session->attempt() >= 1);
+        QVERIFY(h.errors.isEmpty());
+        QVERIFY(countContaining(readLines(m_adbLog), QStringLiteral(" shell CLASSPATH=")) >= 2);
+
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 4000);
+        QVERIFY(h.threads().isEmpty());
+    }
+
+    void user_stop_does_not_reconnect()
+    {
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QTest::qWait(ScrcpySession::kReconnectDelayMs + 500);
+        QCOMPARE(h.states.last(), State::Stopped);
+        QCOMPARE(h.count(State::Reconnecting), 0);
+        QCOMPARE(h.count(State::Deploying), 1);
+        QCOMPARE(h.session->attempt(), 0);
+        QCOMPARE(countContaining(readLines(m_adbLog), QStringLiteral(" shell CLASSPATH=")), 1);
+        QVERIFY(h.errors.isEmpty());
+    }
+
+    void clipboard_device_message_emitted()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("control-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--send-clipboard abc --dump-control \"%1\"").arg(dump).toLocal8Bit());
+        Harness h(SessionOptions{}, m_port);   // turnScreenOff defaults to true
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.clipboards == QStringList{QStringLiteral("abc")}, qPrintable(h.trace()), 8000);
+
+        h.session->sendClipboardAndPaste(QStringLiteral("hi"));
+        const qint32 ctrl = proto::ameta::CtrlOn | proto::ameta::CtrlLeftOn;
+        const qint32 keyV = proto::akey::A + ('V' - 'A');
+        const QByteArray expected = proto::setDisplayPower(false) + proto::setClipboard(0, false, QStringLiteral("hi"))
+                                    + proto::injectKeycode(proto::KeyAction::Down, keyV, 0, ctrl)
+                                    + proto::injectKeycode(proto::KeyAction::Up, keyV, 0, ctrl);
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), expected, 3000);
+
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QVERIFY(h.errors.isEmpty());
+    }
+
+    void control_queue_drops_moves_not_downs()
+    {
+        net::Socket mine, peer;
+        QVERIFY(socketPair(mine, peer));
+        WriterThread w(std::move(mine));
+        for (int i = 0; i < 100; ++i)
+            w.writer->enqueue(move(i), true);
+        QCOMPARE(w.writer->queuedCount(), ControlWriter::kQueueCap);
+        const QByteArray down = proto::injectKeycode(proto::KeyAction::Down, proto::akey::Home, 0, 0);
+        w.writer->enqueue(down, false);
+        QCOMPARE(w.writer->queuedCount(), ControlWriter::kQueueCap);   // evicted the oldest move
+        w.thread.start();
+
+        bool ok = false;
+        const QList<QByteArray> msgs = splitMessages(drain(peer), &ok);
+        QVERIFY(ok);
+        QVERIFY2(msgs.size() <= ControlWriter::kQueueCap + 1, qPrintable(QString::number(msgs.size())));
+        QCOMPARE(msgs.size(), ControlWriter::kQueueCap);
+        QCOMPARE(msgs.last(), down);
+        QCOMPARE(touchX(msgs.first()), 41);    // moves 0..40 were dropped, oldest first
+        QCOMPARE(touchX(msgs[msgs.size() - 2]), 99);
+        QVERIFY(!w.done);
+
+        w.writer->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(w.done, 2000);
+        QVERIFY(!w.error);
+        w.writer->enqueue(down, false);   // after stop(): ignored
+        QCOMPARE(w.writer->queuedCount(), 0);
+    }
+
+    void control_queue_coalesces_moves_per_pointer()
+    {
+        net::Socket mine, peer;
+        QVERIFY(socketPair(mine, peer));
+        WriterThread w(std::move(mine));
+        constexpr quint64 kA = 1, kB = 2;
+        for (int i = 0; i < 10; ++i) {
+            w.writer->enqueue(move(i, 1), true, kA);
+            w.writer->enqueue(move(100 + i, 2), true, kB);
+        }
+        const QByteArray up = proto::injectTouch(proto::MotionAction::Up, 1, QPoint(9, 9), QSize(216, 480), 0.0f, 0, 0);
+        w.writer->enqueue(up, false);
+        for (int i = 0; i < 5; ++i)
+            w.writer->enqueue(move(200 + i, 1), true, kA);   // after the UP: must not merge across it
+        QCOMPARE(w.writer->queuedCount(), 4);
+        w.thread.start();
+
+        bool ok = false;
+        const QList<QByteArray> msgs = splitMessages(drain(peer), &ok);
+        QVERIFY(ok);
+        QCOMPARE(msgs.size(), 4);
+        QCOMPARE(touchX(msgs[0]), 9);
+        QCOMPARE(touchX(msgs[1]), 109);
+        QCOMPARE(msgs[2], up);
+        QCOMPARE(touchX(msgs[3]), 204);
+    }
+
+    void stop_while_deploying()
+    {
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QCOMPARE(h.session->state(), State::Deploying);
+        QElapsedTimer timer;
+        timer.start();
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QVERIFY(timer.elapsed() < 3000);
+        QCOMPARE(h.states, (QList<State>{State::Deploying, State::Stopping, State::Stopped}));
+        QTest::qWait(500);   // nothing arrives after the stop
+        QCOMPARE(h.states.last(), State::Stopped);
+        QVERIFY(h.threads().isEmpty());
+        QVERIFY(h.errors.isEmpty());
+        h.session->start();   // Retry works from Stopped
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+    }
+
+    void destroy_while_streaming_joins_threads()
+    {
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QList<QPointer<QThread>> watched;
+        for (QThread* t : h.threads())
+            watched << QPointer<QThread>(t);
+        QCOMPARE(watched.size(), 4);
+        QElapsedTimer timer;
+        timer.start();
+        h.session.reset();
+        QVERIFY2(timer.elapsed() < 4000, qPrintable(QString::number(timer.elapsed())));
+        for (const QPointer<QThread>& t : watched)
+            QVERIFY(t.isNull());
+    }
+
+    // A stateChanged() receiver that calls stop() synchronously must still end in Stopped with
+    // every thread joined (re-entrancy in deploy/onConnected/scheduleReconnect/onFrameWake).
+    void stop_from_state_change_receiver_data()
+    {
+        QTest::addColumn<int>("target");
+        QTest::addColumn<QByteArray>("flags");
+        QTest::newRow("Deploying") << int(State::Deploying) << QByteArray();
+        QTest::newRow("Connecting") << int(State::Connecting) << QByteArray();
+        QTest::newRow("Streaming") << int(State::Streaming) << QByteArray();
+        QTest::newRow("Reconnecting") << int(State::Reconnecting) << QByteArray("--rate 10 --exit-after 20");
+    }
+
+    void stop_from_state_change_receiver()
+    {
+        QFETCH(int, target);
+        QFETCH(QByteArray, flags);
+        qputenv("FAKE_SCRCPY_FLAGS", flags);
+        Harness h(SessionOptions{}, m_port);
+        bool stopped = false;
+        ScrcpySession* s = h.session.get();
+        QObject::connect(s, &ScrcpySession::stateChanged, s, [&](State st) {
+            if (int(st) == target && !stopped) {
+                stopped = true;
+                s->stop();
+            }
+        });
+        s->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(s->state() == State::Stopped, qPrintable(h.trace()), 10000);
+        QVERIFY(stopped);
+        QTest::qWait(500);   // nothing starts after the stop
+        QCOMPARE(s->state(), State::Stopped);
+        QCOMPARE(h.states.mid(h.states.size() - 2), (QList<State>{State::Stopping, State::Stopped}));
+        QCOMPARE(h.count(State::Stopped), 1);
+        QVERIFY(h.threads().isEmpty());
+        QVERIFY(h.errors.isEmpty());
+        if (State(target) == State::Deploying)
+            QCOMPARE(readLines(m_adbLog).size(), 0);   // the deployer was never started
+    }
+
+    void deploy_failure_is_terminal()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "pushfail");
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 5000);
+        QCOMPARE(h.errors.size(), 1);
+        QVERIFY2(h.errors.first().contains(QStringLiteral("push")), qPrintable(h.errors.first()));
+        QCOMPARE(h.count(State::Reconnecting), 0);
+    }
+};
+
+QTEST_GUILESS_MAIN(ScrcpySessionTest)
+#include "scrcpy_session_test.moc"
