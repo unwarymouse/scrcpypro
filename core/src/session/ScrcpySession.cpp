@@ -30,6 +30,17 @@ QString stateName(ScrcpySession::State s)
     return QString::fromLatin1(QMetaEnum::fromType<ScrcpySession::State>().valueToKey(int(s)));
 }
 
+// VideoStreamReader end reasons that a fresh deploy would reproduce identically: never retried.
+bool isPermanentStreamError(const QString& reason)
+{
+    return reason == QLatin1String("video disabled by device") || reason == QLatin1String("device configuration error")
+        || reason.startsWith(QLatin1String("unsupported codec")) || reason.startsWith(QLatin1String("invalid packet size"));
+}
+
+// Join bound once the join timer has expired: the threads are stuck, do not block the GUI again.
+constexpr int kStuckJoinMs = 50;
+constexpr int kDecodeErrorLogIntervalMs = 1000;
+
 } // namespace
 
 // One connection: the R/D/C/X threads, their workers and the mailbox. Created in onConnected(),
@@ -68,7 +79,10 @@ struct ScrcpySession::Pipeline
     Decoder decoder;
     bool decoderOpen = false;
     QSize frameSize;
-    int decodeErrors = 0;
+    int decodeErrors = 0;          // consecutive
+    int errorsSinceLog = 0;        // decode-error log lines are rate-limited
+    int flushesSinceLog = 0;
+    QElapsedTimer errorLogClock;   // invalid until the first logged error
     quint64 frames = 0;
     quint64 statFrames = 0;
     quint64 statBytes = 0;
@@ -98,7 +112,6 @@ struct ScrcpySession::Pipeline
 ScrcpySession::ScrcpySession(AdbClient* adb, QString serial, SessionOptions options, QString serverJarPath,
                              QObject* parent)
     : QObject(parent)
-    , m_adb(adb)
     , m_serial(std::move(serial))
     , m_options(std::move(options))
     , m_jarPath(std::move(serverJarPath))
@@ -124,7 +137,7 @@ ScrcpySession::ScrcpySession(AdbClient* adb, QString serial, SessionOptions opti
     m_joinTimer.setInterval(kJoinTimeoutMs);
     connect(&m_joinTimer, &QTimer::timeout, this, [this] {
         emit log(QStringLiteral("threads did not finish within %1 ms").arg(kJoinTimeoutMs));
-        finishTeardown();
+        finishTeardown(kStuckJoinMs);
     });
     m_stableTimer.setSingleShot(true);
     m_stableTimer.setInterval(kStableStreamMs);
@@ -141,13 +154,13 @@ ScrcpySession::~ScrcpySession()
         Pipeline& p = *m_pipeline;
         p.inputEnabled = false;
         p.discard = true;
+        if (p.deviceReader)
+            p.deviceReader->stop();   // X first: its stop flag is set before the shared socket closes
         if (p.writer)
             p.writer->stop();
-        if (p.deviceReader)
-            p.deviceReader->stop();
         p.reader->stop();
         p.d->quit();
-        releasePipeline();
+        releasePipeline(kJoinTimeoutMs);
     }
     m_surface = nullptr;
     disconnect(m_deployer.get(), nullptr, this, nullptr);
@@ -261,12 +274,16 @@ void ScrcpySession::setState(State s)
         return;
     m_state = s;
     emit log(QStringLiteral("state: %1").arg(stateName(s)));
+    if (m_state != s)
+        return;   // a log() receiver changed the state (e.g. stop()): do not report a stale one
     emit stateChanged(s);
 }
 
 void ScrcpySession::deploy()
 {
     setState(State::Deploying);
+    if (m_state != State::Deploying || m_userStopped)
+        return;   // a stateChanged() receiver called stop()
     m_deployer->start(m_options);
 }
 
@@ -274,12 +291,6 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
 {
     if (m_state != State::Deploying || m_userStopped || m_pipeline)
         return;   // the sockets close when the deployer's copy goes away
-    if (sockets.deviceName != m_deviceName) {
-        m_deviceName = sockets.deviceName;
-        emit deviceNameChanged(m_deviceName);
-    }
-    setState(State::Connecting);
-
     auto pipeline = std::make_unique<Pipeline>();
     Pipeline* p = pipeline.get();
     p->generation = ++m_generation;
@@ -339,19 +350,28 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
             p->decodeErrors = 0;
             return;
         }
-        const bool reset = ++p->decodeErrors >= kMaxDecodeErrors;
-        if (reset) {
+        if (++p->decodeErrors >= kMaxDecodeErrors) {
             p->decodeErrors = 0;
             p->decoder.flush();
             if (p->writer)
                 p->writer->enqueue(proto::resetVideo(), false);   // thread-safe
+            ++p->flushesSinceLog;
         }
-        p->post([this, gen, error, reset] {
+        ++p->errorsSinceLog;
+        if (p->errorLogClock.isValid() && p->errorLogClock.elapsed() < kDecodeErrorLogIntervalMs)
+            return;   // counted; reported with the next line
+        p->errorLogClock.start();
+        const int errors = std::exchange(p->errorsSinceLog, 0);
+        const int flushes = std::exchange(p->flushesSinceLog, 0);
+        p->post([this, gen, error, errors, flushes] {
             if (gen != m_generation)
                 return;
-            emit log(QStringLiteral("decode error: %1").arg(error));
-            if (reset)
-                emit log(QStringLiteral("decoder flushed after %1 errors, key frame requested").arg(kMaxDecodeErrors));
+            QString line = QStringLiteral("decode error: %1").arg(error);
+            if (errors > 1)
+                line += QStringLiteral(" (%1 errors since the last report)").arg(errors);
+            if (flushes > 0)
+                line += QStringLiteral("; decoder flushed and key frame requested %1x").arg(flushes);
+            emit log(line);
         });
     }, Qt::QueuedConnection);
 
@@ -416,6 +436,16 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
     p->r->start();
     p->inputEnabled = true;
 
+    // Only now emit: a receiver that calls stop() finds the pipeline installed and tears it down.
+    if (sockets.deviceName != m_deviceName) {
+        m_deviceName = sockets.deviceName;
+        emit deviceNameChanged(m_deviceName);
+        if (m_userStopped)
+            return;
+    }
+    setState(State::Connecting);
+    if (m_userStopped || m_state != State::Connecting)
+        return;
     if (m_options.turnScreenOff)
         setDisplayPower(false);   // PROTO §E.11, client-side --turn-screen-off
 }
@@ -447,21 +477,34 @@ void ScrcpySession::onStreamEnded(quint64 generation, bool error, const QString&
     if (generation != m_generation || !m_pipeline || m_tearingDown || m_userStopped)
         return;   // a user stop (R ends "stopped"), or the second report of the same end
     emit log(QStringLiteral("stream ended: %1").arg(reason));
+    if (m_userStopped || m_tearingDown)
+        return;   // a log() receiver called stop()
     m_stableTimer.stop();
-    if (m_options.autoReconnect && m_attempt < kMaxReconnectAttempts)
+    const QString why = error ? reason : QStringLiteral("connection closed");
+    if (isPermanentStreamError(reason))
+        endTerminally(why);   // a fresh deploy would fail identically
+    else if (m_options.autoReconnect && m_attempt < kMaxReconnectAttempts)
         scheduleReconnect();
+    else if (m_options.autoReconnect)
+        endTerminally(QStringLiteral("reconnect failed after %1 attempts: %2").arg(m_attempt).arg(why));
     else
-        endTerminally(error ? reason : QStringLiteral("connection closed"));
+        endTerminally(why);
 }
 
 void ScrcpySession::scheduleReconnect()
 {
+    if (m_userStopped)
+        return;
     ++m_attempt;
     setState(State::Reconnecting);
+    if (m_userStopped)
+        return;   // a stateChanged() receiver called stop(): it owns the teardown now
     emit log(QStringLiteral("reconnecting in %1 s (attempt %2/%3)")
                  .arg(kReconnectDelayMs / 1000)
                  .arg(m_attempt)
                  .arg(kMaxReconnectAttempts));
+    if (m_userStopped)
+        return;
     if (m_pipeline) {
         m_reconnectAfterTeardown = true;
         beginTeardown();   // afterTeardown() starts the delay
@@ -480,14 +523,18 @@ void ScrcpySession::endTerminally(const QString& reason)
 
 void ScrcpySession::beginTeardown()
 {
+    if (!m_pipeline || m_tearingDown)
+        return;
     Pipeline& p = *m_pipeline;
     m_tearingDown = true;
     p.inputEnabled = false;   // 1. no more input
     p.discard = true;
-    if (p.writer)
-        p.writer->stop();      // 2. control.shutdown(): wakes C (and X on the same socket)
+    // 2. control.shutdown(): X first, so its stop flag is set before the shared socket closes
+    //    under its recvSome (no spurious finished(true)); the second shutdown() wakes C.
     if (p.deviceReader)
         p.deviceReader->stop();
+    if (p.writer)
+        p.writer->stop();
     p.reader->stop();          //    video.shutdown(): wakes R, whose finished() also quits D
     p.d->quit();
     // 3. wait for every thread's finished(), bounded.
@@ -495,7 +542,7 @@ void ScrcpySession::beginTeardown()
         const quint64 gen = p.generation;
         QTimer::singleShot(0, this, [this, gen] {
             if (m_pipeline && m_pipeline->generation == gen)
-                finishTeardown();
+                finishTeardown(kJoinTimeoutMs);
         });
     } else {
         m_joinTimer.start();
@@ -508,25 +555,26 @@ void ScrcpySession::onThreadFinished(quint64 generation)
         return;
     ++m_pipeline->finishedCount;
     if (m_tearingDown && m_pipeline->finishedCount >= m_pipeline->threadCount)
-        finishTeardown();
+        finishTeardown(kJoinTimeoutMs);   // all reported finished(): the waits return at once
 }
 
-void ScrcpySession::finishTeardown()
+void ScrcpySession::finishTeardown(int joinMs)
 {
     if (!m_tearingDown || !m_pipeline)
         return;
     m_joinTimer.stop();
-    releasePipeline();   // 4. joined -> mailbox and workers (sockets) gone
+    releasePipeline(joinMs);   // 4. joined -> mailbox and workers (sockets) gone
     m_tearingDown = false;
     afterTeardown();
 }
 
-void ScrcpySession::releasePipeline()
+void ScrcpySession::releasePipeline(int joinMs)
 {
     Pipeline* p = m_pipeline.get();
-    // Every thread has normally reported finished() already, so these waits return at once;
-    // otherwise (destructor, join timeout) they bound the whole join to kJoinTimeoutMs.
-    QDeadlineTimer deadline(kJoinTimeoutMs);
+    // One deadline for all threads. After every finished() (normal teardown) the waits return at
+    // once; the destructor passes kJoinTimeoutMs (its only bound); the join-timer path passes
+    // kStuckJoinMs, since it already waited kJoinTimeoutMs without blocking the GUI.
+    QDeadlineTimer deadline(joinMs);
     bool joined = true;
     for (QThread* t : p->threads())
         joined = t->wait(deadline) && joined;
@@ -582,6 +630,8 @@ void ScrcpySession::onFrameWake(quint64 generation)
         return;
     if (m_state == State::Connecting) {
         setState(State::Streaming);
+        if (m_state != State::Streaming)
+            return;   // a stateChanged() receiver called stop()
         m_stableTimer.start();
     }
     emit frameReady();
