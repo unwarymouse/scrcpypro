@@ -14,10 +14,15 @@
 #include "sp/ui/Theme.h"
 #include "sp/ui/VideoView.h"
 
+extern "C" {
+#include <libavutil/log.h>
+}
+
 #include <QApplication>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QImage>
 #include <QLabel>
@@ -225,6 +230,7 @@ private slots:
     void initTestCase()
     {
         g_prevHandler = qInstallMessageHandler(&filteringHandler);
+        av_log_set_level(AV_LOG_ERROR);   // pristine output from the recordings' muxers
         qApp->setStyleSheet(sp::ui::theme::stylesheet());
     }
     void cleanupTestCase() { qInstallMessageHandler(g_prevHandler); }
@@ -580,16 +586,18 @@ private slots:
         }
     }
 
-    void native_recording_warns_and_mirrors_unrecorded()
+    void native_recording_starts_with_the_mirror()
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         AppRig rig(dir.path(), m_port);
         AppController& c = *rig.controller;
-        bool asked = false;
-        c.setRecordPathPicker([&](const QString&) {
-            asked = true;
-            return QString();
+        c.settings()->recordDir = dir.path();
+        const QString target = dir.filePath(QStringLiteral("native.mkv"));
+        QString suggested;
+        c.setRecordPathPicker([&](const QString& s) {
+            suggested = s;
+            return target;
         });
         QVERIFY(rig.startAndDetect());
         sp::SessionOptions options = c.window()->sidebar()->options();
@@ -597,15 +605,102 @@ private slots:
         c.window()->sidebar()->setOptions(options);
 
         c.connectTo(kSerial, false);
-        QVERIFY2(rig.console().contains(QStringLiteral(
-                     "WARNING: Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'")),
-                 qPrintable(rig.console()));
-        QVERIFY(!asked);   // no file is picked for a recording that will not happen
+        QVERIFY2(QFileInfo(suggested).fileName().startsWith(QStringLiteral("scrcpy-192.168.1.190-")), qPrintable(suggested));
+        QCOMPARE(QDir(QFileInfo(suggested).absolutePath()), QDir(dir.path()));
+        QVERIFY(!rig.console().contains(QStringLiteral("isn't available in in-app tabs")));
         QCOMPARE(rig.tabs()->count(), 2);
         SessionTab* tab = rig.sessionTab(1);
         QVERIFY(tab);
-        QVERIFY(!tab->session()->options().recordEnabled);
         QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(tab->session()->isRecording());   // started with the first frame
+        QCOMPARE(tab->session()->recordingPath(), target);
+        QTRY_VERIFY_WITH_TIMEOUT(child<QToolButton>(tab, "recordButton")->isChecked(), 3000);
+        QVERIFY(QFile::exists(target));
+        QTest::qWait(1000);   // past config 13 + key 14 (30 packets/s): frames in the file
+
+        // Cancelling the picker aborts the connect, as for an external window.
+        c.disconnectSession(kSerial);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        QVERIFY2(rig.console().contains(QStringLiteral("recording saved → %1").arg(QDir::toNativeSeparators(target))),
+                 qPrintable(rig.console()));
+        c.setRecordPathPicker([](const QString&) { return QString(); });
+        c.connectTo(kSerial, false);
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(rig.console().contains(QStringLiteral("Recording cancelled — connect aborted.")));
+    }
+
+    void record_toggle_starts_and_stops()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");   // 8.5 s of fixture: the stream never idles here
+        TabRig rig(quietOptions(), m_port);
+        QTemporaryDir recs;
+        QVERIFY(recs.isValid());
+        rig.tab->setRecordDir(recs.path());
+        QString suggested;
+        QString pick = recs.filePath(QStringLiteral("missing/x.mp4"));   // first: a file that cannot be created
+        rig.tab->setRecordPathPicker([&](const QString& s) {
+            suggested = s;
+            return pick;
+        });
+        QSignalSpy changed(rig.session.get(), &ScrcpySession::recordingChanged);
+        QSignalSpy logSpy(rig.tab.get(), &SessionTab::log);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        auto* button = child<QToolButton>(rig.tab.get(), "recordButton");
+        auto* label = child<QLabel>(rig.tab.get(), "recordLabel");
+        QVERIFY(button && label);
+        QVERIFY(button->isCheckable());
+        QVERIFY(button->focusPolicy() == Qt::NoFocus);
+        QCOMPARE(button->text(), QStringLiteral("Record"));
+        QVERIFY(!button->isChecked());
+        QVERIFY(!label->isVisible());
+
+        // A failure: console ERROR + Toast, the button is not left on.
+        button->click();
+        QCOMPARE(QDir(QFileInfo(suggested).absolutePath()), QDir(recs.path()));
+        QVERIFY2(QFileInfo(suggested).fileName().startsWith(QStringLiteral("scrcpy-192.168.1.190-5555-")), qPrintable(suggested));
+        QVERIFY(suggested.endsWith(QStringLiteral(".mkv")));
+        QTRY_VERIFY_WITH_TIMEOUT(!button->isChecked(), 3000);
+        QVERIFY(!rig.session->isRecording());
+        QVERIFY(std::any_of(logSpy.cbegin(), logSpy.cend(), [](const QList<QVariant>& args) {
+            return args.at(0).toString().startsWith(QStringLiteral("ERROR: recording failed: "));
+        }));
+        QVERIFY(toastShown(QStringLiteral("Recording failed")));
+        QCOMPARE(changed.count(), 1);   // (false, the failed file)
+
+        // Start: the file opens at the next packet; the button and the label say so.
+        pick = recs.filePath(QStringLiteral("tab.mkv"));
+        button->click();
+        QVERIFY(button->isChecked());
+        QVERIFY(rig.session->isRecording());
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 2, 3000);
+        QCOMPARE(changed.last().at(0).toBool(), true);
+        QCOMPARE(changed.last().at(1).toString(), pick);
+        QCOMPARE(button->text(), QStringLiteral("\u23FA REC"));
+        QVERIFY(label->isVisible());
+        QCOMPARE(label->text(), QStringLiteral("REC tab.mkv"));
+        QVERIFY2(rig.tab->statusText().endsWith(QStringLiteral(" · REC tab.mkv")), qPrintable(rig.tab->statusText()));
+
+        QTest::qWait(2500);   // past config 13 + key 14: some frames in the file
+        button->click();      // stop
+        QVERIFY(!rig.session->isRecording());
+        QVERIFY(!button->isChecked());
+        QCOMPARE(button->text(), QStringLiteral("Record"));
+        QVERIFY(!label->isVisible());
+        QCOMPARE(changed.count(), 3);
+        QCOMPARE(changed.last().at(0).toBool(), false);
+        QVERIFY(QFileInfo(pick).size() > 0);
+        QVERIFY2(rig.trace().contains(QStringLiteral("recording saved → %1 (").arg(QDir::toNativeSeparators(pick))),
+                 qPrintable(rig.trace()));
+        QCOMPARE(rig.tab->statusText(), QStringLiteral("connected → %1").arg(kSerial));
+
+        // Cancelling the picker records nothing.
+        rig.tab->setRecordPathPicker([](const QString&) { return QString(); });
+        button->click();
+        QVERIFY(!button->isChecked());
+        QVERIFY(!rig.session->isRecording());
+        QCOMPARE(changed.count(), 3);
     }
 
     void second_connect_same_serial_rejected()

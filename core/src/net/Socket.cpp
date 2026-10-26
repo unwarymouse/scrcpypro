@@ -134,6 +134,20 @@ bool parseHost(const QString& host, sockaddr_in& addr, quint16 port)
     return ::inet_pton(AF_INET, ascii.constData(), &addr.sin_addr) == 1;
 }
 
+// TCP "self-connect": a connect to a local port nobody listens on can pick that very port as its
+// own ephemeral port and connect to itself (simultaneous open). It then holds the port, so the
+// server that was about to listen there fails to bind. Seen with the fake server in the tests,
+// where the port comes from the same ephemeral range; never a real peer.
+bool isSelfConnected(Native s)
+{
+    sockaddr_in local{}, peer{};
+    socklen_t localLen = sizeof local, peerLen = sizeof peer;
+    if (::getsockname(s, reinterpret_cast<sockaddr*>(&local), &localLen) != 0
+        || ::getpeername(s, reinterpret_cast<sockaddr*>(&peer), &peerLen) != 0)
+        return false;
+    return local.sin_port == peer.sin_port && local.sin_addr.s_addr == peer.sin_addr.s_addr;
+}
+
 // Child processes must not inherit our sockets (scrcpy util/net.c does the same). QProcess on
 // Windows creates children with bInheritHandles=TRUE, so every adb process started while a socket
 // is open would hold a duplicate handle: close()/shutdown() then neither reach the peer nor wake a
@@ -307,6 +321,11 @@ bool Socket::connect(const QString& host, quint16 port, int timeoutMs)
     }
     if (m_interrupted.load())
         return fail("connect", 0);
+    if (isSelfConnected(s)) {   // nothing listens there (yet): fail like a refused connect
+        setError(QStringLiteral("connect: connected to itself (nothing listening on port %1)").arg(port));
+        releaseFd();
+        return false;
+    }
     return true;
 }
 

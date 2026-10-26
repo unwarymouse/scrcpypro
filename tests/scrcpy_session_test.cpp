@@ -7,8 +7,15 @@
 #include "sp/protocol/ControlMessage.h"
 #include "sp/session/ControlWriter.h"
 #include "sp/session/ScrcpySession.h"
+#include "sp/video/Recorder.h"
+
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/log.h>
+}
 
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QHostAddress>
@@ -61,6 +68,27 @@ int countContaining(const QStringList& lines, const QString& needle)
     return int(std::count_if(lines.cbegin(), lines.cend(), [&](const QString& l) { return l.contains(needle); }));
 }
 
+// Video packets libavformat reads from a recorded file; -1 when it does not open as a video file.
+int probePackets(const QString& path)
+{
+    AVFormatContext* ctx = nullptr;
+    if (avformat_open_input(&ctx, path.toUtf8().constData(), nullptr, nullptr) < 0)
+        return -1;
+    int packets = -1;
+    if (avformat_find_stream_info(ctx, nullptr) >= 0 && ctx->nb_streams == 1
+        && ctx->streams[0]->codecpar->codec_id == AV_CODEC_ID_H264) {
+        packets = 0;
+        AVPacket* pkt = av_packet_alloc();
+        while (av_read_frame(ctx, pkt) >= 0) {
+            ++packets;
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+    }
+    avformat_close_input(&ctx);
+    return packets;
+}
+
 // Test double for the video view: records what was presented.
 class RecordingSurface : public IVideoSurface
 {
@@ -85,7 +113,8 @@ struct Harness
     std::unique_ptr<AdbClient> adb;
     std::unique_ptr<ScrcpySession> session;
     QList<State> states;
-    QStringList logs, errors, clipboards, names;
+    QStringList logs, errors, clipboards, names, recordFailures;
+    QList<QPair<bool, QString>> recordChanges;
     QList<QSize> sizes;
     QList<ScrcpySession::Stats> stats;
     int frameReady = 0;
@@ -104,6 +133,9 @@ struct Harness
         QObject::connect(s, &ScrcpySession::videoSizeChanged, s, [this](const QSize& z) { sizes << z; });
         QObject::connect(s, &ScrcpySession::statsChanged, s, [this](const ScrcpySession::Stats& st) { stats << st; });
         QObject::connect(s, &ScrcpySession::frameReady, s, [this] { ++frameReady; });
+        QObject::connect(s, &ScrcpySession::recordingChanged, s,
+                         [this](bool on, const QString& path) { recordChanges << qMakePair(on, path); });
+        QObject::connect(s, &ScrcpySession::recordingFailed, s, [this](const QString& r) { recordFailures << r; });
     }
 
     ~Harness()
@@ -238,6 +270,11 @@ class ScrcpySessionTest : public QObject
     quint16 m_port = 0;
 
 private slots:
+    void initTestCase()
+    {
+        av_log_set_level(AV_LOG_ERROR);   // pristine output: no demuxer chatter from the probes
+    }
+
     void init()
     {
         QVERIFY(m_dir.isValid());
@@ -538,6 +575,110 @@ private slots:
         QVERIFY(h.errors.isEmpty());
         if (State(target) == State::Deploying)
             QCOMPARE(readLines(m_adbLog).size(), 0);   // the deployer was never started
+    }
+
+    void records_to_file()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("record-control-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--rate 20 --dump-control \"%1\"").arg(dump).toLocal8Bit());
+        Harness h(SessionOptions{}, m_port);   // turnScreenOff: SET_DISPLAY_POWER(off) goes first
+        QElapsedTimer clock;
+        clock.start();
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QTest::qWait(1000);   // mid-stream (~packet 20 of 85): the file begins at config 67 + key 68
+
+        const QString path = m_dir.filePath(QStringLiteral("rec-%1.mkv").arg(m_counter));
+        QVERIFY(!h.session->isRecording());
+        h.session->startRecording(path, Recorder::Container::Mkv);
+        QVERIFY(h.session->isRecording());
+        QCOMPARE(h.session->recordingPath(), path);
+        QTRY_COMPARE_WITH_TIMEOUT(h.recordChanges.size(), 1, 3000);   // opened at the next packet
+        QCOMPARE(h.recordChanges.first(), qMakePair(true, path));
+        QVERIFY(QFile::exists(path));
+        // Mid-stream: a key frame is requested at once (the real server restarts its encoder).
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), proto::setDisplayPower(false) + proto::resetVideo(), 3000);
+
+        // The fixture is over after ~4.3 s; the stream then idles, and stop closes the file anyway.
+        while (clock.elapsed() < 5500)
+            QTest::qWait(50);
+        h.session->stopRecording();
+        QVERIFY(!h.session->isRecording());
+        QCOMPARE(h.recordChanges.size(), 2);
+        QCOMPARE(h.recordChanges.last(), qMakePair(false, path));
+        QVERIFY2(h.recordFailures.isEmpty(), qPrintable(h.recordFailures.join(QLatin1Char('\n'))));
+        QVERIFY2(countContaining(h.logs, QStringLiteral("recording saved → %1 (").arg(QDir::toNativeSeparators(path))) == 1,
+                 qPrintable(h.trace()));
+        const int packets = probePackets(path);
+        QVERIFY2(packets >= 10, qPrintable(QString::number(packets)));
+        QCOMPARE(h.session->state(), State::Streaming);   // mirroring goes on
+
+        h.session->stopRecording();   // no-op
+        QCOMPARE(h.recordChanges.size(), 2);
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QCOMPARE(h.recordChanges.size(), 2);
+        QVERIFY(h.errors.isEmpty());
+    }
+
+    void reconnect_rolls_record_file()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        const QString base = m_dir.filePath(QStringLiteral("roll-%1.mkv").arg(m_counter));
+        const QString second = m_dir.filePath(QStringLiteral("roll-%1-reconnect1.mkv").arg(m_counter));
+        QCOMPARE(Recorder::pathForAttempt(base, 1), second);
+        h.session->startRecording(base, Recorder::Container::Mkv);
+
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Reconnecting) == 1, qPrintable(h.trace()), 8000);
+        // The stream end closed the first file before R ended (config 13 + key 14 .. packet 19).
+        QTRY_VERIFY2_WITH_TIMEOUT(countContaining(h.logs, QStringLiteral("recording saved → %1 (").arg(QDir::toNativeSeparators(base))) == 1,
+                                  qPrintable(h.trace()), 3000);
+        QVERIFY(h.session->isRecording());   // across the reconnect
+        const int first = probePackets(base);
+        QVERIFY2(first >= 3, qPrintable(QString::number(first)));
+
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 2, qPrintable(h.trace()), 10000);
+        QCOMPARE(h.session->recordingPath(), second);
+        QTRY_VERIFY_WITH_TIMEOUT(h.recordChanges.contains(qMakePair(true, second)), 3000);
+        QCOMPARE(h.recordChanges.first(), qMakePair(true, base));
+        QTest::qWait(800);   // a few packets of the second connection (it dies again after 2 s)
+
+        // A session stop finishes the open file too.
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 4000);
+        QVERIFY(!h.session->isRecording());
+        QCOMPARE(h.recordChanges.last().first, false);
+        QVERIFY2(h.recordFailures.isEmpty(), qPrintable(h.recordFailures.join(QLatin1Char('\n'))));
+        QVERIFY2(countContaining(h.logs, QStringLiteral("recording saved → %1 (").arg(QDir::toNativeSeparators(second))) == 1,
+                 qPrintable(h.trace()));
+        const int packets = probePackets(second);
+        QVERIFY2(packets >= 3, qPrintable(QString::number(packets)));
+    }
+
+    void record_open_failure_emits_signal()
+    {
+        Harness h(SessionOptions{}, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        const QString bad = m_dir.filePath(QStringLiteral("missing-dir-%1/x.mkv").arg(m_counter));
+        h.session->startRecording(bad, Recorder::Container::Mkv);
+        QTRY_COMPARE_WITH_TIMEOUT(h.recordFailures.size(), 1, 3000);
+        QVERIFY2(h.recordFailures.first().contains(QDir::toNativeSeparators(bad)), qPrintable(h.recordFailures.first()));
+        QVERIFY(!h.session->isRecording());
+        QCOMPARE(h.recordChanges, (QList<QPair<bool, QString>>{qMakePair(false, bad)}));
+        QVERIFY(countContaining(h.logs, QStringLiteral("recording failed: ")) == 1);
+        QTest::qWait(300);
+        QCOMPARE(h.session->state(), State::Streaming);   // mirroring goes on
+        QVERIFY(h.errors.isEmpty());
+
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        h.session->startRecording(m_dir.filePath(QStringLiteral("late.mkv")), Recorder::Container::Mkv);
+        QCOMPARE(h.recordFailures.size(), 2);   // not running: refused at once
+        QVERIFY(!h.session->isRecording());
     }
 
     void deploy_failure_is_terminal()

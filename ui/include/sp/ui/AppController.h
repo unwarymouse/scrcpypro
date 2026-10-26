@@ -52,7 +52,8 @@ public:
     // Arguments put before the scrcpy CLI args, e.g. {"fake_scrcpy_bin.py"} with scrcpy path "python".
     void setExternalPrefixArgsForTests(const QStringList& prefixArgs);
     // Asks for the recording file when a connect has recording on (`suggested` = default path);
-    // "" cancels the connect. Default: a QFileDialog. Tests replace it.
+    // "" cancels the connect. Also the session tabs' Record button ("" = not recording).
+    // Default: a QFileDialog. Tests replace it.
     void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);
     // Native sessions: the scrcpy-server jar to push (default: the bundled one) and the local port
     // range of the tunnel (default: ServerDeployer's).
@@ -117,6 +118,8 @@ private:
     void logDeviceInfo(const QString& serial, const QColor& color);
     void connectNative(const QString& idOrEndpoint, const QString& serial);
     QString nativeTitle(const QString& idOrEndpoint, const QString& serial) const;
+    QString recordDir() const;                       // Settings::recordDir, else the Videos folder
+    QString pickRecordPath(const QString& serial);   // the record picker; "" = cancelled
     void rememberOnConnect(const QString& serial, const QColor& color);   // the known-devices rule
     void onNativeStreaming(const QString& serial);
     void afterSessionEnded(const QString& ip);

@@ -15,6 +15,7 @@
 #include "sp/ui/Theme.h"
 #include "sp/ui/Toast.h"
 #include "sp/ui/TrayController.h"
+#include "sp/video/Recorder.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -118,16 +119,6 @@ QString resultText(const AdbResult& r, int timeoutMs)
     return r.combined();
 }
 
-// First launch keeps the chosen path; each reconnect gets a -reconnectN suffix.
-QString recordPathForAttempt(const QString& base, int attempt)
-{
-    if (base.isEmpty() || attempt <= 0)
-        return base;
-    const QFileInfo fi(base);
-    const QString suffix = fi.suffix().isEmpty() ? QString() : QLatin1Char('.') + fi.suffix();
-    return QDir(fi.path()).filePath(QStringLiteral("%1-reconnect%2%3").arg(fi.completeBaseName()).arg(attempt).arg(suffix));
-}
-
 bool sameDevice(const DeviceRecord& r, const DiscoveredDevice& d)
 {
     return (!d.hwSerial.isEmpty() && d.hwSerial == r.id) || r.endpoints.contains(d.entry.serial)
@@ -228,6 +219,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     m_tray = new TrayController(m_window.get(), this);
     m_native = std::make_unique<NativeSessionManager>(m_window.get(), m_fonts.get());
     m_native->setScreenshotDir(m_settings->screenshotDir);
+    m_native->setRecordDir(recordDir());
     connect(m_native.get(), &NativeSessionManager::log, this,
             [this](const QString& line, const QString& prefix, const QColor& color) { log(line, prefix, color); });
     connect(m_native.get(), &NativeSessionManager::firstStreaming, this, &AppController::onNativeStreaming);
@@ -300,6 +292,24 @@ void AppController::setExternalPrefixArgsForTests(const QStringList& prefixArgs)
 void AppController::setRecordPathPicker(std::function<QString(const QString& suggested)> picker)
 {
     m_recordPathPicker = std::move(picker);
+    m_native->setRecordPathPicker(m_recordPathPicker);
+}
+
+QString AppController::recordDir() const
+{
+    return m_settings->recordDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)
+                                           : m_settings->recordDir;
+}
+
+// The file for a connect with recording on, asked up front (the external path: scrcpy's --record).
+QString AppController::pickRecordPath(const QString& serial)
+{
+    const QString ip = SessionOptions::isWirelessSerial(serial) ? serial.section(QLatin1Char(':'), 0, 0) : serial;
+    const QString suggested = Recorder::suggestedName(recordDir(), ip, Recorder::Container::Mkv);
+    return m_recordPathPicker ? m_recordPathPicker(suggested)
+                              : QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"),
+                                                             suggested,
+                                                             QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
 }
 
 void AppController::setServerJarPathForTests(const QString& path)
@@ -547,6 +557,7 @@ void AppController::applySettings()
     m_window->console()->applyLogStyle(*m_settings);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
     m_native->setScreenshotDir(m_settings->screenshotDir);
+    m_native->setRecordDir(recordDir());
     if (m_settings->adbPathOverride != m_adbOverrideInUse && m_ownedAdb) {
         m_adbOverrideInUse = m_settings->adbPathOverride;
         log(QStringLiteral("The adb path change takes effect the next time scrcpy pro starts."));
@@ -805,13 +816,7 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
     // Recording: pick the file up front (cancelling aborts the connect).
     QString recordBase;
     if (options.recordEnabled) {
-        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
-        const QString name = QStringLiteral("scrcpy-%1-%2.mkv").arg(QString(ip).replace(QLatin1Char(':'), QLatin1Char('-')), stamp);
-        const QString suggested = QDir(m_settings->recordDir).filePath(name);
-        recordBase = m_recordPathPicker
-            ? m_recordPathPicker(suggested)
-            : QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"), suggested,
-                                           QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
+        recordBase = pickRecordPath(serial);
         if (m_shuttingDown)
             return;   // the app was closed while the dialog was open
         if (recordBase.isEmpty()) {
@@ -873,20 +878,26 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
             Toast::show(QStringLiteral("Not connected"), text, 6000);
         return;
     }
+    // Recording: pick the file up front (cancelling aborts the connect); it starts with the mirror.
+    QString recordPath;
     if (options.recordEnabled) {
-        // The tab mirrors without recording rather than pretend it records.
-        const QString text = QStringLiteral("Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'");
-        log(QStringLiteral("WARNING: %1. Connecting %2 without recording.").arg(text, serial));
-        if (!m_shuttingDown)
-            Toast::show(QStringLiteral("Not recording"), text);
-        options.recordEnabled = false;
+        recordPath = pickRecordPath(serial);
+        if (m_shuttingDown)
+            return;   // the app was closed while the dialog was open
+        if (recordPath.isEmpty()) {
+            log(QStringLiteral("Recording cancelled — connect aborted."));
+            return;
+        }
     }
     const QStringList colors = theme::sessionColors();
     const QColor color(colors.at(m_colorIndex % colors.size()));
-    if (!m_native->open(adb(), serial, options, jar, nativeTitle(idOrEndpoint, serial), color))
+    if (!m_native->open(adb(), serial, options, jar, nativeTitle(idOrEndpoint, serial), color, recordPath))
         return;   // logged
     ++m_colorIndex;
     logDeviceInfo(serial, color);
+    if (!recordPath.isEmpty())
+        log(QStringLiteral("Recording → %1  (from the first frame; a new file after each reconnect)").arg(native(recordPath)),
+            serial, color);
     updateTitle();
     rebuildRows();
 }
@@ -975,7 +986,7 @@ void AppController::startProcess(Session* s)
 {
     SessionOptions options = s->options;
     options.recordEnabled = !s->recordBase.isEmpty();
-    options.recordPath = recordPathForAttempt(s->recordBase, s->attempt);
+    options.recordPath = Recorder::pathForAttempt(s->recordBase, s->attempt);
     if (options.recordEnabled && s->attempt > 0)
         log(QStringLiteral("Recording (reconnect #%1) → %2").arg(s->attempt).arg(native(options.recordPath)), s->serial, s->color);
 

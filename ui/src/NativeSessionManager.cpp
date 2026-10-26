@@ -5,6 +5,7 @@
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/VideoView.h"
+#include "sp/video/Recorder.h"
 
 #include <QTabWidget>
 #include <QTimer>
@@ -25,6 +26,7 @@ struct NativeSessionManager::Entry {
     QPointer<AdbClient> adb;
     std::unique_ptr<ScrcpySession> session;
     QPointer<SessionTab> tab;      // a page of the main window's tab widget; deleted by remove()
+    QString recordPath;            // recorded from the first Streaming ("" = no recording asked for)
     bool userStopped = false;
     bool streamedOnce = false;
     bool removalQueued = false;
@@ -61,6 +63,22 @@ void NativeSessionManager::setScreenshotDir(const QString& dir)
     for (auto& [serial, e] : m_entries)
         if (e->tab)
             e->tab->setScreenshotDir(dir);
+}
+
+void NativeSessionManager::setRecordDir(const QString& dir)
+{
+    m_recordDir = dir;
+    for (auto& [serial, e] : m_entries)
+        if (e->tab)
+            e->tab->setRecordDir(dir);
+}
+
+void NativeSessionManager::setRecordPathPicker(std::function<QString(const QString& suggested)> picker)
+{
+    m_recordPicker = std::move(picker);
+    for (auto& [serial, e] : m_entries)
+        if (e->tab)
+            e->tab->setRecordPathPicker(m_recordPicker);
 }
 
 NativeSessionManager::Entry* NativeSessionManager::entry(const QString& serial) const
@@ -122,7 +140,8 @@ QString NativeSessionManager::serialOfTab(const QWidget* page) const
 }
 
 bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const SessionOptions& options,
-                                const QString& serverJarPath, const QString& title, const QColor& color)
+                                const QString& serverJarPath, const QString& title, const QColor& color,
+                                const QString& recordPath)
 {
     if (serverJarPath.isEmpty()) {
         emit log(QStringLiteral("ERROR: scrcpy-server is not bundled next to the app, so in-app tabs cannot start — "
@@ -141,6 +160,7 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     e->color = color;
     e->token = m_nextToken++;
     e->adb = adb;
+    e->recordPath = recordPath;
     e->session = std::make_unique<ScrcpySession>(adb, serial, options, serverJarPath);
     if (m_portFirst > 0)
         e->session->setPortRange(m_portFirst, m_portLast);
@@ -152,6 +172,8 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     e->tab = tab;
     tab->setSessionColor(color);
     tab->setScreenshotDir(m_screenshotDir);
+    tab->setRecordDir(m_recordDir);
+    tab->setRecordPathPicker(m_recordPicker);
     connect(tab, &SessionTab::log, this, [this, serial, color](const QString& line) { emit log(line, serial, color); });
     connect(tab, &SessionTab::closeRequested, this, [this, serial] { stop(serial); });
     tab->setRetryHandler([this, serial] { retry(serial); });
@@ -222,6 +244,8 @@ void NativeSessionManager::onStateChanged(const QString& serial)
     const ScrcpySession::State state = e->session->state();
     if (state == ScrcpySession::State::Streaming && !e->streamedOnce) {
         e->streamedOnce = true;
+        if (!e->recordPath.isEmpty())   // asked for at connect: from the first frame on
+            e->session->startRecording(e->recordPath, Recorder::containerForPath(e->recordPath));
         emit firstStreaming(serial);
     } else if (state == ScrcpySession::State::Reconnecting && SessionOptions::isWirelessSerial(serial)) {
         // Like the external path's every attempt: the adb transport of a Wi-Fi device may be gone

@@ -3,6 +3,7 @@
 #include "sp/protocol/Constants.h"
 #include "sp/protocol/ControlMessage.h"
 #include "sp/video/Decoder.h"
+#include "sp/video/Recorder.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/Theme.h"
 #include "sp/ui/Toast.h"
@@ -11,6 +12,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QFileDialog>
 #include <QFrame>
 #include <QGridLayout>
@@ -37,6 +39,9 @@ namespace {
 
 constexpr float kScrollNotchFraction = 16.0f;   // one wheel notch = 1/16 (ControlMessage.h)
 constexpr int kFullscreenHintMs = 4000;
+constexpr const char* kRecordRed = "#da3633";
+const QString kRecordIdleText = QStringLiteral("Record");
+const QString kRecordActiveText = QStringLiteral("\u23FA REC");
 
 QString toolbarStyle()
 {
@@ -46,9 +51,12 @@ QString toolbarStyle()
                "  padding: 3px 8px; color: %3; }"
                "QToolButton:hover { background: %2; color: %4; }"
                "QToolButton:checked { background: %5; border-color: %6; color: %4; }"
-               "QLabel#statsLabel { color: %3; background: transparent; }")
+               "QLabel#statsLabel { color: %3; background: transparent; }"
+               "QToolButton#recordButton:checked { background: %7; border-color: %7; color: #ffffff; }"
+               "QLabel#recordLabel { color: %7; background: transparent; font-weight: bold; }")
         .arg(QLatin1String(theme::kBgPanel), QLatin1String(theme::kBorder), QLatin1String(theme::kTextSec),
-             QLatin1String(theme::kTextPri), QLatin1String(theme::kSelected), QLatin1String(theme::kAccent));
+             QLatin1String(theme::kTextPri), QLatin1String(theme::kSelected), QLatin1String(theme::kAccent),
+             QLatin1String(kRecordRed));
 }
 
 QString overlayStyle()
@@ -147,6 +155,15 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
         updateOverlay();
     });
     connect(session, &ScrcpySession::statsChanged, this, &SessionTab::onStats);
+    connect(session, &ScrcpySession::recordingChanged, this, [this] {
+        updateRecordUi();
+        emit statusChanged(statusText(), statusColor());
+    });
+    connect(session, &ScrcpySession::recordingFailed, this, [this](const QString& reason) {
+        emit log(QStringLiteral("ERROR: recording failed: %1").arg(reason));
+        Toast::show(QStringLiteral("Recording failed"), reason, 6000);
+        updateRecordUi();
+    });
     connect(session, &ScrcpySession::clipboardReceived, this, [](const QString& text) {
         QClipboard* clipboard = QGuiApplication::clipboard();
         if (clipboard->text() != text)   // no echo loop with the device
@@ -196,6 +213,9 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     QToolButton* rotate = addButton(bar, "rotateButton", QStringLiteral("Rotate"), QStringLiteral("Rotate the device"));
     QToolButton* shot = addButton(bar, "screenshotButton", QStringLiteral("Screenshot"),
                                   QStringLiteral("Save the current frame as PNG"));
+    m_recordButton = addButton(bar, "recordButton", kRecordIdleText,
+                               QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"));
+    m_recordButton->setCheckable(true);
     m_captureButton = addButton(bar, "captureButton", QStringLiteral("Capture keys"),
                                 QStringLiteral("Send every key, application shortcuts included, to the device while the "
                                                "video has focus (Ctrl+Alt+Esc turns it off)"));
@@ -209,12 +229,17 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     m_statsLabel = new QLabel(bar);
     m_statsLabel->setObjectName(QStringLiteral("statsLabel"));
     m_statsLabel->setVisible(false);
+    m_recordLabel = new QLabel(bar);
+    m_recordLabel->setObjectName(QStringLiteral("recordLabel"));
+    m_recordLabel->setVisible(false);
+    h->addWidget(m_recordLabel);
     h->addWidget(m_statsLabel);
 
     if (fonts) {
         for (QToolButton* b : bar->findChildren<QToolButton*>())
             fonts->reg(b, QStringLiteral("label_sm"));
         fonts->reg(m_statsLabel, QStringLiteral("label_sm"));
+        fonts->reg(m_recordLabel, QStringLiteral("label_sm"));
     }
 
     connect(home, &QToolButton::clicked, this, [this] { sendKeyPress(proto::akey::Home); });
@@ -233,6 +258,7 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
             m_session->sendControl(proto::rotateDevice());
     });
     connect(shot, &QToolButton::clicked, this, &SessionTab::saveScreenshot);
+    connect(m_recordButton, &QToolButton::clicked, this, &SessionTab::toggleRecording);
     connect(m_captureButton, &QToolButton::toggled, this, &SessionTab::setCaptureKeyboard);
     connect(m_fullscreenButton, &QToolButton::clicked, this, [this] { setFullscreen(!m_fullscreen); });
     connect(m_statsButton, &QToolButton::toggled, m_statsLabel, &QLabel::setVisible);
@@ -351,7 +377,10 @@ QString SessionTab::statusText() const
         if (m_session && m_session->attempt() > 0)
             break;
         return QStringLiteral("connecting → %1").arg(serial);
-    case State::Streaming: return QStringLiteral("connected → %1").arg(serial);
+    case State::Streaming:
+        if (m_session->isRecording())
+            return QStringLiteral("connected → %1 · REC %2").arg(serial, QFileInfo(m_session->recordingPath()).fileName());
+        return QStringLiteral("connected → %1").arg(serial);
     case State::Reconnecting: break;
     case State::Stopping: return QStringLiteral("disconnecting → %1").arg(serial);
     case State::Stopped:
@@ -400,6 +429,21 @@ void SessionTab::onStats(const ScrcpySession::Stats& stats)
                               .arg(stats.skippedFrames));
 }
 
+void SessionTab::updateRecordUi()
+{
+    const bool on = m_session && m_session->isRecording();
+    {
+        const QSignalBlocker block(m_recordButton);
+        m_recordButton->setChecked(on);
+    }
+    m_recordButton->setText(on ? kRecordActiveText : kRecordIdleText);
+    m_recordButton->setToolTip(on ? QStringLiteral("Recording to %1 — click to stop")
+                                        .arg(QDir::toNativeSeparators(m_session->recordingPath()))
+                                  : QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"));
+    m_recordLabel->setText(on ? QStringLiteral("REC %1").arg(QFileInfo(m_session->recordingPath()).fileName()) : QString());
+    m_recordLabel->setVisible(on);
+}
+
 void SessionTab::updateOverlay()
 {
     const State state = m_session ? m_session->state() : State::Stopped;
@@ -435,6 +479,39 @@ void SessionTab::retry()
         m_retryHandler();
     else if (m_session)
         m_session->start();   // from Stopped; Deploying clears the error
+}
+
+void SessionTab::setRecordDir(const QString& dir)
+{
+    m_recordDir = dir;
+}
+
+void SessionTab::setRecordPathPicker(std::function<QString(const QString& suggested)> picker)
+{
+    m_recordPicker = std::move(picker);
+}
+
+void SessionTab::toggleRecording()
+{
+    if (!m_session) {
+        updateRecordUi();
+        return;
+    }
+    if (m_session->isRecording()) {
+        m_session->stopRecording();   // recordingChanged(false) updates the button
+        updateRecordUi();
+        return;
+    }
+    const QString dir = m_recordDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : m_recordDir;
+    const QString suggested = Recorder::suggestedName(dir, m_session->serial(), Recorder::Container::Mkv);
+    const QString path = m_recordPicker
+        ? m_recordPicker(suggested)
+        : QFileDialog::getSaveFileName(this, QStringLiteral("Record to…"), suggested,
+                                       QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
+    if (!path.isEmpty() && m_session)   // the session may have gone while the dialog was open
+        m_session->startRecording(path, Recorder::containerForPath(path));
+    updateRecordUi();   // cancelled or refused: the button is not left checked
+    emit statusChanged(statusText(), statusColor());
 }
 
 void SessionTab::saveScreenshot()

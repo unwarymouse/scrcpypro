@@ -22,7 +22,7 @@ class Fonts;
 class VideoView;
 
 // One native session's tab page: a toolbar (Home, Back, Recents, Power, Screen on/off, Volume−,
-// Volume+, Rotate, Screenshot, Keyboard capture, Fullscreen, Stats) over the VideoView, with an
+// Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats) over the VideoView, with an
 // overlay on the view while not streaming ("Deploying…", "Connecting…", "Reconnecting (attempt
 // n/3)…", "Error: …" with Retry and Close).
 //
@@ -33,6 +33,11 @@ class VideoView;
 // turns it off. Escape leaves full screen only while capture is off. Entering full screen with
 // capture on shows a 4 s hint on the video ("Ctrl+Alt+Esc releases the keyboard; F11 leaves
 // fullscreen").
+//
+// Record toggles ScrcpySession::startRecording() (file from the record picker, container by its
+// extension) / stopRecording(). While recording the button reads "⏺ REC" in red and a red
+// "REC <file name>" label sits next to the stats (also in statusText()); recordingFailed() becomes
+// an "ERROR: …" console line and a Toast.
 //
 // `session` must outlive the tab (the controller deletes the tab first); `fonts` may be null.
 class SessionTab : public QWidget {
@@ -61,6 +66,10 @@ public:
     void setScreenshotDir(const QString& dir);
     // Asks for the file (`suggested` = default path); "" cancels. Default: a QFileDialog.
     void setScreenshotPathPicker(std::function<QString(const QString& suggested)> picker);
+    // Recordings are suggested in `dir` (empty = the Videos folder) unless the picker says otherwise.
+    void setRecordDir(const QString& dir);
+    // Asks for the recording file (`suggested` = default path); "" cancels. Default: a QFileDialog.
+    void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);
     // What the overlay's Retry does. Default: session()->start().
     void setRetryHandler(std::function<void()> handler);
 
@@ -68,6 +77,8 @@ public slots:
     // "<screenshotDir>/screenshot-<serial>-<stamp>.png" via the picker, Decoder::toImage of the
     // view's last frame, then a log line and a Toast.
     void saveScreenshot();
+    // The Record button: picker -> startRecording(), or stopRecording() when recording.
+    void toggleRecording();
 
 signals:
     void closeRequested();                 // the overlay's Close button (after an error)
@@ -82,6 +93,7 @@ private:
     void sendKeyPress(qint32 keycode);   // Down + Up
     void onStateChanged(ScrcpySession::State state);
     void onStats(const ScrcpySession::Stats& stats);
+    void updateRecordUi();
     void updateOverlay();
     void retry();
 
@@ -96,6 +108,8 @@ private:
     QToolButton* m_captureButton = nullptr;
     QToolButton* m_fullscreenButton = nullptr;
     QToolButton* m_statsButton = nullptr;
+    QToolButton* m_recordButton = nullptr;
+    QLabel* m_recordLabel = nullptr;
     QLabel* m_statsLabel = nullptr;
     QShortcut* m_escape = nullptr;
     QLabel* m_fullscreenHint = nullptr;
@@ -108,6 +122,8 @@ private:
     bool m_screenOn = true;
     QString m_screenshotDir;
     std::function<QString(const QString&)> m_screenshotPicker;
+    QString m_recordDir;
+    std::function<QString(const QString&)> m_recordPicker;
     std::function<void()> m_retryHandler;
 };
 

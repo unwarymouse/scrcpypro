@@ -20,11 +20,11 @@ Linux build is described below but has not been built or run yet.
   You can also type an IP and port under *Manual connection*.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
   force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
-  auto-reconnect. Fullscreen, always on top, borderless, recording, UHID keyboard and Force Wireless
+  auto-reconnect, recording. Fullscreen, always on top, borderless, UHID keyboard and Force Wireless
   ADB apply to external windows only (in-app tabs use the device's current transport). AV1 is
   external-only too.
 - **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
-  on/off, Vol −, Vol +, Rotate, Screenshot, Capture keys, Fullscreen, Stats) above the video, which
+  on/off, Vol −, Vol +, Rotate, Screenshot, Record, Capture keys, Fullscreen, Stats) above the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
   Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows
@@ -74,7 +74,18 @@ Tick *Open in external scrcpy window* in the sidebar, or pick *Connect in extern
 row's menu, and the device runs in a stock `scrcpy` process instead of a tab. Its output goes to
 the console. This mode needs a scrcpy binary, which the bundle does not include. The app looks for
 it in this order: the Settings override, next to `scrcpy_pro.exe`, the old launcher's folder
-`D:\apps\scrcpy`, then `scrcpy` on `PATH`. This is the only mode that can record (`--record`).
+`D:\apps\scrcpy`, then `scrcpy` on `PATH`. It records with scrcpy's own `--record`.
+
+## Recording
+
+Tick *Record session to file…* before connecting (the file is asked for up front; cancelling
+aborts the connect), or press *Record* in a session tab's toolbar at any time. Tabs write the video
+stream as it arrives, without re-encoding, into `.mkv` (default) or `.mp4`, chosen by the file
+extension. While recording the button reads "⏺ REC" in red and the toolbar shows "REC <file>".
+After each reconnect a new file `<name>-reconnectN.<ext>` is started, in tabs and external windows
+alike. A recording started mid-stream asks the device for a key frame and begins there. Video only
+(no audio). A device rotation mid-recording stays in one file: the new size travels in the stream;
+the file header keeps the first size, and some players show the rotated part scaled to it.
 
 ## Configuration
 
@@ -188,7 +199,6 @@ or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
 
 ## Known limitations
 
-- No recording in tabs. Use an external window to record (the native recorder is phase 4).
 - No audio (the server runs with `audio=false`).
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.

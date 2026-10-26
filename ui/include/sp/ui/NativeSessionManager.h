@@ -33,6 +33,10 @@ class SessionTab;
 //   Wireless devices get `adb connect` again on every Reconnecting and before a Retry, like the
 //   external path's every attempt.
 //
+// Recording: open() with a recordPath starts ScrcpySession::startRecording() the first time the
+// session streams (the session rolls over to -reconnectN files itself); the tab's Record button
+// uses the record folder and picker set here.
+//
 // Tab state (dot colour, header status) follows the session; full screen is shared with the main
 // window (F11, the tab's Fullscreen button, Escape). Session output goes to the console under the
 // session colour through log().
@@ -44,11 +48,14 @@ public:
 
     void setPortRange(int first, int last);   // every later session (tests: the fake server's port)
     void setScreenshotDir(const QString& dir);   // for every tab, now and later
+    void setRecordDir(const QString& dir);       // for every tab, now and later
+    void setRecordPathPicker(std::function<QString(const QString& suggested)> picker);   // ditto; {} = dialog
 
     // Starts a session for `serial` and adds its tab (made current). Returns false (and logs) when
-    // `serverJarPath` is empty or the serial already has a native session.
+    // `serverJarPath` is empty or the serial already has a native session. A non-empty
+    // `recordPath` is recorded from the first time the session streams.
     bool open(AdbClient* adb, const QString& serial, const SessionOptions& options, const QString& serverJarPath,
-              const QString& title, const QColor& color);
+              const QString& title, const QColor& color, const QString& recordPath = {});
 
     bool has(const QString& serial) const;
     int count() const;
@@ -84,6 +91,8 @@ private:
     Fonts* m_fonts;
     int m_portFirst = 0, m_portLast = 0;
     QString m_screenshotDir;
+    QString m_recordDir;
+    std::function<QString(const QString&)> m_recordPicker;
     quint64 m_nextToken = 1;
     std::map<QString, std::unique_ptr<Entry>> m_entries;   // by adb serial
 };
