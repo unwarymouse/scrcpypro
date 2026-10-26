@@ -85,6 +85,7 @@ sp_add_test(scrcpy_session_test scrcpy_session_test.cpp)
 sp_add_test(device_integration_test device_integration_test.cpp)
 sp_add_test(session_tab_test session_tab_test.cpp UI)
 sp_add_test(pair_dialog_test pair_dialog_test.cpp UI)
+sp_add_test(device_options_dialog_test device_options_dialog_test.cpp UI)
 # Gated live GUI test (SCRCPY_PRO_DEVICE + the real QPA: run the exe directly, see the file).
 sp_add_test(gui_live_test gui_live_test.cpp UI)
 target_compile_definitions(gui_live_test PRIVATE SP_TEST_LOG_DIR="${CMAKE_BINARY_DIR}/Testing/logs")

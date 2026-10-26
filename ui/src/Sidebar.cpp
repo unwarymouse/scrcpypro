@@ -1,11 +1,11 @@
 #include "sp/ui/Sidebar.h"
 
 #include "sp/ui/Fonts.h"
+#include "sp/ui/OptionsPanel.h"
 #include "sp/ui/Theme.h"
 
 #include <QAction>
 #include <QCheckBox>
-#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -17,10 +17,9 @@
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSignalBlocker>
-#include <QSlider>
 #include <QVBoxLayout>
 
-#include <algorithm>
+#include <utility>
 
 namespace sp::ui {
 
@@ -29,7 +28,6 @@ namespace {
 const char* const kDetectText = "⟳  Detect Wireless Devices";
 const char* const kScanningText = "⟳  Scanning…";
 const char* const kDefaultPort = "5555";
-constexpr int kStandardMaxSizes = 6;   // "No limit" .. "2160p"; a custom size is appended after them
 
 // "host:port" -> {host, port}; anything else (USB serials, mDNS names) -> false.
 bool splitEndpoint(const QString& endpoint, QString* host, QString* port)
@@ -74,7 +72,6 @@ Sidebar::Sidebar(Fonts* fonts, QWidget* parent)
     , m_fonts(fonts)
 {
     build();
-    setOptions(SessionOptions{});
     updateButtons();
 
     // Window-wide like the Python launcher's: they fire wherever the focus is in the sidebar's
@@ -202,14 +199,12 @@ void Sidebar::build()
 
     div();
 
-    // SCRCPY OPTIONS
-    sec(QStringLiteral("SCRCPY OPTIONS"));
-    m_stayAwake = addCheck(col, QStringLiteral("stayAwake"), QStringLiteral("Stay Awake"));
-    m_showTouches = addCheck(col, QStringLiteral("showTouches"), QStringLiteral("Show Touches"));
-    m_turnScreenOff = addCheck(col, QStringLiteral("turnScreenOff"), QStringLiteral("Turn Screen Off"));
-    m_clipboardAutosync = addCheck(col, QStringLiteral("clipboardAutosync"), QStringLiteral("Clipboard Sync"));
-    m_powerOffOnClose = addCheck(col, QStringLiteral("powerOffOnClose"), QStringLiteral("Power Off Device on Close"));
+    // SCRCPY OPTIONS, WINDOW & INPUT, CAPTURE & RELIABILITY (shared with DeviceOptionsDialog).
+    m_options = new OptionsPanel(m_fonts, content);
+    m_options->setObjectName(QStringLiteral("optionsPanel"));
+    connect(m_options, &OptionsPanel::optionsChanged, this, &Sidebar::optionsChanged);
 
+    // Not a SessionOptions field, but it sits with the SCRCPY OPTIONS check boxes.
     m_forceWireless = new QCheckBox(QStringLiteral("Force Wireless ADB (free USB for Godot)"), content);
     m_forceWireless->setObjectName(QStringLiteral("forceWireless"));
     m_forceWireless->setToolTip(QStringLiteral("External scrcpy window only (in-app tabs use the device's current "
@@ -218,97 +213,8 @@ void Sidebar::build()
     if (m_fonts)
         m_fonts->reg(m_forceWireless, QStringLiteral("ui_sm"));
     connect(m_forceWireless, &QCheckBox::toggled, this, &Sidebar::forceWirelessChanged);
-    col->addWidget(m_forceWireless);
-
-    // Bitrate slider
-    auto* brRow = new QWidget(content);
-    auto* brH = new QHBoxLayout(brRow);
-    brH->setContentsMargins(0, 4, 0, 2);
-    auto* brLbl = new QLabel(QStringLiteral("Bitrate"), brRow);
-    if (m_fonts)
-        m_fonts->reg(brLbl, QStringLiteral("ui_sm"));
-    brLbl->setStyleSheet(mutedQss(theme::kTextSec));
-    brLbl->setFixedWidth(54);
-    m_bitrate = new QSlider(Qt::Horizontal, brRow);
-    m_bitrate->setObjectName(QStringLiteral("bitrateSlider"));
-    m_bitrate->setAccessibleName(QStringLiteral("Bitrate"));
-    m_bitrate->setRange(1, 20);
-    m_bitrate->setValue(8);
-    m_bitrateValue = new QLabel(QStringLiteral("8 Mbps"), brRow);
-    m_bitrateValue->setObjectName(QStringLiteral("bitrateValue"));
-    if (m_fonts)
-        m_fonts->reg(m_bitrateValue, QStringLiteral("ui_sm"));
-    m_bitrateValue->setFixedWidth(58);
-    m_bitrateValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    connect(m_bitrate, &QSlider::valueChanged, this, [this](int value) {
-        m_bitrateValue->setText(QStringLiteral("%1 Mbps").arg(value));
-        emitOptionsChanged();
-    });
-    brH->addWidget(brLbl);
-    brH->addWidget(m_bitrate, 1);
-    brH->addWidget(m_bitrateValue);
-    col->addWidget(brRow);
-
-    // Max size dropdown (_MAX_SIZE_MAP)
-    m_maxSize = new QComboBox(content);
-    m_maxSize->setObjectName(QStringLiteral("maxSizeCombo"));
-    m_maxSize->setAccessibleName(QStringLiteral("Max size"));
-    m_maxSize->addItem(QStringLiteral("No limit"), 0);
-    for (int size : {480, 720, 1080, 1440, 2160})
-        m_maxSize->addItem(QStringLiteral("%1p").arg(size), size);
-    addFieldRow(col, QStringLiteral("Max size"), m_maxSize);
-
-    m_codec = new QComboBox(content);
-    m_codec->setObjectName(QStringLiteral("codecCombo"));
-    m_codec->setAccessibleName(QStringLiteral("Codec"));
-    m_codec->addItem(QStringLiteral("H.264"), int(SessionOptions::Codec::H264));
-    m_codec->addItem(QStringLiteral("H.265"), int(SessionOptions::Codec::H265));
-    m_codec->addItem(QStringLiteral("AV1"), int(SessionOptions::Codec::AV1));
-    addFieldRow(col, QStringLiteral("Codec"), m_codec);
-
-    // WINDOW & INPUT
-    div();
-    sec(QStringLiteral("WINDOW & INPUT"));
-    m_fullscreen = addCheck(col, QStringLiteral("fullscreen"), QStringLiteral("Fullscreen"));
-    m_alwaysOnTop = addCheck(col, QStringLiteral("alwaysOnTop"), QStringLiteral("Always on Top"));
-    m_borderless = addCheck(col, QStringLiteral("borderless"), QStringLiteral("Borderless Window"));
-    for (QCheckBox* cb : {m_fullscreen, m_alwaysOnTop, m_borderless})
-        cb->setToolTip(QStringLiteral("External scrcpy window only"));
-    m_viewOnly = addCheck(col, QStringLiteral("viewOnly"), QStringLiteral("View Only (no control)"));
-    m_uhidKeyboard = addCheck(col, QStringLiteral("uhidKeyboard"), QStringLiteral("Physical Keyboard (UHID)"));
-    m_uhidKeyboard->setToolTip(QStringLiteral("External scrcpy window only (not implemented in in-app tabs yet)"));
-
-    m_maxFps = new QLineEdit(content);
-    m_maxFps->setObjectName(QStringLiteral("maxFpsEdit"));
-    m_maxFps->setAccessibleName(QStringLiteral("Max FPS"));
-    m_maxFps->setPlaceholderText(QStringLiteral("e.g. 60"));
-    m_maxFps->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral(R"(\d{0,4})")), m_maxFps));
-    m_maxFps->setMinimumHeight(28);
-    addFieldRow(col, QStringLiteral("Max FPS"), m_maxFps);
-
-    m_orientation = new QComboBox(content);
-    m_orientation->setObjectName(QStringLiteral("orientationCombo"));
-    m_orientation->setAccessibleName(QStringLiteral("Rotate"));
-    m_orientation->addItem(QStringLiteral("Default"), -1);
-    for (int deg : {0, 90, 180, 270})
-        m_orientation->addItem(QString::number(deg), deg);
-    addFieldRow(col, QStringLiteral("Rotate"), m_orientation);
-
-    m_crop = new QLineEdit(content);
-    m_crop->setObjectName(QStringLiteral("cropEdit"));
-    m_crop->setAccessibleName(QStringLiteral("Crop"));
-    m_crop->setPlaceholderText(QStringLiteral("W:H:X:Y"));
-    // Digits and colons only (partial input is fine): the value reaches `adb shell` (PROTO §A.2).
-    m_crop->setValidator(new QRegularExpressionValidator(
-        QRegularExpression(QStringLiteral(R"(\d{1,5}:\d{1,5}:\d{1,5}:\d{1,5})")), m_crop));
-    m_crop->setMinimumHeight(28);
-    addFieldRow(col, QStringLiteral("Crop"), m_crop);
-
-    // CAPTURE & RELIABILITY
-    div();
-    sec(QStringLiteral("CAPTURE & RELIABILITY"));
-    m_recordEnabled = addCheck(col, QStringLiteral("recordEnabled"), QStringLiteral("Record session to file…"));
-    m_autoReconnect = addCheck(col, QStringLiteral("autoReconnect"), QStringLiteral("Auto-reconnect on drop"));
+    m_options->addScrcpyOptionWidget(m_forceWireless);
+    col->addWidget(m_options);
 
     div();
 
@@ -336,42 +242,6 @@ void Sidebar::build()
     col->addSpacing(8);
     col->addWidget(m_connect);
     col->addStretch(1);
-
-    // Every option control reports through optionsChanged().
-    for (QComboBox* combo : {m_maxSize, m_codec, m_orientation})
-        connect(combo, &QComboBox::currentIndexChanged, this, &Sidebar::emitOptionsChanged);
-    for (QLineEdit* edit : {m_maxFps, m_crop})
-        connect(edit, &QLineEdit::textChanged, this, &Sidebar::emitOptionsChanged);
-}
-
-QCheckBox* Sidebar::addCheck(QVBoxLayout* col, const QString& objectName, const QString& text)
-{
-    auto* cb = new QCheckBox(text, col->parentWidget());
-    cb->setObjectName(objectName);
-    clipWidth(cb);
-    if (m_fonts)
-        m_fonts->reg(cb, QStringLiteral("ui_sm"));
-    connect(cb, &QCheckBox::toggled, this, &Sidebar::emitOptionsChanged);
-    col->addWidget(cb);
-    return cb;
-}
-
-void Sidebar::addFieldRow(QVBoxLayout* col, const QString& label, QWidget* field)
-{
-    // _field_row: "Label  [ widget ]".
-    auto* row = new QWidget(col->parentWidget());
-    auto* h = new QHBoxLayout(row);
-    h->setContentsMargins(0, 4, 0, 2);
-    auto* lbl = new QLabel(label, row);
-    if (m_fonts) {
-        m_fonts->reg(lbl, QStringLiteral("ui_sm"));
-        m_fonts->reg(field, QStringLiteral("ui_sm"));
-    }
-    lbl->setStyleSheet(mutedQss(theme::kTextSec));
-    lbl->setFixedWidth(54);
-    h->addWidget(lbl);
-    h->addWidget(field, 1);
-    col->addWidget(row);
 }
 
 void Sidebar::setDevices(const QList<SidebarDevice>& devices)
@@ -434,60 +304,12 @@ QString Sidebar::manualEndpoint() const
 
 SessionOptions Sidebar::options() const
 {
-    SessionOptions o = m_base;
-    o.codec = static_cast<SessionOptions::Codec>(m_codec->currentData().toInt());
-    o.bitrateMbps = m_bitrate->value();
-    o.maxSize = m_maxSize->currentData().toInt();
-    o.stayAwake = m_stayAwake->isChecked();
-    o.showTouches = m_showTouches->isChecked();
-    o.turnScreenOff = m_turnScreenOff->isChecked();
-    o.clipboardAutosync = m_clipboardAutosync->isChecked();
-    o.powerOffOnClose = m_powerOffOnClose->isChecked();
-    o.fullscreen = m_fullscreen->isChecked();
-    o.alwaysOnTop = m_alwaysOnTop->isChecked();
-    o.borderless = m_borderless->isChecked();
-    o.viewOnly = m_viewOnly->isChecked();
-    o.keyboard = m_uhidKeyboard->isChecked() ? SessionOptions::Keyboard::Uhid : SessionOptions::Keyboard::Sdk;
-    bool ok = false;
-    const int fps = m_maxFps->text().trimmed().toInt(&ok);
-    o.maxFps = ok && fps > 0 ? fps : 0;
-    o.orientation = m_orientation->currentData().toInt();
-    o.crop = m_crop->text().trimmed();
-    o.recordEnabled = m_recordEnabled->isChecked();
-    o.autoReconnect = m_autoReconnect->isChecked();
-    return o;
+    return m_options->options();
 }
 
 void Sidebar::setOptions(const SessionOptions& o)
 {
-    m_updating = true;
-    m_base = o;
-    m_codec->setCurrentIndex(std::max(0, m_codec->findData(int(o.codec))));
-    m_bitrate->setValue(o.bitrateMbps);
-    while (m_maxSize->count() > kStandardMaxSizes)
-        m_maxSize->removeItem(kStandardMaxSizes);
-    int sizeIndex = m_maxSize->findData(o.maxSize);
-    if (sizeIndex < 0) {   // not one of the choices: keep it as an extra entry
-        m_maxSize->addItem(QStringLiteral("%1p").arg(o.maxSize), o.maxSize);
-        sizeIndex = m_maxSize->count() - 1;
-    }
-    m_maxSize->setCurrentIndex(sizeIndex);
-    m_stayAwake->setChecked(o.stayAwake);
-    m_showTouches->setChecked(o.showTouches);
-    m_turnScreenOff->setChecked(o.turnScreenOff);
-    m_clipboardAutosync->setChecked(o.clipboardAutosync);
-    m_powerOffOnClose->setChecked(o.powerOffOnClose);
-    m_fullscreen->setChecked(o.fullscreen);
-    m_alwaysOnTop->setChecked(o.alwaysOnTop);
-    m_borderless->setChecked(o.borderless);
-    m_viewOnly->setChecked(o.viewOnly);
-    m_uhidKeyboard->setChecked(o.keyboard == SessionOptions::Keyboard::Uhid);
-    m_maxFps->setText(o.maxFps > 0 ? QString::number(o.maxFps) : QString());
-    m_orientation->setCurrentIndex(std::max(0, m_orientation->findData(o.orientation)));
-    m_crop->setText(o.crop);
-    m_recordEnabled->setChecked(o.recordEnabled);
-    m_autoReconnect->setChecked(o.autoReconnect);
-    m_updating = false;
+    m_options->setOptions(o);
 }
 
 bool Sidebar::forceWireless() const
@@ -582,12 +404,6 @@ void Sidebar::updateButtons()
 {
     m_connect->setEnabled(!m_selectedId.isEmpty() || !m_ip->text().trimmed().isEmpty());
     m_screenshot->setEnabled(!m_selectedId.isEmpty());
-}
-
-void Sidebar::emitOptionsChanged()
-{
-    if (!m_updating)
-        emit optionsChanged(options());
 }
 
 void Sidebar::showDeviceMenu(const QString& id, const QPoint& globalPos)

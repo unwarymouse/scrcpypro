@@ -16,7 +16,10 @@ Linux build is described below but has not been built or run yet.
 - **Sidebar:** Detect (F5) and the device list. Each row shows the model or nickname, the endpoint,
   Android version, battery and whether a session is live. A right-click menu offers Connect,
   Connect in external window, Disconnect, Rename…, Take Screenshot… (`adb exec-out screencap`),
-  Copy 'adb connect' command, Switch USB → Wi-Fi (adb tcpip), Disconnect ADB and Forget device.
+  Copy 'adb connect' command, Switch USB → Wi-Fi (adb tcpip), Disconnect ADB, Forget device and
+  Options override…, which edits a remembered device's nickname, *Auto-connect on startup*,
+  *Auto-mirror on startup* (an in-app tab opens once the startup Detect finds it online) and, with
+  *Use custom options for this device*, its own scrcpy options instead of the sidebar's.
   You can also type an IP and port under *Manual connection*.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
   force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
@@ -193,8 +196,7 @@ or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
 - No wireless pairing wizard. For Android 11+ pairing, run `adb pair` yourself. There is also no
-  detach/re-dock of tabs, no per-device options dialog (*Options override…* says "phase 4"), and no
-  stats overlay beyond the fps/bitrate label.
+  detach/re-dock of tabs, and no stats overlay beyond the fps/bitrate label.
 - Decoding is software only (FFmpeg on the CPU).
 
 ## Layout
