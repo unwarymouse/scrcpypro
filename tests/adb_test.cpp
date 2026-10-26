@@ -22,7 +22,7 @@ QString fakeAdbPath()
 
 sp::AdbClient* makeFake(QObject* parent = nullptr)
 {
-    return new sp::AdbClient(QStringLiteral("python"), {fakeAdbPath()}, parent);
+    return new sp::AdbClient(QStringLiteral(TESTS_PYTHON), {fakeAdbPath()}, parent);
 }
 
 const char* const kDevicesL =
@@ -249,7 +249,7 @@ private slots:
     void display_command()
     {
         auto adb = std::unique_ptr<sp::AdbClient>(makeFake());
-        QCOMPARE(adb->program(), QStringLiteral("python"));
+        QCOMPARE(adb->program(), QStringLiteral(TESTS_PYTHON));
         QCOMPARE(adb->prefixArgs(), QStringList{fakeAdbPath()});
         const QString d = adb->displayCommand({"-s", "X", "push", "a.jar", "/data/local/tmp/s.jar"});
         QCOMPARE(d, QStringLiteral("adb -s X push a.jar /data/local/tmp/s.jar"));

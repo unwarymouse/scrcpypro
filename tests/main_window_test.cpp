@@ -11,13 +11,13 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QSignalSpy>
-#include <QStandardPaths>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -97,7 +97,7 @@ struct Rig {
         return detected.wait(10000);
     }
 
-    sp::AdbClient adb{QStringLiteral("python"), {kFakeAdb}};
+    sp::AdbClient adb{QStringLiteral(TESTS_PYTHON), {kFakeAdb}};
     std::unique_ptr<AppController> controller;
 };
 
@@ -136,7 +136,8 @@ private slots:
 
         QVERIFY(c.window()->isVisible());
         const QString log = consoleText(c);
-        QVERIFY2(log.contains(QStringLiteral("Using adb: python")), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("Using adb: ") + QDir::toNativeSeparators(QStringLiteral(TESTS_PYTHON))),
+                 qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Using scrcpy: ")), qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Restarting ADB server")), qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Detect finished: 1 online")), qPrintable(log));
@@ -207,7 +208,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());
         QVERIFY(c.store()->devices().isEmpty());
@@ -225,7 +226,7 @@ private slots:
         QVERIFY(log.contains(QStringLiteral("scrcpy 3.3.4 (fake)")));
         QVERIFY(log.contains(QStringLiteral("INFO: args: --tcpip=192.168.1.190:5555")));
         // scrcpy uses our adb (env ADB), not whatever is first on PATH: here the fake's interpreter.
-        const QString adbExe = QDir::toNativeSeparators(QStandardPaths::findExecutable(QStringLiteral("python")));
+        const QString adbExe = QDir::toNativeSeparators(QFileInfo(QStringLiteral(TESTS_PYTHON)).absoluteFilePath());
         QVERIFY(!adbExe.isEmpty());
         QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("INFO: ADB=") + adbExe), qPrintable(consoleText(c)), 5000);
         QVERIFY2(log.contains(QStringLiteral("Google · Pixel 8 Pro · Android 16 · \U0001F50B 87%")), qPrintable(log));
@@ -264,7 +265,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.settings()->restartAdbOnLaunch = false;
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());
@@ -300,7 +301,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.settings()->restartAdbOnLaunch = false;
         c.settings()->forceWirelessAdb = false;   // else a USB serial launches as plain --tcpip
         c.window()->sidebar()->setForceWireless(false);
@@ -326,7 +327,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.settings()->restartAdbOnLaunch = false;
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());

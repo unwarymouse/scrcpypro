@@ -303,7 +303,7 @@ private slots:
         QVERIFY(accepted.has_value());
 
         QProcess child;
-        child.start(QStringLiteral("python"), {QStringLiteral("-c"), QStringLiteral("import time; time.sleep(10)")});
+        child.start(QStringLiteral(TESTS_PYTHON), {QStringLiteral("-c"), QStringLiteral("import time; time.sleep(10)")});
         QVERIFY(child.waitForStarted(5000));
         auto childGuard = qScopeGuard([&] {
             child.kill();

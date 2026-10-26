@@ -58,17 +58,18 @@ constexpr int kNoErrorWindowMs = 1000;
 constexpr int kKeyFrameTimeoutMs = 2000;
 constexpr int kStopTimeoutMs = 3000;
 
-QString repoPath(const char* relative)
+// A file below the SDK downloads (SP_THIRD_PARTY_DIR: <repo>/third_party or $SCRCPY_PRO_THIRD_PARTY).
+QString thirdPartyPath(const char* relative)
 {
-    return QFileInfo(QStringLiteral(TESTS_DIR "/../") + QLatin1String(relative)).absoluteFilePath();
+    return QFileInfo(QStringLiteral(SP_THIRD_PARTY_DIR "/") + QLatin1String(relative)).absoluteFilePath();
 }
 
 QString adbProgram()
 {
 #ifdef Q_OS_WIN
-    const QString bundled = repoPath("third_party/platform-tools-windows/adb.exe");
+    const QString bundled = thirdPartyPath("platform-tools-windows/adb.exe");
 #else
-    const QString bundled = repoPath("third_party/platform-tools-linux/adb");
+    const QString bundled = thirdPartyPath("platform-tools-linux/adb");
 #endif
     return QFileInfo::exists(bundled) ? bundled : AdbClient::locateBundledAdb();
 }
@@ -162,8 +163,8 @@ private slots:
             QSKIP("set SCRCPY_PRO_DEVICE=ip:port");
 
         m_adb = std::make_unique<AdbClient>(adbProgram());
-        QVERIFY2(QFileInfo::exists(repoPath("third_party/scrcpy-server/scrcpy-server-v3.3.4")),
-                 "third_party/scrcpy-server/scrcpy-server-v3.3.4 is missing");
+        QVERIFY2(QFileInfo::exists(thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4")),
+                 "scrcpy-server/scrcpy-server-v3.3.4 is missing below " SP_THIRD_PARTY_DIR);
 
         const AdbResult connect = adb({QStringLiteral("connect"), m_serial}, kConnectTimeoutMs);
         const QString out = connect.combined();
@@ -198,7 +199,7 @@ private slots:
         SessionOptions options;          // h264, maxSize 1080, stayAwake + showTouches, autoReconnect
         options.turnScreenOff = false;   // keep the phone's screen visible while the test runs
         m_session = std::make_unique<ScrcpySession>(m_adb.get(), m_serial, options,
-                                                    repoPath("third_party/scrcpy-server/scrcpy-server-v3.3.4"));
+                                                    thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4"));
         ScrcpySession* s = m_session.get();
         connect(s, &ScrcpySession::stateChanged, this, [this](State st) { m_states << st; });
         connect(s, &ScrcpySession::log, this, [this](const QString& l) { m_logs << l; });

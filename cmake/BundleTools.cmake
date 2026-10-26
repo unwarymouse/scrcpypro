@@ -8,7 +8,8 @@
 # once as POST_BUILD copies beside the built <target> and once as install() rules below <install-dir>
 # (the directory the executable is installed to), so the build tree and `cmake --install` agree.
 #
-# The sources come from third_party/ (downloaded, not committed; see docs/research/toolchain.md).
+# The sources come from ${SP_THIRD_PARTY_DIR} (resolved by FindFFmpeg.cmake: <source>/third_party or
+# $ENV{SCRCPY_PRO_THIRD_PARTY}; downloaded, not committed; see docs/research/toolchain.md).
 # A missing piece is reported at configure time and skipped, so a bare checkout still configures.
 
 # The server version lives in one place: core/include/sp/Version.h (sp::kServerVersion).
@@ -46,7 +47,11 @@ function(_sp_stage target install_dir subdir)
 endfunction()
 
 function(sp_bundle_tools target install_dir)
-    set(third_party "${PROJECT_SOURCE_DIR}/third_party")
+    if(NOT SP_THIRD_PARTY_DIR)
+        message(STATUS "Bundled adb and scrcpy-server: SP_THIRD_PARTY_DIR is empty; nothing staged")
+        return()
+    endif()
+    set(third_party "${SP_THIRD_PARTY_DIR}")
 
     # adb: the executable, the DLLs it loads, and its licence notice.
     if(WIN32)

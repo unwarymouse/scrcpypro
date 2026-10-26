@@ -91,7 +91,7 @@ struct Harness
     int frameReady = 0;
 
     Harness(const SessionOptions& options, quint16 port)
-        : adb(std::make_unique<AdbClient>(QStringLiteral("python"), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
+        : adb(std::make_unique<AdbClient>(QStringLiteral(TESTS_PYTHON), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
         , session(std::make_unique<ScrcpySession>(adb.get(), kSerial, options, kJar))
     {
         session->setPortRange(port, port);

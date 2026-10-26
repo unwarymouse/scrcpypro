@@ -120,7 +120,7 @@ struct TabRig {
     QStringList logs;
 
     TabRig(const sp::SessionOptions& options, quint16 port)
-        : adb(std::make_unique<sp::AdbClient>(QStringLiteral("python"), QStringList{kFakeAdb}))
+        : adb(std::make_unique<sp::AdbClient>(QStringLiteral(TESTS_PYTHON), QStringList{kFakeAdb}))
         , session(std::make_unique<ScrcpySession>(adb.get(), kSerial, options, kJar))
     {
         session->setPortRange(port, port);
@@ -188,7 +188,7 @@ struct AppRig {
         return nullptr;
     }
 
-    sp::AdbClient adb{QStringLiteral("python"), {kFakeAdb}};
+    sp::AdbClient adb{QStringLiteral(TESTS_PYTHON), {kFakeAdb}};
     std::unique_ptr<AppController> controller;
 };
 
