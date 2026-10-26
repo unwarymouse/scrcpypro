@@ -156,6 +156,7 @@ void VideoView::setInputEnabled(bool enabled)
     if (!enabled) {   // finish what the device has seen start, so nothing stays pressed
         liftFinger();
         releaseHeldKeys();
+        releaseHeldButtons();
     }
     m_inputEnabled = enabled;
 }
@@ -274,9 +275,12 @@ void VideoView::mousePressEvent(QMouseEvent* e)
         emitFinger(MotionAction::Down, *p);
         break;
     }
-    case Qt::RightButton: emit backOrScreenOn(KeyAction::Down); break;
-    case Qt::MiddleButton: emit homeKey(KeyAction::Down); break;
-    case Qt::BackButton: emit appSwitchKey(KeyAction::Down); break;   // X1
+    case Qt::RightButton:
+    case Qt::MiddleButton:
+    case Qt::BackButton:   // X1
+        m_heldButtons |= e->button();
+        emitButtonKey(e->button(), KeyAction::Down);
+        break;
     case Qt::ForwardButton: emit notificationPanel(); break;          // X2
     default: e->ignore(); return;
     }
@@ -305,9 +309,14 @@ void VideoView::mouseReleaseEvent(QMouseEvent* e)
         if (m_fingerDown)
             emitFinger(MotionAction::Up, mapper().toFrame(e->position(), true).value_or(m_lastFingerPos));
         break;
-    case Qt::RightButton: emit backOrScreenOn(KeyAction::Up); break;
-    case Qt::MiddleButton: emit homeKey(KeyAction::Up); break;
-    case Qt::BackButton: emit appSwitchKey(KeyAction::Up); break;
+    case Qt::RightButton:
+    case Qt::MiddleButton:
+    case Qt::BackButton:
+        if (m_heldButtons.testFlag(e->button())) {   // its Up already went out if input was disabled
+            m_heldButtons &= ~Qt::MouseButtons(e->button());
+            emitButtonKey(e->button(), KeyAction::Up);
+        }
+        break;
     case Qt::ForwardButton: break;
     default: e->ignore(); return;
     }
@@ -420,6 +429,25 @@ void VideoView::keyReleaseEvent(QKeyEvent* e)
     const qint32 keycode = it.value();
     m_heldKeys.erase(it);
     emit key(KeyAction::Up, keycode, metaState(e->modifiers()), 0);
+}
+
+void VideoView::emitButtonKey(Qt::MouseButton button, KeyAction action)
+{
+    switch (button) {
+    case Qt::RightButton: emit backOrScreenOn(action); break;
+    case Qt::MiddleButton: emit homeKey(action); break;
+    case Qt::BackButton: emit appSwitchKey(action); break;
+    default: break;
+    }
+}
+
+void VideoView::releaseHeldButtons()
+{
+    const Qt::MouseButtons held = m_heldButtons;
+    m_heldButtons = Qt::NoButton;
+    for (Qt::MouseButton b : {Qt::RightButton, Qt::MiddleButton, Qt::BackButton})
+        if (held.testFlag(b))
+            emitButtonKey(b, KeyAction::Up);
 }
 
 void VideoView::releaseHeldKeys()

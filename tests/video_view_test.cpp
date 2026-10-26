@@ -482,6 +482,42 @@ private slots:
         QCOMPARE(touch.count(), 4);   // nothing more once disabled
     }
 
+    void disable_input_releases_held_system_buttons()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy back(m_view.get(), &VideoView::backOrScreenOn);
+        QSignalSpy home(m_view.get(), &VideoView::homeKey);
+        QSignalSpy apps(m_view.get(), &VideoView::appSwitchKey);
+        QTest::mousePress(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mousePress(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mousePress(m_view.get(), Qt::BackButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 1);
+        QCOMPARE(home.count(), 1);
+        QCOMPARE(apps.count(), 1);
+
+        m_view->setInputEnabled(false);
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(back.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(home.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(apps.count(), 2);
+        QCOMPARE(apps.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+
+        // the late physical releases send nothing more, even once input is back on
+        m_view->setInputEnabled(true);
+        QTest::mouseRelease(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::BackButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(apps.count(), 2);
+
+        // a second disable with nothing held sends nothing
+        m_view->setInputEnabled(false);
+        QCOMPARE(back.count() + home.count() + apps.count(), 6);
+    }
+
     void focus_out_mid_drag_lifts_finger()
     {
         showView();
