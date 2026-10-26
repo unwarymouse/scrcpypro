@@ -16,6 +16,7 @@
 
 namespace sp {
 class AdbClient;
+struct DeviceRecord;
 class DeviceStore;
 class ExternalSession;
 class Settings;
@@ -23,6 +24,7 @@ class Settings;
 
 namespace sp::ui {
 
+class DeviceOptionsDialog;
 class Fonts;
 class MainWindow;
 class NativeSessionManager;
@@ -41,6 +43,9 @@ class TrayController;
 // serial, of either kind. A new device is remembered once its first session connects (external:
 // scrcpy started; native: first frame streamed). The slots that take a serial also accept a
 // device-store id or an endpoint.
+//
+// Auto-mirror: once the startup Detect pass ends, every remembered device with autoMirror that is
+// online gets a native tab (store order, one connectTo() each); later Detects never do this.
 class AppController : public QObject {
     Q_OBJECT
 public:
@@ -68,7 +73,8 @@ public:
 
     // Show the window; log the adb/scrcpy/server paths; if settings.restartAdbOnLaunch:
     // kill-server/start-server (async) and `adb tcpip <port>` for the last known device when
-    // forceWirelessAdb; import the Python launcher's known devices on first run; then Detect.
+    // forceWirelessAdb; import the Python launcher's known devices on first run; then Detect,
+    // whose end auto-mirrors the online autoMirror devices.
     void startup();
     // Stop every session (graceful), save settings and store; shutdownFinished() once all
     // sessions have exited (at most ~4 s). main() quits the application on it.
@@ -87,6 +93,9 @@ public slots:
     void copyConnectCommand(const QString& serial);
     // The pairing wizard (one at a time); on success the endpoint is remembered, then Detect.
     void openPairDialog();
+    // The device menu's "Options override…" (one dialog at a time): nickname, auto-connect,
+    // auto-mirror and the per-device options of a remembered device; OK saves the store.
+    void openDeviceOptions(const QString& id);
 
 signals:
     void detectFinished();     // a Detect pass ended and the sidebar rows were rebuilt
@@ -107,6 +116,8 @@ private:
     void onDeviceAction(const QString& id, const QString& action);
     void openSettings();
     void onPaired(const QString& endpoint);
+    void applyDeviceOptions(const QString& id, const DeviceRecord& edited);
+    void autoMirrorOnStartup();
     void applySettings();
 
     QString scrcpyPath() const;
@@ -148,6 +159,7 @@ private:
     TrayController* m_tray = nullptr;
     QPointer<SettingsDialog> m_settingsDialog;
     QPointer<PairDialog> m_pairDialog;
+    QPointer<DeviceOptionsDialog> m_deviceOptionsDialog;
     QString m_adbOverrideInUse;
 
     QStringList m_externalPrefix;
@@ -161,6 +173,7 @@ private:
     int m_colorIndex = 0;
     bool m_shuttingDown = false;
     bool m_detectAgain = false;      // a pairing landed during a Detect pass: run another when it ends
+    bool m_startupDiscovery = false; // set by startup(), consumed by the first Detect pass to end (auto-mirror)
     bool m_shutdownDone = false;
 };
 
