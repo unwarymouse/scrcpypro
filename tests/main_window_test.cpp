@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +23,7 @@
 #include <QTextEdit>
 #include <QtTest>
 
+#include <algorithm>
 #include <memory>
 
 using sp::ui::AppController;
@@ -468,6 +470,39 @@ private slots:
         emit tabs->tabCloseRequested(1);
         QCOMPARE(closeSpy.count(), 1);
         QCOMPARE(closeSpy.at(0).at(0).toInt(), 1);
+    }
+
+    // Found by the live GUI run on Windows (gui_live_test): the theme had no QTabBar rule, so the
+    // native style drew light tabs under the theme's pale text and the tab titles were unreadable.
+    // The tab bar now follows the dark theme on every platform: dark fills, bright titles.
+    void session_tabs_use_the_dark_theme()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppController c(dir.path());
+        MainWindow* w = c.window();
+        w->addSessionTab(new QWidget, QStringLiteral("Pixel 8 Pro"), QColor(Qt::red));
+        w->resize(900, 600);
+        w->show();
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        QTabBar* bar = w->tabs()->tabBar();
+        const QImage img = bar->grab().toImage();
+        const auto fillAndPeak = [&](int index, QColor* fill, int* peak) {
+            const QRect r = bar->tabRect(index);
+            *fill = img.pixelColor(r.center().x(), r.top() + 3);
+            *peak = 0;
+            for (int y = r.top() + 1; y < r.bottom(); ++y)
+                for (int x = r.left() + 1; x < r.right(); ++x)
+                    *peak = std::max(*peak, qGray(img.pixel(x, y)));
+        };
+        QColor fill;
+        int peak = 0;
+        fillAndPeak(1, &fill, &peak);   // selected
+        QCOMPARE(fill.name(), QLatin1String(sp::ui::theme::kBgInput));
+        QVERIFY2(peak > 180, qPrintable(QString::number(peak)));   // the title is bright on it
+        fillAndPeak(0, &fill, &peak);   // Console, not selected
+        QCOMPARE(fill.name(), QLatin1String(sp::ui::theme::kBgPanel));
+        QVERIFY2(peak > 100, qPrintable(QString::number(peak)));
     }
 
     void title_and_status()

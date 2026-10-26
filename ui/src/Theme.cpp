@@ -103,6 +103,16 @@ const char* const kQss = R"QSS(
     QMenu::separator { height: 1px; background: @BORDER@; margin: 4px 8px; }
 
     QToolTip { background: @BG_PANEL@; color: @TEXT_PRI@; border: 1px solid @BORDER@; }
+
+    /* Not in the launcher (it had no tabs): without these the native Windows style draws light
+       tabs under the pale text above, and the tab titles are unreadable. */
+    QTabWidget::pane { border: 0; }
+    QTabBar::tab {
+        background: @BG_PANEL@; color: @TEXT_SEC@; border: 1px solid @BORDER@; border-bottom: 0;
+        border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 6px 12px; margin-right: 2px;
+    }
+    QTabBar::tab:selected { background: @BG_INPUT@; color: @TEXT_PRI@; border-color: @ACCENT@; }
+    QTabBar::tab:hover:!selected { color: @TEXT_PRI@; }
     )QSS";
 
 } // namespace
