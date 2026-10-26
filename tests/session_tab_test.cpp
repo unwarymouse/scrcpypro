@@ -15,6 +15,7 @@
 #include "sp/ui/VideoView.h"
 
 extern "C" {
+#include <libavformat/avformat.h>
 #include <libavutil/log.h>
 }
 
@@ -208,6 +209,28 @@ bool toastShown(const QString& text)
                 return true;
     }
     return false;
+}
+
+// The video packets of a recorded file and whether the first one is a key frame; -1 = unreadable.
+int probePackets(const QString& path, bool* firstIsKey)
+{
+    *firstIsKey = false;
+    AVFormatContext* ctx = nullptr;
+    if (avformat_open_input(&ctx, path.toUtf8().constData(), nullptr, nullptr) < 0)
+        return -1;
+    int packets = -1;
+    if (avformat_find_stream_info(ctx, nullptr) >= 0) {
+        packets = 0;
+        AVPacket* pkt = av_packet_alloc();
+        while (av_read_frame(ctx, pkt) >= 0) {
+            if (packets++ == 0)
+                *firstIsKey = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+    }
+    avformat_close_input(&ctx);
+    return packets;
 }
 
 sp::SessionOptions quietOptions()
@@ -588,6 +611,7 @@ private slots:
 
     void native_recording_starts_with_the_mirror()
     {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 60");   // the whole fixture in ~1.4 s
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         AppRig rig(dir.path(), m_port);
@@ -605,24 +629,33 @@ private slots:
         c.window()->sidebar()->setOptions(options);
 
         c.connectTo(kSerial, false);
-        QVERIFY2(QFileInfo(suggested).fileName().startsWith(QStringLiteral("scrcpy-192.168.1.190-")), qPrintable(suggested));
+        // The same name as the tab's Record button suggests (the port kept, ':' -> '-').
+        QVERIFY2(QFileInfo(suggested).fileName().startsWith(QStringLiteral("scrcpy-192.168.1.190-5555-")), qPrintable(suggested));
         QCOMPARE(QDir(QFileInfo(suggested).absolutePath()), QDir(dir.path()));
         QVERIFY(!rig.console().contains(QStringLiteral("isn't available in in-app tabs")));
+        QVERIFY2(rig.console().contains(QStringLiteral("Recording → %1  (a new file after each reconnect)")
+                                            .arg(QDir::toNativeSeparators(target))),
+                 qPrintable(rig.console()));
         QCOMPARE(rig.tabs()->count(), 2);
         SessionTab* tab = rig.sessionTab(1);
         QVERIFY(tab);
         QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
-        QVERIFY(tab->session()->isRecording());   // started with the first frame
+        QVERIFY(tab->session()->isRecording());   // started before the session, while Idle
         QCOMPARE(tab->session()->recordingPath(), target);
         QTRY_VERIFY_WITH_TIMEOUT(child<QToolButton>(tab, "recordButton")->isChecked(), 3000);
         QVERIFY(QFile::exists(target));
-        QTest::qWait(1000);   // past config 13 + key 14 (30 packets/s): frames in the file
+        QTest::qWait(2500);   // the whole fixture has gone by
 
         // Cancelling the picker aborts the connect, as for an external window.
         c.disconnectSession(kSerial);
         QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
-        QVERIFY2(rig.console().contains(QStringLiteral("recording saved → %1").arg(QDir::toNativeSeparators(target))),
+        // From packet 0: every one of the fixture's 82 media packets, starting at its first key frame.
+        QVERIFY2(rig.console().contains(QStringLiteral("recording saved → %1 (82 packets").arg(QDir::toNativeSeparators(target))),
                  qPrintable(rig.console()));
+        bool firstIsKey = false;
+        QCOMPARE(probePackets(target, &firstIsKey), 82);
+        QVERIFY(firstIsKey);
+        qunsetenv("FAKE_SCRCPY_FLAGS");
         c.setRecordPathPicker([](const QString&) { return QString(); });
         c.connectTo(kSerial, false);
         QCOMPARE(rig.tabs()->count(), 1);

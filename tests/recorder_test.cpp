@@ -240,6 +240,25 @@ private slots:
         QVERIFY(!QFile::exists(path));
     }
 
+    // A config the muxer cannot turn into a header (no SPS/PPS): the stub file is removed.
+    void header_failure_removes_file()
+    {
+        const QString path = m_dir.filePath(QStringLiteral("badheader.mkv"));
+        Recorder rec;
+        QString error;
+        QVERIFY2(rec.open(path, proto::kCodecH264, kPortrait, Container::Mkv, &error), qPrintable(error));
+        proto::Packet config;
+        config.header.config = true;
+        config.data = QByteArray::fromHex("0000000109f0");   // an access unit delimiter only
+        config.header.size = quint32(config.data.size());
+        QVERIFY(rec.write(config, &error));
+        QVERIFY(!rec.write(m_h264.packets.at(1), &error));   // the key frame: header time
+        QVERIFY2(error.contains(QStringLiteral("header")), qPrintable(error));
+        QVERIFY(!rec.isOpen());
+        QVERIFY(!QFile::exists(path));
+        QVERIFY(rec.close(&error));
+    }
+
     void open_unwritable_path_fails_with_text()
     {
         Recorder rec;

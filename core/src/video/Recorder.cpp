@@ -123,6 +123,7 @@ bool Recorder::write(const proto::Packet& raw, QString* error)
         }
         if (!writeHeader(error)) {
             release();
+            QFile::remove(m_path);   // like close() with nothing recorded: no unplayable stub
             return false;
         }
         m_ptsOrigin = p.header.ptsUs;

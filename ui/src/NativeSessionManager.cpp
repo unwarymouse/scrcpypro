@@ -26,7 +26,8 @@ struct NativeSessionManager::Entry {
     QPointer<AdbClient> adb;
     std::unique_ptr<ScrcpySession> session;
     QPointer<SessionTab> tab;      // a page of the main window's tab widget; deleted by remove()
-    QString recordPath;            // recorded from the first Streaming ("" = no recording asked for)
+    QString recordPath;            // recorded from the first packet ("" = no recording asked for)
+    bool recordPending = false;    // startRecording() before each start until the session streamed once
     bool userStopped = false;
     bool streamedOnce = false;
     bool removalQueued = false;
@@ -161,6 +162,7 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     e->token = m_nextToken++;
     e->adb = adb;
     e->recordPath = recordPath;
+    e->recordPending = !recordPath.isEmpty();
     e->session = std::make_unique<ScrcpySession>(adb, serial, options, serverJarPath);
     if (m_portFirst > 0)
         e->session->setPortRange(m_portFirst, m_portLast);
@@ -232,8 +234,18 @@ void NativeSessionManager::adbConnect(const QString& serial, int timeoutMs, std:
 
 void NativeSessionManager::startSession(const QString& serial)
 {
-    if (Entry* e = entry(serial))
+    if (Entry* e = entry(serial)) {
+        startPendingRecording(e);
         e->session->start();
+    }
+}
+
+// The connect-time recording starts while Idle, so the first connection's file begins at packet 0.
+// Until the session has streamed once a Retry starts it again (a failed first deploy ended it).
+void NativeSessionManager::startPendingRecording(Entry* e)
+{
+    if (e->recordPending && !e->session->isRecording())
+        e->session->startRecording(e->recordPath, Recorder::containerForPath(e->recordPath));
 }
 
 void NativeSessionManager::onStateChanged(const QString& serial)
@@ -244,8 +256,7 @@ void NativeSessionManager::onStateChanged(const QString& serial)
     const ScrcpySession::State state = e->session->state();
     if (state == ScrcpySession::State::Streaming && !e->streamedOnce) {
         e->streamedOnce = true;
-        if (!e->recordPath.isEmpty())   // asked for at connect: from the first frame on
-            e->session->startRecording(e->recordPath, Recorder::containerForPath(e->recordPath));
+        e->recordPending = false;
         emit firstStreaming(serial);
     } else if (state == ScrcpySession::State::Reconnecting && SessionOptions::isWirelessSerial(serial)) {
         // Like the external path's every attempt: the adb transport of a Wi-Fi device may be gone
@@ -294,6 +305,7 @@ void NativeSessionManager::retry(const QString& serial)
     if (e->session->state() != ScrcpySession::State::Stopped || e->userStopped || e->retryPending)
         return;
     if (!SessionOptions::isWirelessSerial(serial)) {
+        startPendingRecording(e);
         e->session->start();
         return;
     }
@@ -301,8 +313,10 @@ void NativeSessionManager::retry(const QString& serial)
     adbConnect(serial, kAdbReconnectTimeoutMs, [this, serial] {
         Entry* e = entry(serial);
         e->retryPending = false;
-        if (!e->userStopped && e->session->state() == ScrcpySession::State::Stopped)
+        if (!e->userStopped && e->session->state() == ScrcpySession::State::Stopped) {
+            startPendingRecording(e);
             e->session->start();
+        }
     });
 }
 

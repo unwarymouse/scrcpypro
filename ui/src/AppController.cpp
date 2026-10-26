@@ -304,8 +304,7 @@ QString AppController::recordDir() const
 // The file for a connect with recording on, asked up front (the external path: scrcpy's --record).
 QString AppController::pickRecordPath(const QString& serial)
 {
-    const QString ip = SessionOptions::isWirelessSerial(serial) ? serial.section(QLatin1Char(':'), 0, 0) : serial;
-    const QString suggested = Recorder::suggestedName(recordDir(), ip, Recorder::Container::Mkv);
+    const QString suggested = Recorder::suggestedName(recordDir(), serial, Recorder::Container::Mkv);   // as the tabs
     return m_recordPathPicker ? m_recordPathPicker(suggested)
                               : QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"),
                                                              suggested,
@@ -878,7 +877,7 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
             Toast::show(QStringLiteral("Not connected"), text, 6000);
         return;
     }
-    // Recording: pick the file up front (cancelling aborts the connect); it starts with the mirror.
+    // Recording: pick the file up front (cancelling aborts the connect); it starts at the first packet.
     QString recordPath;
     if (options.recordEnabled) {
         recordPath = pickRecordPath(serial);
@@ -896,7 +895,7 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
     ++m_colorIndex;
     logDeviceInfo(serial, color);
     if (!recordPath.isEmpty())
-        log(QStringLiteral("Recording → %1  (from the first frame; a new file after each reconnect)").arg(native(recordPath)),
+        log(QStringLiteral("Recording → %1  (a new file after each reconnect)").arg(native(recordPath)),
             serial, color);
     updateTitle();
     rebuildRows();

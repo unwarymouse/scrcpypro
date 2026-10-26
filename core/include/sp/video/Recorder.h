@@ -41,8 +41,8 @@ public:
     // muxer, the file cannot be created. Reopening an open recorder closes it first.
     bool open(const QString& path, quint32 codecId, QSize initialSize, Container c, QString* error);
 
-    // See the class comment. false + text on a mux error; the recorder is then closed (the file
-    // keeps what was written, without a trailer).
+    // See the class comment. false + text on a mux error; the recorder is then closed. A failed
+    // header removes the file; a later write error leaves what was written, without a trailer.
     bool write(const proto::Packet& raw, QString* error);
 
     // Writes the held-back packet and the trailer, closes the file. When nothing was written (no

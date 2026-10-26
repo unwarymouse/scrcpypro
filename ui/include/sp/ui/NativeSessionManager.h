@@ -33,8 +33,9 @@ class SessionTab;
 //   Wireless devices get `adb connect` again on every Reconnecting and before a Retry, like the
 //   external path's every attempt.
 //
-// Recording: open() with a recordPath starts ScrcpySession::startRecording() the first time the
-// session streams (the session rolls over to -reconnectN files itself); the tab's Record button
+// Recording: open() with a recordPath calls ScrcpySession::startRecording() before the session
+// starts, so the file begins at the first packet (the session rolls over to -reconnectN files
+// itself; a Retry before the first stream starts it again); the tab's Record button
 // uses the record folder and picker set here.
 //
 // Tab state (dot colour, header status) follows the session; full screen is shared with the main
@@ -53,7 +54,7 @@ public:
 
     // Starts a session for `serial` and adds its tab (made current). Returns false (and logs) when
     // `serverJarPath` is empty or the serial already has a native session. A non-empty
-    // `recordPath` is recorded from the first time the session streams.
+    // `recordPath` is recorded from the session's first packet.
     bool open(AdbClient* adb, const QString& serial, const SessionOptions& options, const QString& serverJarPath,
               const QString& title, const QColor& color, const QString& recordPath = {});
 
@@ -82,6 +83,7 @@ private:
 
     Entry* entry(const QString& serial) const;
     void startSession(const QString& serial);
+    void startPendingRecording(Entry* e);
     void adbConnect(const QString& serial, int timeoutMs, std::function<void()> then);
     void onStateChanged(const QString& serial);
     void remove(const QString& serial);
