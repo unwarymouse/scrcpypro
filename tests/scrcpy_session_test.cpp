@@ -342,7 +342,9 @@ private slots:
 
     void reconnect_after_server_exit()
     {
-        qputenv("FAKE_SCRCPY_FLAGS", "--exit-after 20");
+        // ~2 s of streaming before the server dies: a shorter stream can end before the deployer
+        // has finished its own handshake under load (seen once: "server exited before connecting").
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");
         Harness h(SessionOptions{}, m_port);
         h.session->start();
         QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Reconnecting) >= 1, qPrintable(h.trace()), 8000);
@@ -489,6 +491,45 @@ private slots:
         QVERIFY2(timer.elapsed() < 4000, qPrintable(QString::number(timer.elapsed())));
         for (const QPointer<QThread>& t : watched)
             QVERIFY(t.isNull());
+    }
+
+    // A stateChanged() receiver that calls stop() synchronously must still end in Stopped with
+    // every thread joined (re-entrancy in deploy/onConnected/scheduleReconnect/onFrameWake).
+    void stop_from_state_change_receiver_data()
+    {
+        QTest::addColumn<int>("target");
+        QTest::addColumn<QByteArray>("flags");
+        QTest::newRow("Deploying") << int(State::Deploying) << QByteArray();
+        QTest::newRow("Connecting") << int(State::Connecting) << QByteArray();
+        QTest::newRow("Streaming") << int(State::Streaming) << QByteArray();
+        QTest::newRow("Reconnecting") << int(State::Reconnecting) << QByteArray("--rate 10 --exit-after 20");
+    }
+
+    void stop_from_state_change_receiver()
+    {
+        QFETCH(int, target);
+        QFETCH(QByteArray, flags);
+        qputenv("FAKE_SCRCPY_FLAGS", flags);
+        Harness h(SessionOptions{}, m_port);
+        bool stopped = false;
+        ScrcpySession* s = h.session.get();
+        QObject::connect(s, &ScrcpySession::stateChanged, s, [&](State st) {
+            if (int(st) == target && !stopped) {
+                stopped = true;
+                s->stop();
+            }
+        });
+        s->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(s->state() == State::Stopped, qPrintable(h.trace()), 10000);
+        QVERIFY(stopped);
+        QTest::qWait(500);   // nothing starts after the stop
+        QCOMPARE(s->state(), State::Stopped);
+        QCOMPARE(h.states.mid(h.states.size() - 2), (QList<State>{State::Stopping, State::Stopped}));
+        QCOMPARE(h.count(State::Stopped), 1);
+        QVERIFY(h.threads().isEmpty());
+        QVERIFY(h.errors.isEmpty());
+        if (State(target) == State::Deploying)
+            QCOMPARE(readLines(m_adbLog).size(), 0);   // the deployer was never started
     }
 
     void deploy_failure_is_terminal()

@@ -5,7 +5,6 @@
 
 #include <QMetaType>
 #include <QObject>
-#include <QPointer>
 #include <QSize>
 #include <QString>
 #include <QTimer>
@@ -134,9 +133,11 @@ private:
     // Ordered asynchronous teardown of the current pipeline; afterTeardown() runs once every
     // thread has finished (or the join timeout expired).
     void beginTeardown();
-    void finishTeardown();
+    // joinMs bounds the final QThread::wait (short on the join-timer path: threads are stuck).
+    void finishTeardown(int joinMs);
     void afterTeardown();
-    void releasePipeline();   // joined -> delete; still running after the timeout -> orphan (leak)
+    // Joins every thread within joinMs: joined -> delete; still running -> orphan (leak).
+    void releasePipeline(int joinMs);
     void scheduleReconnect();
     void endTerminally(const QString& reason);   // errorOccurred + Stopping/teardown + Stopped
 
@@ -147,7 +148,6 @@ private:
     void onStats(quint64 generation, const Stats& stats);
     void onDecoderFailed(quint64 generation, const QString& reason);
 
-    QPointer<AdbClient> m_adb;
     QString m_serial;
     SessionOptions m_options;
     QString m_jarPath;
