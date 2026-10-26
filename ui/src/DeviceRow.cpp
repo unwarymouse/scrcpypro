@@ -22,6 +22,7 @@ QString labelQss(const char* color)
 QLabel* makeLabel(const QString& text, const QString& qss, Fonts* fonts, const QString& role, QWidget* parent)
 {
     auto* l = new QLabel(text, parent);
+    l->setTextFormat(Qt::PlainText);   // titles and subtitles come from the device (model, nickname, serial)
     l->setStyleSheet(qss);
     l->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // clip, never widen the sidebar

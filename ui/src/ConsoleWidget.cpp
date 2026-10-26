@@ -18,6 +18,7 @@
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QTextCursor>
+#include <QTextDocument>
 #include <QTextEdit>
 #include <QThread>
 #include <QTime>
@@ -77,6 +78,7 @@ ConsoleWidget::ConsoleWidget(Fonts* fonts, QWidget* parent)
 
     m_edit = new QTextEdit(panel);
     m_edit->setReadOnly(true);
+    m_edit->document()->setMaximumBlockCount(20000);   // the oldest lines go first; a long session stays bounded
     m_edit->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_edit, &QTextEdit::customContextMenuRequested, this, &ConsoleWidget::showContextMenu);
     lv->addWidget(m_edit, 1);

@@ -4,9 +4,9 @@ A desktop app (C++20, Qt 6) that lists, remembers and connects Android devices o
 mirrors each one inside its own tab. It is a native client for the stock scrcpy-server 3.3.4:
 the app pushes the server to the device, decodes the video with FFmpeg, draws it with OpenGL
 (QPainter when OpenGL is unavailable), and forwards touch, scroll, keys and clipboard to the
-device. H.264 has been tested on a real phone and H.265 with captured fixtures. You can select AV1,
-but nobody has tested it. A device can also be opened in an external scrcpy window, like the Python launcher
-this app replaces.
+device. H.264 has been tested on a real phone and H.265 with captured fixtures. AV1 works only in
+external windows and is untested; in-app tabs refuse it. A device can also be opened in an external
+scrcpy window, like the Python launcher this app replaces.
 
 Version 0.1.0 (phases 1–3 of the plan). Windows 10 x64 is the built and tested platform; the
 Linux build is described below but has not been built or run yet.
@@ -20,12 +20,15 @@ Linux build is described below but has not been built or run yet.
   You can also type an IP and port under *Manual connection*.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
   force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
-  auto-reconnect. Fullscreen, always on top, borderless and recording apply to external windows only.
+  auto-reconnect. Fullscreen, always on top, borderless, recording, UHID keyboard and Force Wireless
+  ADB apply to external windows only (in-app tabs use the device's current transport). AV1 is
+  external-only too.
 - **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
   on/off, Vol −, Vol +, Rotate, Screenshot, Capture keys, Fullscreen, Stats) above the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
-  Wireless sessions reconnect automatically, up to 3 tries.
+  Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows
+  reconnect wireless sessions only.
 - **Input in the video:**
 
   | Input | Sends |
@@ -172,7 +175,7 @@ Nobody has built or run this yet. These steps come from
 
 ```bash
 sudo apt install build-essential cmake ninja-build pkg-config \
-  qt6-base-dev qt6-multimedia-dev \
+  qt6-base-dev \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
   android-tools-adb
 cmake --preset linux-release && cmake --build build/linux-release && ctest --preset linux-release

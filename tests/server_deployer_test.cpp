@@ -157,9 +157,45 @@ private slots:
 
     void cleanup()
     {
+        qunsetenv("FAKE_ADB_FORWARD_BUSY");
         qunsetenv("FAKE_ADB_SCENARIO");
         qunsetenv("FAKE_SCRCPY_PORT");
         qunsetenv("FAKE_ADB_LOG");
+    }
+
+    // `adb forward --no-rebind`: a local port adb already forwards (another session's) fails like a busy bind,
+    // and the deployer moves on to the next port instead of stealing it.
+    void forward_never_rebinds_a_taken_port()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse");
+        quint16 busy = 0;
+        for (int i = 0; i < 50 && busy == 0; ++i) {
+            const quint16 p = freePort();
+            net::Socket probe;
+            if (p != 0 && p < 65535 && probe.listen(QStringLiteral("127.0.0.1"), quint16(p + 1), 1))
+                busy = p;
+        }
+        QVERIFY(busy != 0);
+        qputenv("FAKE_ADB_FORWARD_BUSY", QByteArray::number(busy));
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(busy + 1));
+
+        Harness h;
+        h.deployer->setPortRange(busy, busy + 1);
+        h.deployer->start(SessionOptions{});
+        QTRY_VERIFY_WITH_TIMEOUT(h.sockets.has_value() || !h.failures.isEmpty(), 8000);
+        QVERIFY2(h.failures.isEmpty(), qPrintable(h.failures.join(QLatin1Char('|'))));
+        QCOMPARE(h.sockets->port, int(busy + 1));
+        const QStringList calls = readLog(m_log);
+        const QString sp = QStringLiteral("-s %1 ").arg(kSerial);
+        QVERIFY2(indexOfPrefix(calls, sp + QStringLiteral("forward --no-rebind tcp:%1 ").arg(busy)) >= 0,
+                 qPrintable(calls.join(QLatin1Char('|'))));
+        QVERIFY(indexOfPrefix(calls, sp + QStringLiteral("forward --no-rebind tcp:%1 ").arg(busy + 1)) >= 0);
+        QCOMPARE(indexOfPrefix(calls, sp + QStringLiteral("forward tcp:")), -1);   // never a plain (rebinding) forward
+
+        h.sockets.reset();
+        h.deployer->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.processGone(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!h.adbBusy(), 5000);
     }
 
     void forward_mode_happy_path()
@@ -196,7 +232,8 @@ private slots:
         const QStringList calls = readLog(m_log);
         const int push = indexOfPrefix(calls, sp + QStringLiteral("push %1 /data/local/tmp/scrcpy-server.jar").arg(kJar));
         const int reverse = indexOfPrefix(calls, sp + QStringLiteral("reverse localabstract:%1 tcp:%2").arg(name).arg(port));
-        const int forward = indexOfPrefix(calls, sp + QStringLiteral("forward tcp:%1 localabstract:%2").arg(port).arg(name));
+        const int forward =
+            indexOfPrefix(calls, sp + QStringLiteral("forward --no-rebind tcp:%1 localabstract:%2").arg(port).arg(name));
         const int shell = indexOfPrefix(
             calls, sp + QStringLiteral("shell CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / "
                                        "com.genymobile.scrcpy.Server 3.3.4 scid=%1 log_level=info audio=false")

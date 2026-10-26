@@ -82,6 +82,19 @@ private slots:
         QVERIFY(!session.isRunning());
     }
 
+    void adb_path_reaches_the_child_as_env_adb()
+    {
+        sp::ExternalSession session(QStringLiteral("python"), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
+        session.setPrefixArgs({kFakeScrcpy});
+        session.setAdbPath(QStringLiteral("C:/tools/platform-tools/adb.exe"));
+        QSignalSpy logSpy(&session, &sp::ExternalSession::log);
+        QSignalSpy exitedSpy(&session, &sp::ExternalSession::exited);
+        session.start();
+        QTRY_VERIFY_WITH_TIMEOUT(logLines(logSpy).contains(QStringLiteral("INFO: ADB=C:/tools/platform-tools/adb.exe")), 5000);
+        session.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(exitedSpy.count(), 1, 6000);
+    }
+
     void missing_binary()
     {
         sp::ExternalSession session(QStringLiteral("definitely-not-here-scrcpy"), QStringLiteral("192.168.1.190:5555"),

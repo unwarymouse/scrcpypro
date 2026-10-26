@@ -24,6 +24,8 @@ public:
     // Arguments placed before the scrcpy CLI args, e.g. {"fake_scrcpy_bin.py"} with scrcpyPath "python"
     // in tests. They are not shown in the logged command line.
     void setPrefixArgs(const QStringList& prefixArgs);
+    // The adb the scrcpy child should use (env ADB=<path>, read by scrcpy); "" = scrcpy's own lookup (PATH).
+    void setAdbPath(const QString& adbPath);
 
     void start(); // QProcess, merged channels, no console window; log("$ scrcpy …") then each output line
     void stop();  // graceful: Windows -> WM_CLOSE to the process' visible top-level windows (EnumWindows),
@@ -44,6 +46,7 @@ private:
     SessionOptions m_options;
     bool m_forceWireless;
     QStringList m_prefixArgs;
+    QString m_adbPath;
     QProcess* m_proc = nullptr;
     QByteArray m_partial;
 };

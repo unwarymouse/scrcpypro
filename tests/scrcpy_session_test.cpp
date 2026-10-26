@@ -395,6 +395,14 @@ private slots:
                                     + proto::injectKeycode(proto::KeyAction::Up, keyV, 0, ctrl);
         QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), expected, 3000);
 
+        // An empty PC clipboard sends no SET_CLIPBOARD (it would clear the device's); Ctrl+V still goes.
+        h.session->sendClipboardAndPaste(QString());
+        const QByteArray withEmpty = expected + proto::injectKeycode(proto::KeyAction::Down, keyV, 0, ctrl)
+                                     + proto::injectKeycode(proto::KeyAction::Up, keyV, 0, ctrl);
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump).size(), withEmpty.size(), 3000);
+        QTest::qWait(200);
+        QCOMPARE(readBytes(dump), withEmpty);
+
         h.session->stop();
         QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
         QVERIFY(h.errors.isEmpty());

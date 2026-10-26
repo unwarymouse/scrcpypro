@@ -202,7 +202,8 @@ void Sidebar::build()
 
     m_forceWireless = new QCheckBox(QStringLiteral("Force Wireless ADB (free USB for Godot)"), content);
     m_forceWireless->setObjectName(QStringLiteral("forceWireless"));
-    m_forceWireless->setToolTip(m_forceWireless->text());
+    m_forceWireless->setToolTip(QStringLiteral("External scrcpy window only (in-app tabs use the device's current "
+                                               "transport): %1").arg(m_forceWireless->text()));
     clipWidth(m_forceWireless);
     if (m_fonts)
         m_fonts->reg(m_forceWireless, QStringLiteral("ui_sm"));
@@ -265,6 +266,7 @@ void Sidebar::build()
         cb->setToolTip(QStringLiteral("External scrcpy window only"));
     m_viewOnly = addCheck(col, QStringLiteral("viewOnly"), QStringLiteral("View Only (no control)"));
     m_uhidKeyboard = addCheck(col, QStringLiteral("uhidKeyboard"), QStringLiteral("Physical Keyboard (UHID)"));
+    m_uhidKeyboard->setToolTip(QStringLiteral("External scrcpy window only (not implemented in in-app tabs yet)"));
 
     m_maxFps = new QLineEdit(content);
     m_maxFps->setObjectName(QStringLiteral("maxFpsEdit"));
@@ -286,6 +288,9 @@ void Sidebar::build()
     m_crop->setObjectName(QStringLiteral("cropEdit"));
     m_crop->setAccessibleName(QStringLiteral("Crop"));
     m_crop->setPlaceholderText(QStringLiteral("W:H:X:Y"));
+    // Digits and colons only (partial input is fine): the value reaches `adb shell` (PROTO §A.2).
+    m_crop->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral(R"(\d{1,5}:\d{1,5}:\d{1,5}:\d{1,5})")), m_crop));
     m_crop->setMinimumHeight(28);
     addFieldRow(col, QStringLiteral("Crop"), m_crop);
 

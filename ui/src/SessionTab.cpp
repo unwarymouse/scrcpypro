@@ -94,6 +94,7 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
     ov->setSpacing(12);
     m_overlayLabel = new QLabel(m_overlay);
     m_overlayLabel->setObjectName(QStringLiteral("overlayLabel"));
+    m_overlayLabel->setTextFormat(Qt::PlainText);   // error text from adb and the server
     m_overlayLabel->setAlignment(Qt::AlignCenter);
     m_overlayLabel->setWordWrap(true);
     m_overlayLabel->setMaximumWidth(360);

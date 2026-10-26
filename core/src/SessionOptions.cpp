@@ -3,6 +3,9 @@
 #include <QJsonValue>
 #include <QRegularExpression>
 
+#include <algorithm>
+#include <utility>
+
 namespace sp {
 
 namespace {
@@ -77,10 +80,19 @@ QStringList SessionOptions::toServerArgs(quint32 scid, bool tunnelForward) const
         args << QStringLiteral("clipboard_autosync=false");
     if (orientation != -1)
         args << QStringLiteral("capture_orientation=%1").arg(orientation);
-    if (!crop.isEmpty())
+    if (isValidCrop(crop))
         args << QStringLiteral("crop=") + crop;
     // turnScreenOff is deliberately absent: it is not a server option; the client sends SET_DISPLAY_POWER after connect.
-    return args;
+
+    // Defence in depth: the list reaches `adb shell` (PROTO §A.2). A value with a shell metacharacter is a bug.
+    QStringList safe;
+    for (const QString& arg : std::as_const(args)) {
+        const bool ok = isShellSafe(arg.section(QLatin1Char('='), 1));
+        Q_ASSERT_X(ok, "SessionOptions::toServerArgs", qPrintable(arg));
+        if (ok)
+            safe << arg;   // release builds drop it
+    }
+    return safe;
 }
 
 QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWireless) const
@@ -94,6 +106,8 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
         args << QStringLiteral("--serial") << serial;
 
     args << QStringLiteral("--no-audio");
+    if (codec != Codec::H264)
+        args << QStringLiteral("--video-codec=") + codecName(codec);
     if (stayAwake)
         args << QStringLiteral("--stay-awake");
     if (showTouches)
@@ -113,11 +127,15 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
         args << QStringLiteral("--no-control");
     if (keyboard == Keyboard::Uhid)
         args << QStringLiteral("--keyboard=uhid");
+    if (powerOffOnClose)
+        args << QStringLiteral("--power-off-on-close");
+    if (!clipboardAutosync)
+        args << QStringLiteral("--no-clipboard-autosync");
     if (maxFps != 0)
         args << QStringLiteral("--max-fps=%1").arg(maxFps);
     if (orientation != -1)
         args << QStringLiteral("--capture-orientation=%1").arg(orientation);
-    if (!crop.isEmpty())
+    if (isValidCrop(crop))
         args << QStringLiteral("--crop=") + crop;
     if (recordEnabled && !recordPath.isEmpty())
         args << QStringLiteral("--record=") + recordPath;
@@ -173,6 +191,8 @@ SessionOptions SessionOptions::fromJson(const QJsonObject& o, const SessionOptio
     readBool(o, "viewOnly", s.viewOnly);
     readInt(o, "orientation", s.orientation);
     readString(o, "crop", s.crop);
+    if (!s.crop.isEmpty() && !isValidCrop(s.crop))
+        s.crop.clear();   // never keep a crop that could reach `adb shell` unchecked
     readBool(o, "fullscreen", s.fullscreen);
     readBool(o, "alwaysOnTop", s.alwaysOnTop);
     readBool(o, "borderless", s.borderless);
@@ -188,6 +208,22 @@ bool SessionOptions::isWirelessSerial(const QString& serial)
 {
     static const QRegularExpression re(QStringLiteral(R"(^\d+\.\d+\.\d+\.\d+:\d+$)"));
     return re.match(serial).hasMatch();
+}
+
+bool SessionOptions::isValidCrop(const QString& crop)
+{
+    static const QRegularExpression re(QStringLiteral(R"(^\d+:\d+:\d+:\d+$)"));
+    // The character check as well: PCRE's $ also matches before a trailing newline, and \d matches non-ASCII digits.
+    if (!re.match(crop).hasMatch())
+        return false;
+    return std::all_of(crop.cbegin(), crop.cend(),
+                       [](QChar c) { return c == QLatin1Char(':') || (c >= QLatin1Char('0') && c <= QLatin1Char('9')); });
+}
+
+bool SessionOptions::isShellSafe(const QString& value)
+{
+    static const QString forbidden = QStringLiteral(" \t;'\"*$?&`#\\|<>[]{}()!~\r\n");
+    return std::none_of(value.cbegin(), value.cend(), [](QChar c) { return forbidden.contains(c); });
 }
 
 } // namespace sp

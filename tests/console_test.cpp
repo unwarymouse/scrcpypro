@@ -349,6 +349,14 @@ private slots:
         QVERIFY(console.plainText().isEmpty());
     }
 
+    void log_is_capped()
+    {
+        sp::ui::ConsoleWidget console(nullptr);
+        auto* edit = console.findChild<QTextEdit*>();
+        QVERIFY(edit);
+        QCOMPARE(edit->document()->maximumBlockCount(), 20000);   // a chatty session cannot grow it without bound
+    }
+
     void apply_log_style()
     {
         QTemporaryDir dir;
@@ -393,6 +401,8 @@ private slots:
         }
         QPointer<sp::ui::Toast> second = toasts[1];
         QVERIFY(toasts[0]->findChildren<QLabel*>().size() == 2);
+        for (const QLabel* l : toasts[0]->findChildren<QLabel*>())   // device/server strings are never rich text
+            QCOMPARE(l->textFormat(), Qt::PlainText);
 
         // The first expires; the survivor drops into slot 0.
         QTRY_COMPARE(visibleToasts().size(), 1);

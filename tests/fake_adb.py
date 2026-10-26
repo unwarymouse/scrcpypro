@@ -10,6 +10,8 @@ Scenario via env FAKE_ADB_SCENARIO (default "basic"):
 
 Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces); the append is
 locked, so concurrent fake adbs never lose each other's lines.
+Env FAKE_ADB_DEVICES=usb|both: `devices -l` lists the Pixel over USB only, or over Wi-Fi and USB.
+Env FAKE_ADB_FORWARD_BUSY=<port>: `forward --no-rebind tcp:<port> ...` fails (adb already forwards that port).
 Env FAKE_SCRCPY_PORT / FAKE_SCRCPY_FLAGS: port and extra flags for fake_scrcpy_server.py, which the
 `app_process` branch runs in this same process (so killing the "adb shell" also kills the server).
 The server always gets --forward; it gets --control unless the app_process args contain
@@ -29,6 +31,9 @@ DEVICES_L = (
     "2B141FDH2004G3     unauthorized\n"
     "\n"
 )
+# Env FAKE_ADB_DEVICES=usb: the Pixel over USB only; =both: over Wi-Fi and USB (one device, two transports).
+DEVICES_USB = "2B141FDH2004G3         device usb:1-1 product:husky model:Pixel_8_Pro device:husky transport_id:5\n"
+DEVICES_WIFI = "192.168.1.190:5555      device product:husky model:Pixel_8_Pro device:husky transport_id:3\n"
 MDNS = (
     "List of discovered mdns services\n"
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-connect._tcp\t192.168.1.190:41234\n"
@@ -125,6 +130,11 @@ def main(argv):
     cmd = args[0]
 
     if args == ["devices", "-l"]:
+        devices = os.environ.get("FAKE_ADB_DEVICES", "")
+        if devices == "usb":
+            return out("List of devices attached\n" + DEVICES_USB)
+        if devices == "both":
+            return out("List of devices attached\n" + DEVICES_WIFI + DEVICES_USB)
         return out(DEVICES_L)
     if cmd == "connect" and len(args) == 2:
         if scenario == "offline":
@@ -145,6 +155,9 @@ def main(argv):
         time.sleep(1.0)
         return 0
     if cmd == "forward" and len(args) >= 2:
+        busy = os.environ.get("FAKE_ADB_FORWARD_BUSY")
+        if busy and args[1:3] == ["--no-rebind", "tcp:" + busy]:
+            return out("adb: error: cannot rebind existing socket", 1, err=True)
         return 0
     if cmd == "reverse" and len(args) >= 2:
         if scenario == "noreverse":

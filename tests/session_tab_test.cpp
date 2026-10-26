@@ -192,6 +192,19 @@ struct AppRig {
     std::unique_ptr<AppController> controller;
 };
 
+// A live Toast whose labels contain `text`.
+bool toastShown(const QString& text)
+{
+    for (QWidget* w : QApplication::topLevelWidgets()) {
+        if (!w->inherits("sp::ui::Toast") || !w->isVisible())
+            continue;
+        for (const QLabel* l : w->findChildren<QLabel*>())
+            if (l->text().contains(text))
+                return true;
+    }
+    return false;
+}
+
 sp::SessionOptions quietOptions()
 {
     sp::SessionOptions options;
@@ -228,10 +241,12 @@ private slots:
         qputenv("FAKE_SCRCPY_PORT", QByteArray::number(m_port));
         qunsetenv("FAKE_SCRCPY_FLAGS");
         qunsetenv("FAKE_ADB_LOG");
+        qunsetenv("FAKE_ADB_DEVICES");
     }
 
     void cleanup()
     {
+        qunsetenv("FAKE_ADB_DEVICES");
         qunsetenv("FAKE_ADB_SCENARIO");
         qunsetenv("FAKE_SCRCPY_PORT");
         qunsetenv("FAKE_SCRCPY_FLAGS");
@@ -305,6 +320,7 @@ private slots:
             auto* label = child<QLabel>(rig.tab.get(), "overlayLabel");
             auto* retry = child<QPushButton>(rig.tab.get(), "retryButton");
             QVERIFY(overlay && label && retry);
+            QCOMPARE(label->textFormat(), Qt::PlainText);   // shows server/adb error text
             rig.session->start();
             QCOMPARE(label->text(), QStringLiteral("Deploying…"));
             QVERIFY(overlay->isVisible());
@@ -312,8 +328,8 @@ private slots:
             QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
             QTRY_VERIFY(!overlay->isVisible());
         }
-        {   // the server dies: "Reconnecting (attempt 1/3)…"
-            qputenv("FAKE_SCRCPY_FLAGS", "--exit-after 20");
+        {   // the server dies: "Reconnecting (attempt 1/3)…" (10 fps: 20 frames outlast the handshake under load)
+            qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");
             TabRig rig(quietOptions(), m_port);
             auto* label = child<QLabel>(rig.tab.get(), "overlayLabel");
             rig.session->start();
@@ -625,6 +641,77 @@ private slots:
         emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("disconnect"));
         QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
         QVERIFY(!c.hasSession(kSerial));
+    }
+
+    void av1_refused_in_tabs()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.codec = sp::SessionOptions::Codec::AV1;
+        c.window()->sidebar()->setOptions(options);
+
+        c.connectTo(kSerial, false);
+        QCOMPARE(rig.tabs()->count(), 1);   // no tab, no session
+        QVERIFY(!c.hasSession(kSerial));
+        QCOMPARE(c.sessionCount(), 0);
+        const QString text = QStringLiteral("AV1 is not supported in in-app tabs yet — pick H.264/H.265 or use an external window");
+        QVERIFY2(rig.console().contains(QStringLiteral("ERROR: ") + text), qPrintable(rig.console()));
+        QVERIFY(toastShown(text));
+    }
+
+    // One device on USB and Wi-Fi: a session keyed by the USB serial is found from the store id and from the
+    // Wi-Fi endpoint once the device is online over Wi-Fi too (serialFor() then prefers Wi-Fi).
+    void session_found_under_any_serial_of_the_device()
+    {
+        qputenv("FAKE_ADB_DEVICES", "usb");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        sp::DeviceRecord r;
+        r.id = kPixelSerial;
+        r.usbSerial = kPixelSerial;
+        r.endpoints = QStringList{kSerial};
+        r.model = QStringLiteral("Pixel 8 Pro");
+        c.store()->upsert(r);
+        QVERIFY(rig.startAndDetect());
+
+        c.connectTo(kPixelSerial, false);   // online over USB only: keyed by the USB serial
+        QCOMPARE(rig.tabs()->count(), 2);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(c.hasSession(kPixelSerial));
+
+        qputenv("FAKE_ADB_DEVICES", "both");
+        QSignalSpy detected(&c, &AppController::detectFinished);
+        c.detect();
+        QVERIFY(detected.wait(10000));
+
+        c.connectTo(kPixelSerial, false);   // now resolves to the Wi-Fi endpoint: still the same device
+        c.connectTo(kSerial, false);
+        c.connectTo(kSerial, true);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(c.sessionCount(), 1);
+        QCOMPARE(rig.console().count(QStringLiteral("Already connected to %1").arg(kPixelSerial)), 3);
+
+        c.disconnectSession(kSerial);   // the Wi-Fi endpoint finds the USB session
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        QVERIFY(!c.hasSession(kPixelSerial));
+        QCOMPARE(c.sessionCount(), 0);
+
+        // The same through the store id (the sidebar's "disconnect" action).
+        c.connectTo(kPixelSerial, false);   // over Wi-Fi this time
+        QCOMPARE(rig.tabs()->count(), 2);
+        QTRY_VERIFY2_WITH_TIMEOUT(rig.sessionTab(1)->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(c.hasSession(kSerial));
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("disconnect"));
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        QCOMPARE(c.sessionCount(), 0);
     }
 };
 

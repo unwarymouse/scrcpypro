@@ -454,12 +454,14 @@ void ServerDeployer::tryReverse(int port)
         {QStringLiteral("reverse"), QStringLiteral("--remove"), remote});
 }
 
-// FLOW §5b: adb forward on the first port that accepts it.
+// FLOW §5b: adb forward on the first port that accepts it. --no-rebind: a port adb already forwards (another
+// session's tunnel) fails here, like a busy bind, instead of being taken over.
 void ServerDeployer::tryForward(int port)
 {
     const QString local = QStringLiteral("tcp:%1").arg(port);
     runAdb(
-        {QStringLiteral("forward"), local, QStringLiteral("localabstract:") + m_run->socketName()}, State::Tunneling,
+        {QStringLiteral("forward"), QStringLiteral("--no-rebind"), local, QStringLiteral("localabstract:") + m_run->socketName()},
+        State::Tunneling,
         [this, port](const AdbResult& r) {
             const std::shared_ptr<Run> run = m_run;
             if (r.ok()) {
