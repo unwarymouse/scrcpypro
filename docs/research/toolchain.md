@@ -92,6 +92,9 @@ None are required globally. For command-line work:
 | `PATH` (run from the build tree only) | `C:\Qt\6.10.3\msvc2022_64\bin;Q:\claude_code\scrcpy_pro\third_party\ffmpeg\bin` | Qt + FFmpeg DLLs when running an undeployed exe |
 | `QT_QPA_PLATFORM` | `offscreen` | headless runs/tests (deploy `plugins\platforms\qoffscreen.dll`, see gotchas) |
 | (optional) `FFMPEG_ROOT` CMake cache var | `Q:/claude_code/scrcpy_pro/third_party/ffmpeg` | used by the snippet below |
+| `SCRCPY_PRO_THIRD_PARTY` (worktrees only) | `Q:\claude_code\scrcpy_pro\third_party` | becomes the `SP_THIRD_PARTY_DIR` CMake cache var (see below) |
+
+**Worktrees.** The SDK downloads live once, in the main checkout's `third_party\`. A git worktree has no `third_party\`; point it at the shared folder instead: `$env:SCRCPY_PRO_THIRD_PARTY = 'Q:\claude_code\scrcpy_pro\third_party'` for the session, or `setx SCRCPY_PRO_THIRD_PARTY Q:\claude_code\scrcpy_pro\third_party` once (new shells only). `cmake/FindFFmpeg.cmake` resolves the cache var `SP_THIRD_PARTY_DIR` as `<source>\third_party` when it contains `ffmpeg\`, else `$env:SCRCPY_PRO_THIRD_PARTY`, else stops with a message naming both; `build.ps1` passes the env var through as `-DSP_THIRD_PARTY_DIR` and prints the directory it uses. FFmpeg, the bundled adb and server jar, and the device tests all read from it. **Never junction (or symlink) `third_party\` into a worktree**: `git worktree remove --force` follows the junction and deletes the shared downloads (it happened twice).
 
 The MSVC environment comes from `vcvars64.bat`:
 `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`

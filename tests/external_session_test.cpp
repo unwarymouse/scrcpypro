@@ -28,7 +28,7 @@ private slots:
 
     void start_logs_and_exits()
     {
-        sp::ExternalSession session(QStringLiteral("python"), QStringLiteral("192.168.1.190:5555"), sp::SessionOptions{},
+        sp::ExternalSession session(QStringLiteral(TESTS_PYTHON), QStringLiteral("192.168.1.190:5555"), sp::SessionOptions{},
                                     false);
         session.setPrefixArgs({kFakeScrcpy});
         QSignalSpy logSpy(&session, &sp::ExternalSession::log);
@@ -64,7 +64,7 @@ private slots:
     void stop_kills_after_grace_period()
     {
         qputenv("FAKE_SCRCPY_IGNORE_TERM", "1");
-        sp::ExternalSession session(QStringLiteral("python"), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
+        sp::ExternalSession session(QStringLiteral(TESTS_PYTHON), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
         session.setPrefixArgs({kFakeScrcpy});
         QSignalSpy logSpy(&session, &sp::ExternalSession::log);
         QSignalSpy exitedSpy(&session, &sp::ExternalSession::exited);
@@ -84,7 +84,7 @@ private slots:
 
     void adb_path_reaches_the_child_as_env_adb()
     {
-        sp::ExternalSession session(QStringLiteral("python"), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
+        sp::ExternalSession session(QStringLiteral(TESTS_PYTHON), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
         session.setPrefixArgs({kFakeScrcpy});
         session.setAdbPath(QStringLiteral("C:/tools/platform-tools/adb.exe"));
         QSignalSpy logSpy(&session, &sp::ExternalSession::log);
@@ -115,7 +115,7 @@ private slots:
     void destroyed_while_running_reaps_child()
     {
         auto* session =
-            new sp::ExternalSession(QStringLiteral("python"), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
+            new sp::ExternalSession(QStringLiteral(TESTS_PYTHON), QStringLiteral("R5CT1234"), sp::SessionOptions{}, false);
         session->setPrefixArgs({kFakeScrcpy});
         QSignalSpy startedSpy(session, &sp::ExternalSession::started);
         session->start();

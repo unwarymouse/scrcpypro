@@ -6,12 +6,12 @@
 // It needs the real platform, so run the exe directly, not through ctest (ctest's ENVIRONMENT
 // sets QT_QPA_PLATFORM=offscreen):
 //
-//   $env:PATH = 'C:\Qt\6.10.3\msvc2022_64\bin;<repo>\third_party\ffmpeg\bin;' + $env:PATH
+//   $env:PATH = 'C:\Qt\6.10.3\msvc2022_64\bin;<SP_THIRD_PARTY_DIR>\ffmpeg\bin;' + $env:PATH
 //   $env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'
 //   build\win-release\tests\gui_live_test.exe
 //
 // What it does, in one case (the steps depend on each other): a controller on a temp config dir
-// with the bundled adb (third_party/platform-tools-*) and the stock scrcpy-server 3.3.4;
+// with the bundled adb (<SP_THIRD_PARTY_DIR>/platform-tools-*) and the stock scrcpy-server 3.3.4;
 // startup() without the adb server restart (another client may be using that server); Detect;
 // connectTo(<device>, native); Streaming + a presented frame; grabs of the main window and of the
 // tab's VideoView into <build>/Testing/logs/gui_live_window.png and gui_live_tab.png (both must
@@ -74,17 +74,18 @@ constexpr int kStoppedTimeoutMs = 5000;
 constexpr int kShutdownTimeoutMs = 6000;
 constexpr int kAdbTimeoutMs = 5000;
 
-QString repoPath(const char* relative)
+// A file below the SDK downloads (SP_THIRD_PARTY_DIR: <repo>/third_party or $SCRCPY_PRO_THIRD_PARTY).
+QString thirdPartyPath(const char* relative)
 {
-    return QFileInfo(QStringLiteral(TESTS_DIR "/../") + QLatin1String(relative)).absoluteFilePath();
+    return QFileInfo(QStringLiteral(SP_THIRD_PARTY_DIR "/") + QLatin1String(relative)).absoluteFilePath();
 }
 
 QString adbProgram()
 {
 #ifdef Q_OS_WIN
-    return repoPath("third_party/platform-tools-windows/adb.exe");
+    return thirdPartyPath("platform-tools-windows/adb.exe");
 #else
-    return repoPath("third_party/platform-tools-linux/adb");
+    return thirdPartyPath("platform-tools-linux/adb");
 #endif
 }
 
@@ -162,7 +163,7 @@ private slots:
         if (QGuiApplication::platformName() == QLatin1String("offscreen"))
             QSKIP("needs the real windowing platform: run the exe directly with QT_QPA_PLATFORM=windows, not via ctest");
         QVERIFY2(QFileInfo::exists(adbProgram()), qPrintable(adbProgram()));
-        QVERIFY(QFileInfo::exists(repoPath("third_party/scrcpy-server/scrcpy-server-v3.3.4")));
+        QVERIFY(QFileInfo::exists(thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4")));
         QVERIFY(QDir().mkpath(outDir()));
         qApp->setStyleSheet(sp::ui::theme::stylesheet());
         sp::Settings::setLegacyPathForTests(QString());   // never the real launcher's file
@@ -178,7 +179,7 @@ private slots:
         AppController& c = *controller;
         c.setAdbClient(&adb);
         c.settings()->restartAdbOnLaunch = false;
-        c.setServerJarPathForTests(repoPath("third_party/scrcpy-server/scrcpy-server-v3.3.4"));
+        c.setServerJarPathForTests(thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4"));
         sp::SessionOptions options = c.window()->sidebar()->options();
         options.turnScreenOff = false;   // the phone's own screen stays on
         c.window()->sidebar()->setOptions(options);

@@ -39,7 +39,7 @@ public:
     bool start(const QString& fixture, const QStringList& flags)
     {
         m_process.setWorkingDirectory(QStringLiteral(TESTS_DIR));
-        m_process.start(QStringLiteral("python"),
+        m_process.start(QStringLiteral(TESTS_PYTHON),
                         QStringList{QStringLiteral(TESTS_DIR "/fake_scrcpy_server.py"), QStringLiteral("0"), fixture} + flags);
         if (!m_process.waitForStarted(5000))
             return false;

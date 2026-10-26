@@ -75,7 +75,7 @@ struct Harness
     QList<int> exits;
 
     Harness()
-        : adb(std::make_unique<AdbClient>(QStringLiteral("python"), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
+        : adb(std::make_unique<AdbClient>(QStringLiteral(TESTS_PYTHON), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
         , deployer(std::make_unique<ServerDeployer>(adb.get(), kSerial, kJar))
     {
         QObject::connect(deployer.get(), &ServerDeployer::connected, deployer.get(),

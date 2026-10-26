@@ -1,6 +1,8 @@
 #include "sp/Version.h"
 #include "sp/VideoFrame.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QtTest>
 
 extern "C" {
@@ -28,6 +30,20 @@ private slots:
     {
         QVERIFY(avcodec_find_decoder(AV_CODEC_ID_H264) != nullptr);
         QVERIFY(avcodec_find_decoder(AV_CODEC_ID_HEVC) != nullptr);
+    }
+
+    // SP_THIRD_PARTY_DIR (cmake/FindFFmpeg.cmake) resolved to the SDK downloads: <repo>/third_party
+    // in the main checkout, $SCRCPY_PRO_THIRD_PARTY in a git worktree.
+    void third_party_dir_resolved()
+    {
+        const QString dir = QStringLiteral(SP_THIRD_PARTY_DIR);
+#ifndef Q_OS_WIN
+        if (dir.isEmpty())
+            QSKIP("no SP_THIRD_PARTY_DIR: FFmpeg comes from pkg-config");
+#endif
+        QVERIFY2(!dir.isEmpty(), "SP_THIRD_PARTY_DIR is empty");
+        QVERIFY2(QFileInfo(dir).isDir(), qPrintable(dir));
+        QVERIFY2(QFileInfo(QDir(dir).filePath(QStringLiteral("ffmpeg"))).isDir(), qPrintable(dir));
     }
 };
 
