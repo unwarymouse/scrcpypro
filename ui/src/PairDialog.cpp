@@ -131,6 +131,7 @@ void PairDialog::build()
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("statusLabel"));
+    m_status->setTextFormat(Qt::PlainText);   // adb output is never rich text
     m_status->setWordWrap(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);   // adb's error can be copied
     m_status->setMinimumHeight(36);
@@ -235,7 +236,8 @@ void PairDialog::startPair()
     const QStringList args{QStringLiteral("pair"), m_address->text(), m_code->text()};
     setStage(Stage::Pairing);
     setStatus(QStringLiteral("Pairing…"), theme::kTextSec);
-    emit log(QStringLiteral("$ ") + m_adb->displayCommand(args));
+    // The console shows the command with the code masked; adb gets the real one.
+    emit log(QStringLiteral("$ ") + m_adb->displayCommand({args.at(0), args.at(1), QStringLiteral("******")}));
     QPointer<PairDialog> self(this);
     m_adb->run(args, kPairTimeoutMs, [self](const AdbResult& r) {
         if (self)

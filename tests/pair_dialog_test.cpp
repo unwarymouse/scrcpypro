@@ -153,7 +153,7 @@ private slots:
         QCOMPARE(calls, (QStringList{QStringLiteral("pair 192.168.1.50:37123 123456"),
                                      QStringLiteral("connect 192.168.1.50:5555")}));
         QCOMPARE(logged.size(), 2);
-        QCOMPARE(logged.at(0), QStringLiteral("$ adb pair 192.168.1.50:37123 123456"));
+        QCOMPARE(logged.at(0), QStringLiteral("$ adb pair 192.168.1.50:37123 ******"));   // the fake log has the real code
         QCOMPARE(logged.at(1), QStringLiteral("$ adb connect 192.168.1.50:5555"));
 
         closeButton(d)->click();
@@ -176,6 +176,7 @@ private slots:
         QVERIFY(d.pairedEndpoint().isEmpty());
         QVERIFY2(statusLabel(d)->text().contains(QStringLiteral("Wrong password")), qPrintable(statusLabel(d)->text()));
         QVERIFY(statusLabel(d)->styleSheet().contains(QLatin1String(sp::ui::theme::kWarn)));
+        QCOMPARE(statusLabel(d)->textFormat(), Qt::PlainText);   // adb output never renders as rich text
         QCOMPARE(pairButton(d)->text(), QStringLiteral("Pair"));
         QVERIFY(closeButton(d)->isEnabled());
         QCOMPARE(fileLines(m_adbLog), QStringList{QStringLiteral("pair 192.168.1.50:37123 000000")});   // no connect
@@ -288,6 +289,32 @@ private slots:
         QPointer<PairDialog> guard(d);
         closeButton(*d)->click();
         QTRY_VERIFY(guard.isNull());   // WA_DeleteOnClose
+    }
+
+    void pairing_during_detect_runs_detect_again()
+    {
+        QTemporaryDir config;
+        sp::AdbClient adb{QStringLiteral(TESTS_PYTHON), {kFakeAdb}};
+        auto controller = std::make_unique<AppController>(config.path());
+        controller->setAdbClient(&adb);
+        QSignalSpy detected(controller.get(), &AppController::detectFinished);
+        controller->startup();
+        QVERIFY(detected.wait(10000));
+
+        emit controller->window()->sidebar()->pairRequested();
+        auto* d = controller->window()->findChild<PairDialog*>();
+        QVERIFY(d);
+        QFile::remove(m_adbLog);
+        detected.clear();
+        controller->detect();   // a pass is running (its endpoint list does not have the new device)
+        emit d->paired(kEndpoint);
+        QVERIFY(controller->store()->byEndpoint(kEndpoint).has_value());
+
+        QTRY_COMPARE_WITH_TIMEOUT(detected.size(), 2, 20000);   // the running pass, then the re-run
+        QVERIFY(!detected.wait(1500));                           // and only one re-run
+        // Only the re-run knew the new endpoint.
+        QCOMPARE(fileLines(m_adbLog).count(QStringLiteral("connect 192.168.1.50:5555")), 1);
+        d->close();
     }
 
 private:

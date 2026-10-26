@@ -28,7 +28,7 @@ namespace sp::ui {
 //
 // While a command runs the dialog ignores Esc, Cancel and close requests. On success it emits
 // paired("ip:port") and the Cancel button (objectName "ghost") turns into Close. Every adb command
-// line is emitted through log() as "$ adb …". `adb` is not owned and must outlive the dialog.
+// line is emitted through log() as "$ adb …", the pairing code masked as "******". `adb` is not owned and must outlive the dialog.
 class PairDialog : public QDialog {
     Q_OBJECT
 public:

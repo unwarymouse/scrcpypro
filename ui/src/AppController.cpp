@@ -585,7 +585,10 @@ void AppController::onPaired(const QString& endpoint)
         log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
     Toast::show(QStringLiteral("Paired"), QStringLiteral("%1 is paired and connected").arg(endpoint));
     rebuildRows();   // the row shows now even if a Detect pass is already running
-    detect();
+    if (discovery()->isRunning())
+        m_detectAgain = true;   // that pass took its endpoint list before this one was remembered
+    else
+        detect();
 }
 
 // ── detect / rows ────────────────────────────────────────────────────────────
@@ -621,6 +624,10 @@ void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, c
             m_window->setStatus(QStringLiteral("%1 device(s) found").arg(online.size()), QColor(theme::kAccent));
     }
     emit detectFinished();
+    if (m_detectAgain) {
+        m_detectAgain = false;
+        detect();   // Discovery is idle again before it emits finished()
+    }
 }
 
 // Every remembered device (offline ones muted, unreachable endpoints marked) merged with the
