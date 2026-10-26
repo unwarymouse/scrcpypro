@@ -228,6 +228,11 @@ AppController::AppController(const QString& configDir, QObject* parent)
     m_tray = new TrayController(m_window.get(), this);
     m_native = std::make_unique<NativeSessionManager>(m_window.get(), m_fonts.get());
     m_native->setScreenshotDir(m_settings->screenshotDir);
+    m_native->setShowStats(m_settings->showStats);
+    connect(m_native.get(), &NativeSessionManager::showStatsChanged, this, [this](bool on) {
+        m_settings->showStats = on;
+        m_settings->save();
+    });
     connect(m_native.get(), &NativeSessionManager::log, this,
             [this](const QString& line, const QString& prefix, const QColor& color) { log(line, prefix, color); });
     connect(m_native.get(), &NativeSessionManager::firstStreaming, this, &AppController::onNativeStreaming);

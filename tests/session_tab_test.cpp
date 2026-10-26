@@ -10,6 +10,7 @@
 #include "sp/ui/DeviceRow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
+#include "sp/ui/StatsOverlay.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
 #include "sp/ui/VideoView.h"
@@ -23,6 +24,7 @@
 #include <QLabel>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
@@ -30,6 +32,7 @@
 #include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QWindow>
 #include <QtEndian>
 #include <QtTest>
 
@@ -353,6 +356,150 @@ private slots:
             QVERIFY(!retry->isVisible());
             QTRY_VERIFY_WITH_TIMEOUT(rig.session->state() == State::Stopped, 5000);
             QVERIFY(retry->isVisible());
+        }
+    }
+
+    void stats_overlay_format()
+    {
+        using sp::ui::StatsOverlay;
+        ScrcpySession::Stats stats;
+        stats.fps = 29.94;
+        stats.mbps = 1.2149;
+        stats.skippedFrames = 0;
+        stats.size = QSize(488, 1080);
+        QCOMPARE(StatsOverlay::format(stats, 0), QStringLiteral("488x1080 · 29.9 fps · 1.21 Mbps · 0 skipped · attempt 0"));
+        stats.fps = 0;   // a static screen: the encoder legitimately stops
+        stats.mbps = 0;
+        stats.skippedFrames = 7;
+        QCOMPARE(StatsOverlay::format(stats, 2), QStringLiteral("488x1080 · 0.0 fps · 0.00 Mbps · 7 skipped · attempt 2"));
+        QCOMPARE(StatsOverlay::format(ScrcpySession::Stats{}, 0), QStringLiteral("0x0 · 0.0 fps · 0.00 Mbps · 0 skipped · attempt 0"));
+    }
+
+    void stats_overlay_toggle_and_text()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");
+        TabRig rig(quietOptions(), m_port);
+        auto* overlay = child<QLabel>(rig.tab.get(), "statsOverlay");
+        auto* button = child<QToolButton>(rig.tab.get(), "statsButton");
+        QVERIFY(overlay && button);
+        QVERIFY(!overlay->isVisible());   // hidden by default
+        QVERIFY(!button->isChecked());
+        QVERIFY(!rig.tab->showStats());
+        QCOMPARE(overlay->textFormat(), Qt::PlainText);
+        QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QCOMPARE(overlay->focusPolicy(), Qt::NoFocus);
+        QVERIFY(overlay->parentWidget() == rig.tab->view()->parentWidget());   // a sibling, not drawn in GL
+        QVERIFY(!child<QLabel>(rig.tab.get(), "statsLabel"));                   // the toolbar readout is gone
+
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        QSignalSpy toggled(rig.tab.get(), &SessionTab::statsToggled);
+        button->click();
+        QVERIFY(overlay->isVisible());
+        QVERIFY(rig.tab->showStats());
+        QCOMPARE(toggled.count(), 1);
+        QCOMPARE(toggled.first().first().toBool(), true);
+        const QPoint topLeft = overlay->geometry().topLeft() - rig.tab->view()->geometry().topLeft();   // siblings
+        QVERIFY2(topLeft.x() < 20 && topLeft.y() < 20, qPrintable(QStringLiteral("%1,%2").arg(topLeft.x()).arg(topLeft.y())));
+
+        const QRegularExpression re(QStringLiteral("^\\d+x\\d+ · \\d+\\.\\d fps · \\d+\\.\\d+ Mbps · \\d+ skipped · attempt \\d+$"));
+        QTRY_VERIFY2_WITH_TIMEOUT(re.match(overlay->text()).hasMatch() && !overlay->text().startsWith(QStringLiteral("0x0")),
+                                  qPrintable(overlay->text()), 3000);
+        QSignalSpy stats(rig.session.get(), &ScrcpySession::statsChanged);
+        QVERIFY(stats.wait(2000));   // once per second, from statsChanged
+        QCOMPARE(overlay->text(), sp::ui::StatsOverlay::format(rig.session->stats(), rig.session->attempt()));
+        const QSize size = rig.session->stats().size;
+        QVERIFY(overlay->text().startsWith(QStringLiteral("%1x%2 · ").arg(size.width()).arg(size.height())));
+
+        // 0.0 fps is normal (static screen): same look, no alarm colouring.
+        auto* statsOverlay = qobject_cast<sp::ui::StatsOverlay*>(overlay);
+        QVERIFY(statsOverlay);
+        const QString style = overlay->styleSheet();
+        const QPalette palette = overlay->palette();
+        statsOverlay->setStats(ScrcpySession::Stats{0, 0, 0, QSize(488, 1080)}, 0);
+        QCOMPARE(overlay->text(), QStringLiteral("488x1080 · 0.0 fps · 0.00 Mbps · 0 skipped · attempt 0"));
+        QCOMPARE(overlay->styleSheet(), style);
+        QVERIFY(overlay->palette() == palette);
+
+        button->click();
+        QVERIFY(!overlay->isVisible());
+        QVERIFY(!rig.tab->showStats());
+        QCOMPARE(toggled.count(), 2);
+        rig.tab->setShowStats(true);   // programmatic: no statsToggled
+        QVERIFY(overlay->isVisible());
+        QVERIFY(button->isChecked());
+        QCOMPARE(toggled.count(), 2);
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+    }
+
+    void stats_overlay_ignores_mouse()
+    {
+        TabRig rig(quietOptions(), m_port);
+        rig.tab->resize(760, 300);   // the landscape test video fills the height: the overlay lies over video
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        rig.tab->setShowStats(true);
+        auto* overlay = child<QLabel>(rig.tab.get(), "statsOverlay");
+        QVERIFY(overlay && overlay->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!overlay->text().startsWith(QStringLiteral("0x0")), 3000);
+
+        sp::ui::VideoView* view = rig.tab->view();
+        const QRect overlayInView = overlay->geometry().translated(-view->geometry().topLeft());   // siblings
+        const QRect hit = overlayInView & view->displayedVideoRect();   // a press in the black bars is ignored anyway
+        const auto rectText = [](const QRect& r) { return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()); };
+        QVERIFY2(!hit.isEmpty(), qPrintable(QStringLiteral("the overlay (%1) covers no video (%2, view %3)")
+                                                .arg(rectText(overlayInView), rectText(view->displayedVideoRect()), rectText(view->rect()))));
+        const QPoint inView = hit.center();
+        const QPoint inWindow = view->mapTo(rig.tab.get(), inView);
+        QCOMPARE(rig.tab->childAt(inWindow), static_cast<QWidget*>(view));
+
+        QSignalSpy touch(view, &sp::ui::VideoView::touch);
+        QWindow* window = rig.tab->windowHandle();
+        QVERIFY(window);
+        QTest::mousePress(window, Qt::LeftButton, {}, inWindow);   // routed like a real click
+        QTest::mouseRelease(window, Qt::LeftButton, {}, inWindow);
+        QCOMPARE(touch.count(), 2);
+        QCOMPARE(touch.at(0).at(0).value<sp::proto::MotionAction>(), sp::proto::MotionAction::Down);
+        QCOMPARE(touch.at(1).at(0).value<sp::proto::MotionAction>(), sp::proto::MotionAction::Up);
+        QVERIFY(!overlay->hasFocus());
+    }
+
+    void stats_toggle_persists_in_settings()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString settingsPath = QDir(dir.path()).filePath(QStringLiteral("settings.json"));
+        {
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.startAndDetect());
+            QVERIFY(!rig.controller->settings()->showStats);
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QVERIFY(!tab->showStats());
+            child<QToolButton>(tab, "statsButton")->click();
+            QVERIFY(tab->showStats());
+            QVERIFY(rig.controller->settings()->showStats);
+            sp::Settings saved(settingsPath);
+            QVERIFY(saved.load());
+            QVERIFY(saved.showStats);
+        }
+        {   // the next tab (a later run) starts with the overlay shown; turning it off is remembered too
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.controller->settings()->showStats);
+            QVERIFY(rig.startAndDetect());
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QVERIFY(tab->showStats());
+            QVERIFY(child<QToolButton>(tab, "statsButton")->isChecked());
+            QVERIFY(!child<QLabel>(tab, "statsOverlay")->isHidden());
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            child<QToolButton>(tab, "statsButton")->click();
+            QVERIFY(child<QLabel>(tab, "statsOverlay")->isHidden());
+            sp::Settings saved(settingsPath);
+            QVERIFY(saved.load());
+            QVERIFY(!saved.showStats);
         }
     }
 

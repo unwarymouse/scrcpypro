@@ -19,6 +19,7 @@ class QToolButton;
 namespace sp::ui {
 
 class Fonts;
+class StatsOverlay;
 class VideoView;
 
 // One native session's tab page: a toolbar (Home, Back, Recents, Power, Screen on/off, Volume−,
@@ -33,6 +34,7 @@ class VideoView;
 // turns it off. Escape leaves full screen only while capture is off. Entering full screen with
 // capture on shows a 4 s hint on the video ("Ctrl+Alt+Esc releases the keyboard; F11 leaves
 // fullscreen").
+// The Stats toggle shows a StatsOverlay in the video's top-left corner (hidden by default).
 //
 // `session` must outlive the tab (the controller deletes the tab first); `fonts` may be null.
 class SessionTab : public QWidget {
@@ -51,6 +53,10 @@ public:
 
     void setCaptureKeyboard(bool on);   // also the toolbar toggle's state
     bool captureKeyboard() const { return m_capture; }
+
+    // The stats overlay and the toolbar's Stats toggle; no statsToggled() (that is the user's click).
+    void setShowStats(bool on);
+    bool showStats() const;
 
     // The tab dot while streaming (the session colour).
     void setSessionColor(const QColor& color);
@@ -74,6 +80,7 @@ signals:
     void log(const QString& line);
     void fullscreenRequested(bool on);
     void statusChanged(const QString& text, const QColor& dot);
+    void statsToggled(bool on);   // the user clicked the Stats toggle (the app remembers it)
 
 private:
     QWidget* buildToolbar(Fonts* fonts);
@@ -81,7 +88,6 @@ private:
     void wireView();
     void sendKeyPress(qint32 keycode);   // Down + Up
     void onStateChanged(ScrcpySession::State state);
-    void onStats(const ScrcpySession::Stats& stats);
     void updateOverlay();
     void retry();
 
@@ -96,7 +102,7 @@ private:
     QToolButton* m_captureButton = nullptr;
     QToolButton* m_fullscreenButton = nullptr;
     QToolButton* m_statsButton = nullptr;
-    QLabel* m_statsLabel = nullptr;
+    StatsOverlay* m_stats = nullptr;
     QShortcut* m_escape = nullptr;
     QLabel* m_fullscreenHint = nullptr;
     QTimer* m_hintTimer = nullptr;

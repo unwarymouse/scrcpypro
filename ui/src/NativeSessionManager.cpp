@@ -63,6 +63,11 @@ void NativeSessionManager::setScreenshotDir(const QString& dir)
             e->tab->setScreenshotDir(dir);
 }
 
+void NativeSessionManager::setShowStats(bool on)
+{
+    m_showStats = on;
+}
+
 NativeSessionManager::Entry* NativeSessionManager::entry(const QString& serial) const
 {
     const auto it = m_entries.find(serial);
@@ -152,6 +157,11 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     e->tab = tab;
     tab->setSessionColor(color);
     tab->setScreenshotDir(m_screenshotDir);
+    tab->setShowStats(m_showStats);
+    connect(tab, &SessionTab::statsToggled, this, [this](bool on) {
+        m_showStats = on;
+        emit showStatsChanged(on);
+    });
     connect(tab, &SessionTab::log, this, [this, serial, color](const QString& line) { emit log(line, serial, color); });
     connect(tab, &SessionTab::closeRequested, this, [this, serial] { stop(serial); });
     tab->setRetryHandler([this, serial] { retry(serial); });
