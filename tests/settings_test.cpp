@@ -38,6 +38,7 @@ void verifyDefaults(const sp::Settings& s)
     QVERIFY(s.recordDir.isEmpty());
     QVERIFY(s.windowGeometry.isEmpty());
     QVERIFY(s.splitterState.isEmpty());
+    QVERIFY(!s.showStats);
 }
 
 } // namespace
@@ -96,6 +97,7 @@ private slots:
             s.recordDir = "C:/rec";
             s.windowGeometry = geometry;
             s.splitterState = splitter;
+            s.showStats = true;
             QVERIFY(s.save());
             QVERIFY(!QFileInfo::exists(path + ".tmp"));
         }
@@ -120,6 +122,8 @@ private slots:
         QCOMPARE(r.recordDir, QStringLiteral("C:/rec"));
         QCOMPARE(r.windowGeometry, geometry);
         QCOMPARE(r.splitterState, splitter);
+        QVERIFY(r.showStats);
+        QCOMPARE(r.toJson().value(QStringLiteral("showStats")), QJsonValue(true));
 
         sp::Settings fresh(dir.filePath("other.json"));
         fresh.applyJson(r.toJson());
@@ -150,6 +154,7 @@ private slots:
             {"windowGeometry", 5},
             {"splitterState", "!!not base64!!"},
             {"defaultOptions", "not an object"},
+            {"showStats", "yes"},
         });
         verifyDefaults(s);
 

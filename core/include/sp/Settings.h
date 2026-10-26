@@ -31,6 +31,7 @@ public:
     QString logFontFamily = "Consolas"; int logFontSize = 9; QString logFontColor = "#39ff8f"; bool wordWrap = true;
     bool forceWirelessAdb = true, restartAdbOnLaunch = true, minimizeToTray = true;
     QString adbPathOverride, scrcpyPathOverride, screenshotDir, recordDir;
+    bool showStats = false;                      // the session tabs' stats overlay
     QByteArray windowGeometry, splitterState;   // base64 in JSON
 
     QJsonObject toJson() const;

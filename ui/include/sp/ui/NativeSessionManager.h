@@ -44,6 +44,10 @@ public:
 
     void setPortRange(int first, int last);   // every later session (tests: the fake server's port)
     void setScreenshotDir(const QString& dir);   // for every tab, now and later
+    // Whether later tabs open with the stats overlay; a tab's Stats toggle updates it and emits
+    // showStatsChanged() (the controller saves it as Settings::showStats).
+    void setShowStats(bool on);
+    bool showStats() const { return m_showStats; }
 
     // Starts a session for `serial` and adds its tab (made current). Returns false (and logs) when
     // `serverJarPath` is empty or the serial already has a native session.
@@ -69,6 +73,7 @@ signals:
     void firstStreaming(const QString& serial);   // once per session, the first time it streams
     void ended(const QString& serial);            // tab and session removed
     void changed();   // a session was added, removed, streams again or ended in an error (rows, title)
+    void showStatsChanged(bool on);   // the user toggled a tab's stats overlay
 
 private:
     struct Entry;
@@ -84,6 +89,7 @@ private:
     Fonts* m_fonts;
     int m_portFirst = 0, m_portLast = 0;
     QString m_screenshotDir;
+    bool m_showStats = false;
     quint64 m_nextToken = 1;
     std::map<QString, std::unique_ptr<Entry>> m_entries;   // by adb serial
 };

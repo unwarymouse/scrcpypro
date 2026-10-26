@@ -150,6 +150,7 @@ QJsonObject Settings::toJson() const
         {"scrcpyPathOverride", scrcpyPathOverride},
         {"screenshotDir", screenshotDir},
         {"recordDir", recordDir},
+        {"showStats", showStats},
         {"windowGeometry", base64(windowGeometry)},
         {"splitterState", base64(splitterState)},
     };
@@ -175,6 +176,8 @@ void Settings::applyJson(const QJsonObject& o)
     readInto(o, "scrcpyPathOverride", "scrcpy_path_override", scrcpyPathOverride, asString);
     readInto(o, "screenshotDir", "screenshot_dir", screenshotDir, asString);
     readInto(o, "recordDir", "record_dir", recordDir, asString);
+    if (const std::optional<bool> v = asBool(o.value(QLatin1String("showStats"))))   // no legacy key
+        showStats = *v;
     readInto(o, "windowGeometry", "window_geometry", windowGeometry, asBase64);
     readInto(o, "splitterState", "splitter_state", splitterState, asBase64);
     emit changed();

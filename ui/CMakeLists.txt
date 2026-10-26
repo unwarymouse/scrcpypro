@@ -14,6 +14,7 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/SessionTab.h
     include/sp/ui/SettingsDialog.h
     include/sp/ui/Sidebar.h
+    include/sp/ui/StatsOverlay.h
     include/sp/ui/Theme.h
     include/sp/ui/Toast.h
     include/sp/ui/TrayController.h
@@ -31,6 +32,7 @@ add_library(scrcpy_ui STATIC
     src/SessionTab.cpp
     src/SettingsDialog.cpp
     src/Sidebar.cpp
+    src/StatsOverlay.cpp
     src/Theme.cpp
     src/Toast.cpp
     src/TrayController.cpp
