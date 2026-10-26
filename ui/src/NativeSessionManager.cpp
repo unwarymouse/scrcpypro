@@ -76,6 +76,12 @@ NativeSessionManager::NativeSessionManager(MainWindow* window, Fonts* fonts, QOb
     , m_fonts(fonts)
 {
     connect(m_window, &MainWindow::fullscreenToggled, this, &NativeSessionManager::syncFullscreen);
+    // Switching tabs shows that tab's status (a background tab's changes only move its dot).
+    connect(m_window->tabs(), &QTabWidget::currentChanged, this, [this](int index) {
+        auto* tab = qobject_cast<SessionTab*>(m_window->tabs()->widget(index));
+        if (tab && !serialOfTab(tab).isEmpty())
+            m_window->setStatus(tab->statusText(), tab->statusColor());
+    });
     connect(m_window, &MainWindow::detachRequested, this, [this](int index) {
         const QString serial = serialOfTab(m_window->tabs()->widget(index));
         if (!serial.isEmpty())
@@ -240,7 +246,8 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     connect(tab, &SessionTab::detachRequested, this, [this, serial] { detach(serial); });
     connect(tab, &SessionTab::statusChanged, this, [this, tab](const QString& text, const QColor& dot) {
         m_window->setSessionTabDot(tab, dot);
-        m_window->setStatus(text, dot);
+        if (m_window->tabs()->currentWidget() == tab)   // the status bar shows the current tab only
+            m_window->setStatus(text, dot);
     });
     m_entries[serial] = std::move(owned);
 

@@ -273,6 +273,15 @@ AppController::AppController(const QString& configDir, QObject* parent)
 AppController::~AppController()
 {
     m_shuttingDown = m_shutdownDone = true;
+    // In-flight screencaps are our children: reap them instead of letting ~QObject destroy them
+    // while running ("Destroyed while process is still running"). Disconnect first: no callback.
+    for (QProcess* proc : findChildren<QProcess*>(Qt::FindDirectChildrenOnly)) {
+        disconnect(proc, nullptr, this, nullptr);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(2000);
+        }
+    }
     disconnect(m_native.get(), nullptr, this, nullptr);
     m_native.reset();   // deletes the tabs, then stops their sessions (bounded)
     for (auto& [serial, s] : m_sessions) {
@@ -1116,9 +1125,15 @@ void AppController::rememberOnConnect(const QString& serial, const QColor& color
     const bool wireless = SessionOptions::isWirelessSerial(serial);
     const DiscoveredDevice* d = onlineDevice(serial);
     const QString hw = d && !d->hwSerial.isEmpty() ? d->hwSerial : (wireless ? QString() : serial);
-    const bool known = (wireless && m_store->byEndpoint(serial)) || (!hw.isEmpty() && m_store->byId(hw));
-    if (known)
+    std::optional<DeviceRecord> known = wireless ? m_store->byEndpoint(serial) : std::nullopt;
+    if (!known && !hw.isEmpty())
+        known = m_store->byId(hw);
+    if (known) {   // a connect is a sighting too: refresh lastSeen (the store's order follows it)
+        known->lastSeen = QDateTime::currentDateTimeUtc();
+        m_store->upsert(*known);
+        m_store->save();
         return;
+    }
     m_store->remember(wireless ? serial : QString(), hw, d ? d->model : QString(), d ? d->manufacturer : QString(),
                       d ? d->android : QString());
     m_store->save();

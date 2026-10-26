@@ -9,6 +9,7 @@
 #include "sp/ui/Theme.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -18,6 +19,8 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
@@ -413,6 +416,29 @@ private slots:
         QFile f(path);
         QVERIFY(f.open(QIODevice::ReadOnly));
         QCOMPARE(f.readAll(), expected);
+    }
+
+    void screencap_in_flight_is_reaped_on_destruction()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "slowscreencap");   // screencap sleeps 10 s
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+
+        c.saveAdbScreenshot(kPixelEndpoint, dir.filePath(QStringLiteral("shot.png")));
+        const auto screencapRunning = [&c] {
+            const QList<QProcess*> procs = c.findChildren<QProcess*>(Qt::FindDirectChildrenOnly);
+            return std::any_of(procs.cbegin(), procs.cend(), [](QProcess* p) { return p->state() == QProcess::Running; });
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(screencapRunning(), 5000);
+        QElapsedTimer t;
+        t.start();
+        rig.controller.reset();   // "Destroyed while process is still running" would fail (failOnWarning)
+        QVERIFY2(t.elapsed() < 3000, qPrintable(QString::number(t.elapsed())));
     }
 
     void forget_device_saves_store()

@@ -11,13 +11,16 @@ Scenario via env FAKE_ADB_SCENARIO (default "basic"; several combine with commas
   servercrash  `shell CLASSPATH=... app_process ...` prints "[server] ERROR: boom" and exits 1
   slowtunnel   `reverse X Y` / `forward X Y` (not --remove) take 1 s, then succeed
   connectfail  `connect X` prints "failed to connect to 'X': Connection refused" at once, exit 1
+  slowscreencap  `exec-out screencap -p` sleeps 10 s first (exercises reaping a running screencap)
 
 `pair <ip:port> <code>` (any scenario): "Successfully paired to <ip:port> [guid=...]"; code 000000
 prints "Failed: Wrong password or connection was dropped." and exits 1 (like the real adb).
 
 Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces); the append is
 locked, so concurrent fake adbs never lose each other's lines.
-Env FAKE_ADB_DEVICES=usb|both: `devices -l` lists the Pixel over USB only, or over Wi-Fi and USB.
+Env FAKE_ADB_DEVICES=usb|both|two: `devices -l` lists the Pixel over USB only, over Wi-Fi and USB,
+or the Pixel and a second phone (a Pixel 7, hw serial 37011FDJH000A7) both over Wi-Fi; `-s <serial>
+shell getprop ...` answers for the device the serial names.
 Env FAKE_ADB_FORWARD_BUSY=<port>: `forward --no-rebind tcp:<port> ...` fails (adb already forwards that port).
 Env FAKE_SCRCPY_PORT / FAKE_SCRCPY_FLAGS: port and extra flags for fake_scrcpy_server.py, which the
 `app_process` branch runs in this same process (so killing the "adb shell" also kills the server).
@@ -41,6 +44,8 @@ DEVICES_L = (
 # Env FAKE_ADB_DEVICES=usb: the Pixel over USB only; =both: over Wi-Fi and USB (one device, two transports).
 DEVICES_USB = "2B141FDH2004G3         device usb:1-1 product:husky model:Pixel_8_Pro device:husky transport_id:5\n"
 DEVICES_WIFI = "192.168.1.190:5555      device product:husky model:Pixel_8_Pro device:husky transport_id:3\n"
+SECOND_WIFI = "192.168.1.191:5555"
+DEVICES_SECOND = SECOND_WIFI + "      device product:panther model:Pixel_7 device:panther transport_id:4\n"
 MDNS = (
     "List of discovered mdns services\n"
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-connect._tcp\t192.168.1.190:41234\n"
@@ -62,6 +67,13 @@ GETPROP = {
     "ro.product.manufacturer": "Google",
     "ro.build.version.release": "16",
     "ro.serialno": "2B141FDH2004G3",
+}
+# The second phone of FAKE_ADB_DEVICES=two.
+GETPROP_SECOND = {
+    "ro.product.model": "Pixel 7",
+    "ro.product.manufacturer": "Google",
+    "ro.build.version.release": "15",
+    "ro.serialno": "37011FDJH000A7",
 }
 
 
@@ -138,7 +150,9 @@ def main(argv):
 
     scenarios = set(os.environ.get("FAKE_ADB_SCENARIO", "basic").split(","))
     args = list(argv)
+    serial = ""
     if len(args) >= 2 and args[0] == "-s":
+        serial = args[1]
         args = args[2:]
     if not args:
         return out("fake_adb: unhandled", 1, err=True)
@@ -150,6 +164,8 @@ def main(argv):
             return out("List of devices attached\n" + DEVICES_USB)
         if devices == "both":
             return out("List of devices attached\n" + DEVICES_WIFI + DEVICES_USB)
+        if devices == "two":
+            return out("List of devices attached\n" + DEVICES_WIFI + DEVICES_SECOND)
         return out(DEVICES_L)
     if cmd == "connect" and len(args) == 2:
         if "offline" in scenarios:
@@ -162,6 +178,8 @@ def main(argv):
         if args[2] == "000000":
             return out("Failed: Wrong password or connection was dropped.", 1)
         return out("Successfully paired to %s [guid=adb-2B141FDH2004G3-AbCdEf]" % args[1])
+    if serial == SECOND_WIFI and len(args) == 3 and args[:2] == ["shell", "getprop"] and args[2] in GETPROP_SECOND:
+        return out(GETPROP_SECOND[args[2]])
     if args == ["shell", "getprop", "ro.product.model"]:
         return out("Pixel 8 Pro")
     if len(args) == 3 and args[:2] == ["shell", "getprop"] and args[2] in GETPROP:
@@ -201,6 +219,8 @@ def main(argv):
             return 0
         return out(IP_ROUTE)
     if args == ["exec-out", "screencap", "-p"]:
+        if "slowscreencap" in scenarios:
+            time.sleep(10)
         sys.stdout.buffer.write(SCREENCAP_PNG)  # binary: CR/LF bytes must arrive untouched
         sys.stdout.buffer.flush()
         return 0
