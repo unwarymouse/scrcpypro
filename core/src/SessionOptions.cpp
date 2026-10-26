@@ -206,7 +206,10 @@ SessionOptions SessionOptions::fromJson(const QJsonObject& o, const SessionOptio
 
 bool SessionOptions::isWirelessSerial(const QString& serial)
 {
-    static const QRegularExpression re(QStringLiteral(R"(^\d+\.\d+\.\d+\.\d+:\d+$)"));
+    // anchoredPattern (\A...\z): a plain $ also matches before a trailing newline. [0-9], not \d,
+    // which matches any Unicode digit.
+    static const QRegularExpression re(
+        QRegularExpression::anchoredPattern(QStringLiteral(R"([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)")));
     return re.match(serial).hasMatch();
 }
 

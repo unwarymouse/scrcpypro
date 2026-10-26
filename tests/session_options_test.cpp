@@ -1,10 +1,19 @@
 #include "sp/SessionOptions.h"
 
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QtTest>
 
 using sp::SessionOptions;
+
+namespace sp {
+// QCOMPARE(SessionOptions, SessionOptions) prints both sides as compact JSON on a mismatch (found by ADL).
+char* toString(const SessionOptions& o)
+{
+    return QTest::toString(QJsonDocument(o.toJson()).toJson(QJsonDocument::Compact));
+}
+} // namespace sp
 
 class SessionOptionsTest : public QObject
 {
@@ -71,9 +80,17 @@ private slots:
 
     void turn_screen_off_not_a_server_option()
     {
-        SessionOptions o;
-        o.turnScreenOff = true;
-        QVERIFY(!o.toServerArgs(1, false).join(' ').contains(QStringLiteral("screen")));
+        // Client-side only: the server args are identical either way; the CLI gets the flag.
+        SessionOptions on;
+        on.turnScreenOff = true;
+        SessionOptions off;
+        off.turnScreenOff = false;
+        QCOMPARE(on.toServerArgs(1, true), off.toServerArgs(1, true));
+        QCOMPARE(on.toServerArgs(1, false), off.toServerArgs(1, false));
+        QStringList cliOn = on.toScrcpyCliArgs(QStringLiteral("ABC123"), false);
+        const QStringList cliOff = off.toScrcpyCliArgs(QStringLiteral("ABC123"), false);
+        QCOMPARE(cliOn.removeAll(QStringLiteral("--turn-screen-off")), qsizetype(1));
+        QCOMPARE(cliOn, cliOff);
     }
 
     void clipboard_autosync_off()
@@ -346,6 +363,10 @@ private slots:
         QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("adb-ABC123-xyz._adb-tls-connect._tcp")));
         QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("x192.168.1.5:5555")));
         QVERIFY(!SessionOptions::isWirelessSerial(QString()));
+        // Anchored: PCRE's $ would also match before a trailing newline; \d would match non-ASCII digits.
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:5555\n")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:5555\r\n")));
+        QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:555\u0665")));   // Arabic-Indic 5
     }
 };
 
