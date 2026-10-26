@@ -23,6 +23,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -35,6 +36,7 @@ using State = ScrcpySession::State;
 namespace {
 
 constexpr float kScrollNotchFraction = 16.0f;   // one wheel notch = 1/16 (ControlMessage.h)
+constexpr int kFullscreenHintMs = 4000;
 
 QString toolbarStyle()
 {
@@ -109,6 +111,19 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
     buttons->addStretch(1);
     ov->addLayout(buttons);
     grid->addWidget(m_overlay, 0, 0, Qt::AlignCenter);
+
+    m_fullscreenHint = new QLabel(QStringLiteral("Ctrl+Alt+Esc releases the keyboard; F11 leaves fullscreen"), area);
+    m_fullscreenHint->setObjectName(QStringLiteral("fullscreenHint"));
+    m_fullscreenHint->setStyleSheet(QStringLiteral("QLabel { color: %1; background: rgba(14, 17, 23, 220); border: 1px solid %2;"
+                                                   " border-radius: 6px; padding: 6px 12px; }")
+                                        .arg(QLatin1String(theme::kTextPri), QLatin1String(theme::kBorder)));
+    m_fullscreenHint->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_fullscreenHint->hide();
+    grid->addWidget(m_fullscreenHint, 0, 0, Qt::AlignTop | Qt::AlignHCenter);
+    m_hintTimer = new QTimer(this);
+    m_hintTimer->setSingleShot(true);
+    m_hintTimer->setInterval(kFullscreenHintMs);
+    connect(m_hintTimer, &QTimer::timeout, m_fullscreenHint, &QWidget::hide);
     v->addWidget(area, 1);
 
     connect(m_retryButton, &QPushButton::clicked, this, &SessionTab::retry);
@@ -289,6 +304,14 @@ void SessionTab::setFullscreen(bool on)
     m_escape->setEnabled(on);
     if (on)
         m_view->setFocus(Qt::OtherFocusReason);
+    if (on && m_capture) {   // F11 and Escape go to the device now: say how to get out
+        m_fullscreenHint->show();
+        m_fullscreenHint->raise();
+        m_hintTimer->start();
+    } else {
+        m_hintTimer->stop();
+        m_fullscreenHint->hide();
+    }
     emit fullscreenRequested(on);
 }
 
@@ -400,9 +423,16 @@ void SessionTab::updateOverlay()
     m_overlay->setVisible(state != State::Streaming);
 }
 
+void SessionTab::setRetryHandler(std::function<void()> handler)
+{
+    m_retryHandler = std::move(handler);
+}
+
 void SessionTab::retry()
 {
-    if (m_session)
+    if (m_retryHandler)
+        m_retryHandler();
+    else if (m_session)
         m_session->start();   // from Stopped; Deploying clears the error
 }
 

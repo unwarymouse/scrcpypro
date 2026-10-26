@@ -27,6 +27,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTcpServer>
+#include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtEndian>
@@ -66,6 +67,17 @@ quint16 freePort()
     if (!probe.listen(QHostAddress::LocalHost, 0))
         return 0;
     return probe.serverPort();
+}
+
+// Lines of the fake adb's invocation log that are exactly `adb connect <endpoint>`.
+int adbConnectCount(const QString& logPath, const QString& endpoint)
+{
+    QFile f(logPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return 0;
+    const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const QString wanted = QStringLiteral("connect ") + endpoint;
+    return int(std::count_if(lines.cbegin(), lines.cend(), [&](const QString& l) { return l.trimmed() == wanted; }));
 }
 
 QByteArray readBytes(const QString& path)
@@ -215,6 +227,7 @@ private slots:
         QVERIFY(m_port != 0);
         qputenv("FAKE_SCRCPY_PORT", QByteArray::number(m_port));
         qunsetenv("FAKE_SCRCPY_FLAGS");
+        qunsetenv("FAKE_ADB_LOG");
     }
 
     void cleanup()
@@ -222,6 +235,7 @@ private slots:
         qunsetenv("FAKE_ADB_SCENARIO");
         qunsetenv("FAKE_SCRCPY_PORT");
         qunsetenv("FAKE_SCRCPY_FLAGS");
+        qunsetenv("FAKE_ADB_LOG");
     }
 
     void tab_translates_touch_to_control_bytes()
@@ -326,6 +340,30 @@ private slots:
         }
     }
 
+    void tab_translates_scroll_to_control_bytes()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("scroll-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--dump-control \"%1\"").arg(dump).toLocal8Bit());
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        sp::ui::VideoView* view = rig.tab->view();
+        const QPointF center = QPointF(view->rect().center());
+        QWheelEvent wheel(center, view->mapToGlobal(center), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);   // one notch away from the user
+        QApplication::sendEvent(view, &wheel);
+
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump).size(), 21, 3000);
+        QTest::qWait(200);
+        const QByteArray bytes = readBytes(dump);
+        QCOMPARE(bytes.size(), 21);
+        QCOMPARE(quint8(bytes[0]), quint8(sp::proto::ControlType::InjectScroll));
+        QCOMPARE(qFromBigEndian<qint16>(bytes.constData() + 13), qint16(0));        // hscroll
+        QCOMPARE(qFromBigEndian<qint16>(bytes.constData() + 15), qint16(0x0800));   // vscroll: 1 notch / 16
+        QCOMPARE(qFromBigEndian<qint32>(bytes.constData() + 17), qint32(0));        // buttons
+    }
+
     void screenshot_writes_png()
     {
         TabRig rig(quietOptions(), m_port);
@@ -424,6 +462,9 @@ private slots:
         QVERIFY(w->isFullscreenMode());
         QVERIFY(tab->isFullscreen());
         QVERIFY(!toolbar->isVisible());
+        auto* hint = child<QLabel>(tab, "fullscreenHint");   // capture is on: how to get out
+        QVERIFY(hint && hint->isVisible());
+        QCOMPARE(hint->text(), QStringLiteral("Ctrl+Alt+Esc releases the keyboard; F11 leaves fullscreen"));
         QVERIFY(!w->sidebar()->isVisible());
         QVERIFY(!rig.tabs()->tabBar()->isVisible());
         QTest::keyClick(view, Qt::Key_Escape);   // captured: the device gets it
@@ -435,6 +476,7 @@ private slots:
         QTest::keyClick(view, Qt::Key_Escape);
         QVERIFY(!w->isFullscreenMode());
         QVERIFY(!tab->isFullscreen());
+        QVERIFY(!hint->isVisible());
         QVERIFY(toolbar->isVisible());
         QVERIFY(w->sidebar()->isVisible());
         QVERIFY(rig.tabs()->tabBar()->isVisible());
@@ -442,6 +484,7 @@ private slots:
         QTest::keyClick(view, Qt::Key_F11);   // window-wide again with capture off; the tab follows
         QVERIFY(w->isFullscreenMode());
         QVERIFY(tab->isFullscreen());
+        QVERIFY(!hint->isVisible());   // capture off: Escape and F11 already work
         QTest::keyClick(view, Qt::Key_F11);
         QVERIFY(!w->isFullscreenMode());
         QVERIFY(toolbar->isVisible());
@@ -470,6 +513,83 @@ private slots:
         QVERIFY(!c.hasSession(kSerial));
         QCOMPARE(rig.tabs()->count(), 1);
         QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void wireless_reconnect_and_retry_run_adb_connect_again()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        {   // the server dies: Reconnecting runs `adb connect` again before the next deploy
+            qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.startAndDetect());
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            const int first = adbConnectCount(adbLog, kSerial);
+            QCOMPARE(first, 1);   // open()
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Reconnecting, qPrintable(rig.console()), 8000);
+            QTRY_VERIFY_WITH_TIMEOUT(adbConnectCount(adbLog, kSerial) == first + 1, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(rig.console().count(QStringLiteral("adb connect %1 → connected to").arg(kSerial)), 2, 3000);
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            qunsetenv("FAKE_SCRCPY_FLAGS");
+        }
+        QFile::remove(adbLog);
+        {   // a failed first deploy: the row is no longer "connected", the tab stays; Retry connects again
+            qputenv("FAKE_ADB_SCENARIO", "pushfail");
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.startAndDetect());
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+            QTRY_VERIFY(rig.row(kSerial) && !rig.row(kSerial)->connected);
+            QCOMPARE(rig.tabs()->count(), 2);
+            QVERIFY(rig.controller->hasSession(kSerial));
+            QCOMPARE(adbConnectCount(adbLog, kSerial), 1);
+
+            QSignalSpy states(tab->session(), &ScrcpySession::stateChanged);
+            child<QPushButton>(tab, "retryButton")->click();
+            QCOMPARE(states.count(), 0);   // waits for its adb connect first
+            QTRY_COMPARE_WITH_TIMEOUT(adbConnectCount(adbLog, kSerial), 2, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!states.isEmpty(), 3000);   // then started again
+            QCOMPARE(states.first().first().value<State>(), State::Deploying);
+            QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+            QCOMPARE(rig.console().count(QStringLiteral("adb connect %1 → ").arg(kSerial)), 2);
+        }
+    }
+
+    void native_recording_warns_and_mirrors_unrecorded()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        bool asked = false;
+        c.setRecordPathPicker([&](const QString&) {
+            asked = true;
+            return QString();
+        });
+        QVERIFY(rig.startAndDetect());
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.recordEnabled = true;
+        c.window()->sidebar()->setOptions(options);
+
+        c.connectTo(kSerial, false);
+        QVERIFY2(rig.console().contains(QStringLiteral(
+                     "WARNING: Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'")),
+                 qPrintable(rig.console()));
+        QVERIFY(!asked);   // no file is picked for a recording that will not happen
+        QCOMPARE(rig.tabs()->count(), 2);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QVERIFY(!tab->session()->options().recordEnabled);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
     }
 
     void second_connect_same_serial_rejected()

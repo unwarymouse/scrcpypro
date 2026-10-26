@@ -106,8 +106,10 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
     connect(ctrlW, &QShortcut::activated, this, &MainWindow::closeCurrentTab);
 
     if (m_settings) {
-        if (!m_settings->windowGeometry.isEmpty())
+        if (!m_settings->windowGeometry.isEmpty()) {
             restoreGeometry(m_settings->windowGeometry);   // Qt keeps it on a visible screen
+            m_fullscreen = isFullScreen();   // saved in full screen: F11 must leave it, not be a no-op
+        }
         if (!m_settings->splitterState.isEmpty())
             m_splitter->restoreState(m_settings->splitterState);
     }

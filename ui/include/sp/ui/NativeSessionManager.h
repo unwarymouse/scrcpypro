@@ -30,6 +30,8 @@ class SessionTab;
 //   open()  -> (wireless: `adb connect`) -> session start -> tab in the main window
 //   stop()  -> user stop (no reconnect); the tab and the session go once the session is Stopped
 //   a terminal error keeps the tab, showing "Error: …" with Retry (start again) and Close (stop()).
+//   Wireless devices get `adb connect` again on every Reconnecting and before a Retry, like the
+//   external path's every attempt.
 //
 // Tab state (dot colour, header status) follows the session; full screen is shared with the main
 // window (F11, the tab's Fullscreen button, Escape). Session output goes to the console under the
@@ -59,19 +61,21 @@ public:
 
     void stop(const QString& serial);   // user stop: no reconnect; tab + session removed when Stopped
     void stopAll();                     // shutdown: stop() every session
-    void retry(const QString& serial);  // start a Stopped (errored) session again and show its tab
+    // Start a Stopped (errored) session again (wireless: after `adb connect`) and show its tab.
+    void retry(const QString& serial);
 
 signals:
     void log(const QString& line, const QString& prefix, const QColor& color);
     void firstStreaming(const QString& serial);   // once per session, the first time it streams
     void ended(const QString& serial);            // tab and session removed
-    void changed();                               // a session was added or removed (rows, title)
+    void changed();   // a session was added, removed, streams again or ended in an error (rows, title)
 
 private:
     struct Entry;
 
     Entry* entry(const QString& serial) const;
     void startSession(const QString& serial);
+    void adbConnect(const QString& serial, int timeoutMs, std::function<void()> then);
     void onStateChanged(const QString& serial);
     void remove(const QString& serial);
     void syncFullscreen();

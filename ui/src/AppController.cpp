@@ -208,6 +208,10 @@ AppController::AppController(const QString& configDir, QObject* parent)
     connect(m_native.get(), &NativeSessionManager::log, this,
             [this](const QString& line, const QString& prefix, const QColor& color) { log(line, prefix, color); });
     connect(m_native.get(), &NativeSessionManager::firstStreaming, this, &AppController::onNativeStreaming);
+    connect(m_native.get(), &NativeSessionManager::changed, this, [this] {
+        updateTitle();
+        rebuildRows();
+    });
     connect(m_native.get(), &NativeSessionManager::ended, this, [this](const QString& serial) {
         afterSessionEnded(SessionOptions::isWirelessSerial(serial) ? serial.section(QLatin1Char(':'), 0, 0) : serial);
     });
@@ -569,7 +573,8 @@ void AppController::rebuildRows()
     const auto markSession = [this](SidebarDevice& d, const QStringList& serials) {
         for (const QString& serial : serials) {
             if (!serial.isEmpty() && m_native->has(serial)) {
-                d.connected = true;
+                // A tab that ended in an error stays open for Retry, but the device is not connected.
+                d.connected = m_native->session(serial)->state() != ScrcpySession::State::Stopped;
                 d.sessionColor = m_native->color(serial);
                 return;
             }
@@ -787,7 +792,15 @@ void AppController::logDeviceInfo(const QString& serial, const QColor& color)
 void AppController::connectNative(const QString& idOrEndpoint, const QString& serial)
 {
     const QString jar = m_serverJarForTests.isEmpty() ? bundledServerPath() : m_serverJarForTests;
-    const SessionOptions options = optionsFor(idOrEndpoint, serial);
+    SessionOptions options = optionsFor(idOrEndpoint, serial);
+    if (options.recordEnabled) {
+        // The tab mirrors without recording rather than pretend it records.
+        const QString text = QStringLiteral("Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'");
+        log(QStringLiteral("WARNING: %1. Connecting %2 without recording.").arg(text, serial));
+        if (!m_shuttingDown)
+            Toast::show(QStringLiteral("Not recording"), text);
+        options.recordEnabled = false;
+    }
     const QStringList colors = theme::sessionColors();
     const QColor color(colors.at(m_colorIndex % colors.size()));
     if (!m_native->open(adb(), serial, options, jar, nativeTitle(idOrEndpoint, serial), color))

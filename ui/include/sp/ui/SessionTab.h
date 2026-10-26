@@ -13,6 +13,7 @@ class QFrame;
 class QLabel;
 class QPushButton;
 class QShortcut;
+class QTimer;
 class QToolButton;
 
 namespace sp::ui {
@@ -29,7 +30,9 @@ class VideoView;
 // and scrolls droppable, moves coalesced per pointer); toolbar buttons never take focus, so the
 // view keeps the keyboard. Keyboard capture is on by default (application shortcuts such as F11
 // and Ctrl+W reach the device while the view has focus); the toolbar toggle or Ctrl+Alt+Esc
-// turns it off. Escape leaves full screen only while capture is off.
+// turns it off. Escape leaves full screen only while capture is off. Entering full screen with
+// capture on shows a 4 s hint on the video ("Ctrl+Alt+Esc releases the keyboard; F11 leaves
+// fullscreen").
 //
 // `session` must outlive the tab (the controller deletes the tab first); `fonts` may be null.
 class SessionTab : public QWidget {
@@ -58,6 +61,8 @@ public:
     void setScreenshotDir(const QString& dir);
     // Asks for the file (`suggested` = default path); "" cancels. Default: a QFileDialog.
     void setScreenshotPathPicker(std::function<QString(const QString& suggested)> picker);
+    // What the overlay's Retry does. Default: session()->start().
+    void setRetryHandler(std::function<void()> handler);
 
 public slots:
     // "<screenshotDir>/screenshot-<serial>-<stamp>.png" via the picker, Decoder::toImage of the
@@ -93,6 +98,8 @@ private:
     QToolButton* m_statsButton = nullptr;
     QLabel* m_statsLabel = nullptr;
     QShortcut* m_escape = nullptr;
+    QLabel* m_fullscreenHint = nullptr;
+    QTimer* m_hintTimer = nullptr;
 
     QColor m_sessionColor;
     QString m_error;   // the last errorOccurred() reason, cleared when the session starts again
@@ -101,6 +108,7 @@ private:
     bool m_screenOn = true;
     QString m_screenshotDir;
     std::function<QString(const QString&)> m_screenshotPicker;
+    std::function<void()> m_retryHandler;
 };
 
 } // namespace sp::ui
