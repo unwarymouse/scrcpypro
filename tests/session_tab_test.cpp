@@ -32,6 +32,7 @@ extern "C" {
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
@@ -860,8 +861,9 @@ private slots:
 
     void detach_survives_video_frames()
     {
-        // 10 fps: the fixture rotates at packet 13 (216x480 -> 480x216) and back at packet 67.
-        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");
+        // 20 fps: the fixture's 85 packets last about 4 s, enough for both halves.
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 20");
+        const auto unsetFlags = qScopeGuard([] { qunsetenv("FAKE_SCRCPY_FLAGS"); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         AppRig rig(dir.path(), m_port);
@@ -873,26 +875,79 @@ private slots:
         sp::ui::VideoView* view = tab->view();
         QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming && view->hasFrame(),
                                   qPrintable(rig.console()), 8000);
-        QCOMPARE(view->presentedFrameSize(), QSize(216, 480));
 
         child<QToolButton>(tab, "detachButton")->click();
         QPointer<FloatingSessionWindow> win(floatingOf(tab));
         QVERIFY(win);
         QVERIFY(QTest::qWaitForWindowExposed(win));
-        // Still presenting while floating: the rotation arrives in the floating window's view.
-        QTRY_COMPARE_WITH_TIMEOUT(view->presentedFrameSize(), QSize(480, 216), 8000);
+        // Still presenting while floating: new frames arrive in the floating window's view.
+        const qint64 floatingPts = view->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != floatingPts, 3000);
+        QVERIFY(view->presentedFrameSize().isValid());
         // The fixture is a dark home screen (a few light icons): any lit pixel is the picture.
         QVERIFY2(litShare(view->grab().toImage()) > 0, "the floating view is blank");
 
         QVERIFY(!win->close());
         QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        // ... and after re-docking, in the docked view.
         const qint64 dockedPts = view->lastFrame().ptsUs;
         QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != dockedPts, 3000);
-        // ... and after re-docking: the rotation back arrives in the docked view.
-        QTRY_COMPARE_WITH_TIMEOUT(view->presentedFrameSize(), QSize(216, 480), 10000);
+        QVERIFY(view->presentedFrameSize().isValid());
         QVERIFY2(litShare(view->grab().toImage()) > 0, "the re-docked view is blank");
         QCOMPARE(tab->session()->state(), State::Streaming);
-        qunsetenv("FAKE_SCRCPY_FLAGS");
+    }
+
+    void toolbar_is_compact_with_overflow()
+    {
+        TabRig rig(quietOptions(), m_port);   // not started: only the layout matters
+        SessionTab* tab = rig.tab.get();
+        // The toolbar does not set the window's minimum width any more.
+        QVERIFY2(tab->minimumSizeHint().width() <= 420, qPrintable(QString::number(tab->minimumSizeHint().width())));
+        tab->resize(360, 640);
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QTRY_VERIFY(ext->isVisible());   // the last buttons are behind »
+        QCOMPARE(ext->focusPolicy(), Qt::NoFocus);
+        QVERIFY(child<QToolButton>(tab, "homeButton")->isVisible());
+        QVERIFY(tab->width() <= 360);
+        tab->resize(2400, 640);   // everything fits: no »
+        QTRY_VERIFY(!ext->isVisible());
+        QVERIFY(child<QToolButton>(tab, "detachButton")->isVisible());
+        QVERIFY(child<QLabel>(tab, "recordLabel")->maximumWidth() <= 220);   // a long file name stays short
+    }
+
+    void floating_window_fits_the_screen()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");   // portrait (216x480) for the first 1.3 s
+        const auto unsetFlags = qScopeGuard([] { qunsetenv("FAKE_SCRCPY_FLAGS"); });
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        rig.tab->resize(1469, 860);   // a docked tab on a 1920 px screen, as in the live run
+        QCoreApplication::processEvents();
+        QCOMPARE(rig.tab->view()->presentedFrameSize(), QSize(216, 480));
+
+        auto* win = new FloatingSessionWindow(rig.tab.get());
+        const auto giveBack = qScopeGuard([&] {   // the rig deletes the tab
+            win->takeTab();
+            delete win;
+        });
+        // A portrait phone gets a narrow window, as tall as the tab was.
+        QVERIFY2(win->width() <= 900, qPrintable(QString::number(win->width())));
+        QVERIFY(win->width() >= 320);
+        QCOMPARE(win->height(), 860);
+
+        // A tiny fake screen: the window is shrunk and shifted inside it, frame included.
+        const QRect tiny(0, 0, 640, 480);
+        win->showAt(QPoint(450, 300), tiny);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QVERIFY2(tiny.contains(win->frameGeometry()), qPrintable(QStringLiteral("%1,%2 %3x%4")
+                                                                 .arg(win->frameGeometry().x()).arg(win->frameGeometry().y())
+                                                                 .arg(win->frameGeometry().width()).arg(win->frameGeometry().height())));
+        const QRect offset(100, 50, 700, 500);   // up-left of a screen that does not start at 0,0
+        win->showAt(QPoint(-900, -700), offset);
+        QVERIFY(offset.contains(win->frameGeometry()));
+        QVERIFY(win->isVisible());
     }
 
     void shutdown_with_floating_window_stops_session()

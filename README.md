@@ -27,7 +27,8 @@ Linux build is described below but has not been built or run yet.
   ADB apply to external windows only (in-app tabs use the device's current transport). AV1 is
   external-only too.
 - **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
-  on/off, Vol −, Vol +, Rotate, Screenshot, Record, Capture keys, Fullscreen, Stats, Detach) above the video, which
+  on/off, Vol −, Vol +, Rotate, Shot, Record, Keys, Full, Stats, Detach; tooltips explain each, and
+  in a narrow window the last ones move behind ») above the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
   Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows
@@ -50,7 +51,7 @@ Linux build is described below but has not been built or run yet.
   | Ctrl+V | pastes the PC clipboard on the device |
 
   With clipboard sync on, text copied on the device lands on the PC clipboard.
-- **Screenshots:** the tab's Screenshot button saves the last decoded frame as a PNG. Files go to
+- **Screenshots:** the tab's Shot (screenshot) button saves the last decoded frame as a PNG. Files go to
   the Screenshots folder from Settings, or to Pictures if none is set, and a save dialog asks for
   the name.
 - **Console tab:** every adb command, server line and state change, coloured per session.
@@ -72,7 +73,7 @@ Linux build is described below but has not been built or run yet.
 | Esc | Leave full screen (only while keyboard capture is off) |
 
 Keyboard capture is **on** by default. While the video has focus, every key goes to the device,
-including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Capture keys* toggle first, then the
+including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Keys* toggle first, then the
 application shortcuts work again. When you enter full screen with capture on, a hint shows for
 4 s.
 

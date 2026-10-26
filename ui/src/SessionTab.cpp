@@ -15,18 +15,23 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFileDialog>
+#include <QFont>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QKeySequence>
 #include <QLabel>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -40,6 +45,7 @@ namespace {
 
 constexpr float kScrollNotchFraction = 16.0f;   // one wheel notch = 1/16 (ControlMessage.h)
 constexpr int kFullscreenHintMs = 4000;
+constexpr int kRecordLabelMaxWidth = 220;   // a long file name must not widen the toolbar
 constexpr const char* kRecordRed = "#da3633";
 const QString kRecordIdleText = QStringLiteral("Record");
 const QString kRecordActiveText = QStringLiteral("\u23FA REC");
@@ -52,6 +58,8 @@ QString toolbarStyle()
 {
     return QStringLiteral(
                "QFrame#sessionToolbar { background: %1; border-bottom: 1px solid %2; }"
+               "QToolBar#sessionButtons { background: transparent; border: none; spacing: 5px; padding: 0px; }"
+               "QToolButton#qt_toolbar_ext_button { padding: 0px; border: none; }"
                "QToolButton { background: transparent; border: 1px solid %2; border-radius: 4px;"
                "  padding: 3px 8px; color: %3; }"
                "QToolButton:hover { background: %2; color: %4; }"
@@ -61,6 +69,23 @@ QString toolbarStyle()
         .arg(QLatin1String(theme::kBgPanel), QLatin1String(theme::kBorder), QLatin1String(theme::kTextSec),
              QLatin1String(theme::kTextPri), QLatin1String(theme::kSelected), QLatin1String(theme::kAccent),
              QLatin1String(kRecordRed));
+}
+
+// The toolbar's » button: the style's own arrow is dark on the dark theme. 12 px wide, the
+// style's toolbar extension extent, so it is drawn unscaled.
+QIcon overflowIcon()
+{
+    QPixmap pm(12, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::TextAntialiasing);
+    QFont font = p.font();
+    font.setPixelSize(16);
+    font.setBold(true);
+    p.setFont(font);
+    p.setPen(QColor(theme::kTextPri));
+    p.drawText(QRect(0, 0, 12, 18), Qt::AlignCenter, QStringLiteral("\u00BB"));
+    return QIcon(pm);
 }
 
 QString overlayStyle()
@@ -191,7 +216,7 @@ SessionTab::~SessionTab()
         m_session->detachSurface();
 }
 
-QToolButton* SessionTab::addButton(QWidget* bar, const char* objectName, const QString& text, const QString& tip)
+QToolButton* SessionTab::addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip)
 {
     auto* b = new QToolButton(bar);
     b->setObjectName(QLatin1String(objectName));
@@ -199,7 +224,7 @@ QToolButton* SessionTab::addButton(QWidget* bar, const char* objectName, const Q
     b->setToolTip(tip);
     b->setFocusPolicy(Qt::NoFocus);   // the view keeps the keyboard
     b->setAutoRaise(false);
-    bar->layout()->addWidget(b);
+    bar->addWidget(b);
     return b;
 }
 
@@ -211,37 +236,49 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     auto* h = new QHBoxLayout(bar);
     h->setContentsMargins(8, 5, 8, 5);
     h->setSpacing(5);
+    // The buttons overflow behind » instead of setting the window's minimum width.
+    auto* buttons = new QToolBar(bar);
+    buttons->setObjectName(QStringLiteral("sessionButtons"));
+    buttons->setMovable(false);
+    buttons->setFloatable(false);
+    buttons->setFocusPolicy(Qt::NoFocus);
+    h->addWidget(buttons, 1);
 
-    QToolButton* home = addButton(bar, "homeButton", QStringLiteral("Home"), QStringLiteral("Home"));
-    QToolButton* back = addButton(bar, "backButton", QStringLiteral("Back"), QStringLiteral("Back"));
-    QToolButton* recents = addButton(bar, "recentsButton", QStringLiteral("Recents"), QStringLiteral("Recent apps"));
-    QToolButton* power = addButton(bar, "powerButton", QStringLiteral("Power"), QStringLiteral("Power key"));
-    m_screenButton = addButton(bar, "screenButton", QStringLiteral("Screen"),
+    QToolButton* home = addButton(buttons, "homeButton", QStringLiteral("Home"), QStringLiteral("Home"));
+    QToolButton* back = addButton(buttons, "backButton", QStringLiteral("Back"), QStringLiteral("Back"));
+    QToolButton* recents = addButton(buttons, "recentsButton", QStringLiteral("Recents"), QStringLiteral("Recent apps"));
+    QToolButton* power = addButton(buttons, "powerButton", QStringLiteral("Power"), QStringLiteral("Power key"));
+    m_screenButton = addButton(buttons, "screenButton", QStringLiteral("Screen"),
                                QStringLiteral("Device screen on/off (mirroring continues)"));
     m_screenButton->setCheckable(true);
     m_screenButton->setChecked(m_screenOn);
-    QToolButton* volDown = addButton(bar, "volumeDownButton", QStringLiteral("Vol −"), QStringLiteral("Volume down"));
-    QToolButton* volUp = addButton(bar, "volumeUpButton", QStringLiteral("Vol +"), QStringLiteral("Volume up"));
-    QToolButton* rotate = addButton(bar, "rotateButton", QStringLiteral("Rotate"), QStringLiteral("Rotate the device"));
-    QToolButton* shot = addButton(bar, "screenshotButton", QStringLiteral("Screenshot"),
+    QToolButton* volDown = addButton(buttons, "volumeDownButton", QStringLiteral("Vol −"), QStringLiteral("Volume down"));
+    QToolButton* volUp = addButton(buttons, "volumeUpButton", QStringLiteral("Vol +"), QStringLiteral("Volume up"));
+    QToolButton* rotate = addButton(buttons, "rotateButton", QStringLiteral("Rotate"), QStringLiteral("Rotate the device"));
+    QToolButton* shot = addButton(buttons, "screenshotButton", QStringLiteral("Shot"),
                                   QStringLiteral("Save the current frame as PNG"));
-    m_recordButton = addButton(bar, "recordButton", kRecordIdleText,
+    m_recordButton = addButton(buttons, "recordButton", kRecordIdleText,
                                QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"));
     m_recordButton->setCheckable(true);
-    m_captureButton = addButton(bar, "captureButton", QStringLiteral("Capture keys"),
+    m_captureButton = addButton(buttons, "captureButton", QStringLiteral("Keys"),
                                 QStringLiteral("Send every key, application shortcuts included, to the device while the "
                                                "video has focus (Ctrl+Alt+Esc turns it off)"));
     m_captureButton->setCheckable(true);
     m_captureButton->setChecked(m_capture);
-    m_fullscreenButton = addButton(bar, "fullscreenButton", QStringLiteral("Fullscreen"),
+    m_fullscreenButton = addButton(buttons, "fullscreenButton", QStringLiteral("Full"),
                                    QStringLiteral("Full screen (F11 or Esc to leave while key capture is off)"));
-    m_statsButton = addButton(bar, "statsButton", QStringLiteral("Stats"),
+    m_statsButton = addButton(buttons, "statsButton", QStringLiteral("Stats"),
                               QStringLiteral("Show resolution, fps, bitrate and skipped frames over the video"));
     m_statsButton->setCheckable(true);
-    m_detachButton = addButton(bar, "detachButton", kDetachText, kDetachTip);
-    h->addStretch(1);
+    m_detachButton = addButton(buttons, "detachButton", kDetachText, kDetachTip);
+    for (QToolButton* ext : buttons->findChildren<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"))) {
+        ext->setFocusPolicy(Qt::NoFocus);   // the » button: the view keeps the keyboard too
+        ext->setIcon(overflowIcon());
+        ext->setToolTip(QStringLiteral("More buttons"));
+    }
     m_recordLabel = new QLabel(bar);
     m_recordLabel->setObjectName(QStringLiteral("recordLabel"));
+    m_recordLabel->setMaximumWidth(kRecordLabelMaxWidth);
     m_recordLabel->setVisible(false);
     h->addWidget(m_recordLabel);
 

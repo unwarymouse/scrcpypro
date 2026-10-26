@@ -14,6 +14,7 @@ class QLabel;
 class QPushButton;
 class QShortcut;
 class QTimer;
+class QToolBar;
 class QToolButton;
 
 namespace sp::ui {
@@ -40,6 +41,10 @@ class VideoView;
 // extension) / stopRecording(). While recording the button reads "⏺ REC" in red and a red
 // "REC <file name>" label sits next to the stats (also in statusText()); recordingFailed() becomes
 // an "ERROR: …" console line and a Toast.
+//
+// The buttons sit in a QToolBar with short labels (tooltips say the rest): when the tab is
+// narrower than the row, the last ones move behind the toolbar's » extension button, so the
+// toolbar never dictates the window's minimum width.
 //
 // Detach ("⇱ Detach") emits detachRequested(); while the tab sits in its own window
 // (setFloating(true)) the same button reads "⇲ Dock" and emits dockRequested(). The owner moves
@@ -105,7 +110,7 @@ signals:
 
 private:
     QWidget* buildToolbar(Fonts* fonts);
-    QToolButton* addButton(QWidget* bar, const char* objectName, const QString& text, const QString& tip);
+    QToolButton* addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip);
     void wireView();
     void sendKeyPress(qint32 keycode);   // Down + Up
     void onStateChanged(ScrcpySession::State state);

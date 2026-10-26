@@ -8,6 +8,8 @@
 #include "sp/ui/VideoView.h"
 #include "sp/video/Recorder.h"
 
+#include <QGuiApplication>
+#include <QScreen>
 #include <QTabWidget>
 #include <QTimer>
 
@@ -26,7 +28,7 @@ struct NativeSessionManager::Entry {
     quint64 token = 0;             // tells this entry from a later one on the same serial
     QPointer<AdbClient> adb;
     std::unique_ptr<ScrcpySession> session;
-    QPointer<SessionTab> tab;      // a page of the main window's tab widget; deleted by remove()
+    QPointer<SessionTab> tab;      // a tab page, or a floating window's central widget; deleted by remove()
     QPointer<FloatingSessionWindow> floating;   // the tab's window while detached; deleted by remove() / dock()
     QString title;                 // the tab's title (re-dock)
     QString recordPath;            // recorded from the first packet ("" = no recording asked for)
@@ -399,9 +401,12 @@ void NativeSessionManager::detach(const QString& serial)
     e->floating = window;
     tab->setFloating(true);
     connect(window, &FloatingSessionWindow::dockRequested, this, [this, serial] { dock(serial); });
-    if (shown)
-        window->move(at);   // where the video was
-    window->show();
+    // Where the video was, kept on that screen.
+    const QPoint topLeft = shown ? at : m_window->frameGeometry().topLeft() + QPoint(40, 40);
+    QScreen* screen = QGuiApplication::screenAt(topLeft);
+    if (!screen)
+        screen = m_window->screen();
+    window->showAt(topLeft, screen ? screen->availableGeometry() : QRect());
     window->raise();
     window->activateWindow();
     tab->view()->setFocus(Qt::OtherFocusReason);
@@ -423,6 +428,8 @@ void NativeSessionManager::dock(const QString& serial)
     tab->setFloating(false);
     m_window->insertSessionTab(1, tab, e->title, tab->statusColor());
     tab->setFullscreen(m_window->isFullscreenMode());
+    m_window->raise();
+    m_window->activateWindow();
     tab->view()->setFocus(Qt::OtherFocusReason);
 }
 

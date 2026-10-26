@@ -3,16 +3,34 @@
 #include "sp/session/ScrcpySession.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/Theme.h"
+#include "sp/ui/VideoView.h"
 
 #include <QCloseEvent>
 #include <QKeySequence>
 #include <QShortcut>
+
+#include <algorithm>
 
 namespace sp::ui {
 
 namespace {
 
 const QSize kMinimumSize(320, 360);
+constexpr int kMinInitialWidth = 560;   // room for the first toolbar buttons
+constexpr int kMaxInitialWidthNoVideo = 900;
+
+// The tab's height; the width the video needs at the view's height, within the limits above.
+QSize initialSize(SessionTab* tab)
+{
+    QSize size = tab->size();
+    const QSize video = tab->view()->presentedFrameSize();
+    const int viewHeight = tab->view()->height();
+    int width = std::min(size.width(), kMaxInitialWidthNoVideo);
+    if (video.width() > 0 && video.height() > 0 && viewHeight > 0)
+        width = std::min(size.width(), std::max(kMinInitialWidth, viewHeight * video.width() / video.height()));
+    size.setWidth(width);
+    return size.expandedTo(kMinimumSize);
+}
 
 } // namespace
 
@@ -26,10 +44,10 @@ FloatingSessionWindow::FloatingSessionWindow(SessionTab* tab, QWidget* parent)
     setWindowTitle(QStringLiteral("%1 — scrcpy pro").arg(device));
     setWindowIcon(theme::appIcon());
 
-    const QSize size = tab->size();   // what it had in the main window, before the reparent
+    const QSize size = initialSize(tab);   // from its size in the main window, before the reparent
     setCentralWidget(tab);
     tab->show();   // a page taken out of a QTabWidget is hidden explicitly
-    resize(size.expandedTo(kMinimumSize));
+    resize(size);
 
     connect(tab, &SessionTab::dockRequested, this, &FloatingSessionWindow::dockRequested);
     connect(tab, &SessionTab::fullscreenRequested, this, &FloatingSessionWindow::setFullscreenMode);
@@ -51,6 +69,29 @@ SessionTab* FloatingSessionWindow::takeTab()
     tab->setParent(nullptr);
     m_tab = nullptr;
     return tab;
+}
+
+void FloatingSessionWindow::showAt(const QPoint& topLeft, const QRect& available)
+{
+    move(topLeft);
+    fitInto(available);
+    show();
+    fitInto(available);   // the window manager's frame is known now
+}
+
+void FloatingSessionWindow::fitInto(const QRect& available)
+{
+    if (!available.isValid())
+        return;
+    const QSize margins = frameGeometry().size() - size();
+    const QSize capped = size().boundedTo(available.size() - margins);
+    if (capped != size())
+        resize(capped);
+    const QRect frame = frameGeometry();
+    const int x = std::clamp(frame.left(), available.left(), std::max(available.left(), available.right() + 1 - frame.width()));
+    const int y = std::clamp(frame.top(), available.top(), std::max(available.top(), available.bottom() + 1 - frame.height()));
+    if (QPoint(x, y) != frame.topLeft())
+        move(x, y);
 }
 
 void FloatingSessionWindow::closeEvent(QCloseEvent* event)
