@@ -1,0 +1,606 @@
+#include "sp/session/ScrcpySession.h"
+
+#include "sp/IVideoSurface.h"
+#include "sp/adb/AdbClient.h"
+#include "sp/protocol/ControlMessage.h"
+#include "sp/protocol/FrameHeader.h"
+#include "sp/session/ControlWriter.h"
+#include "sp/session/DeviceMessageReader.h"
+#include "sp/session/ServerDeployer.h"
+#include "sp/video/Decoder.h"
+#include "sp/video/FrameMailbox.h"
+#include "sp/video/VideoStreamReader.h"
+
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
+#include <QMetaEnum>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QThread>
+
+#include <atomic>
+#include <utility>
+
+namespace sp {
+
+namespace {
+
+QString stateName(ScrcpySession::State s)
+{
+    return QString::fromLatin1(QMetaEnum::fromType<ScrcpySession::State>().valueToKey(int(s)));
+}
+
+} // namespace
+
+// One connection: the R/D/C/X threads, their workers and the mailbox. Created in onConnected(),
+// deleted by releasePipeline() only after every thread has been joined (or leaked if one hangs).
+struct ScrcpySession::Pipeline
+{
+    quint64 generation = 0;
+    QThread* r = nullptr;
+    QThread* d = nullptr;
+    QThread* c = nullptr;
+    QThread* x = nullptr;
+    VideoStreamReader* reader = nullptr;           // lives on R
+    QObject* decodeContext = nullptr;              // lives on D (with the stats timer); deleted there at D's end
+    ControlWriter* writer = nullptr;               // lives on C; owns the control socket X reads from
+    DeviceMessageReader* deviceReader = nullptr;   // lives on X
+    FrameMailbox mailbox;
+    int threadCount = 0;
+    int finishedCount = 0;    // QThread::finished seen on the GUI thread
+    bool inputEnabled = false;   // GUI thread
+    std::atomic<bool> discard{false};   // set at teardown: D stops decoding queued packets
+
+    // D posts to the session only through post(); an orphaned pipeline (destructor timeout) has
+    // the outlet cleared under the mutex, so a late post can never reach a destroyed session.
+    QMutex outletMutex;
+    ScrcpySession* outlet = nullptr;
+
+    template <class F>
+    void post(F&& f)
+    {
+        QMutexLocker lock(&outletMutex);
+        if (outlet)
+            QMetaObject::invokeMethod(outlet, std::forward<F>(f), Qt::QueuedConnection);
+    }
+
+    // D thread only.
+    Decoder decoder;
+    bool decoderOpen = false;
+    QSize frameSize;
+    int decodeErrors = 0;
+    quint64 frames = 0;
+    quint64 statFrames = 0;
+    quint64 statBytes = 0;
+    int statSkipped = 0;
+    QElapsedTimer statClock;
+
+    QList<QThread*> threads() const
+    {
+        QList<QThread*> list;
+        for (QThread* t : {d, c, x, r})
+            if (t)
+                list << t;
+        return list;
+    }
+
+    // Only after every thread has been joined. X reads the writer's socket: X goes first.
+    ~Pipeline()
+    {
+        delete deviceReader;
+        delete writer;   // closes the control socket
+        delete reader;   // closes the video socket
+        for (QThread* t : threads())
+            delete t;
+    }
+};
+
+ScrcpySession::ScrcpySession(AdbClient* adb, QString serial, SessionOptions options, QString serverJarPath,
+                             QObject* parent)
+    : QObject(parent)
+    , m_adb(adb)
+    , m_serial(std::move(serial))
+    , m_options(std::move(options))
+    , m_jarPath(std::move(serverJarPath))
+    , m_deployer(std::make_unique<ServerDeployer>(adb, m_serial, m_jarPath))
+{
+    qRegisterMetaType<sp::ScrcpySession::State>();
+    qRegisterMetaType<sp::ScrcpySession::Stats>();
+
+    connect(m_deployer.get(), &ServerDeployer::log, this, &ScrcpySession::log);
+    connect(m_deployer.get(), &ServerDeployer::serverOutput, this, &ScrcpySession::log);
+    connect(m_deployer.get(), &ServerDeployer::connected, this, [this](ServerSockets& s) { onConnected(s); },
+            Qt::DirectConnection);
+    connect(m_deployer.get(), &ServerDeployer::failed, this, &ScrcpySession::onDeployFailed);
+    connect(m_deployer.get(), &ServerDeployer::serverExited, this, &ScrcpySession::onServerExited);
+
+    m_reconnectTimer.setSingleShot(true);
+    m_reconnectTimer.setInterval(kReconnectDelayMs);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, [this] {
+        if (m_state == State::Reconnecting && !m_userStopped)
+            deploy();
+    });
+    m_joinTimer.setSingleShot(true);
+    m_joinTimer.setInterval(kJoinTimeoutMs);
+    connect(&m_joinTimer, &QTimer::timeout, this, [this] {
+        emit log(QStringLiteral("threads did not finish within %1 ms").arg(kJoinTimeoutMs));
+        finishTeardown();
+    });
+    m_stableTimer.setSingleShot(true);
+    m_stableTimer.setInterval(kStableStreamMs);
+    connect(&m_stableTimer, &QTimer::timeout, this, [this] { m_attempt = 0; });
+}
+
+ScrcpySession::~ScrcpySession()
+{
+    m_userStopped = true;
+    m_reconnectTimer.stop();
+    m_joinTimer.stop();
+    m_stableTimer.stop();
+    if (m_pipeline) {
+        Pipeline& p = *m_pipeline;
+        p.inputEnabled = false;
+        p.discard = true;
+        if (p.writer)
+            p.writer->stop();
+        if (p.deviceReader)
+            p.deviceReader->stop();
+        p.reader->stop();
+        p.d->quit();
+        releasePipeline();
+    }
+    m_surface = nullptr;
+    disconnect(m_deployer.get(), nullptr, this, nullptr);
+    m_deployer->stop();
+}
+
+void ScrcpySession::start()
+{
+    if (m_state != State::Idle && m_state != State::Stopped)
+        return;
+    m_userStopped = false;
+    m_reconnectAfterTeardown = false;
+    m_attempt = 0;
+    deploy();
+}
+
+void ScrcpySession::stop()
+{
+    if (m_state == State::Idle || m_state == State::Stopping || m_state == State::Stopped)
+        return;
+    m_userStopped = true;
+    m_reconnectAfterTeardown = false;
+    m_reconnectTimer.stop();
+    m_stableTimer.stop();
+    setState(State::Stopping);
+    if (m_pipeline) {
+        if (!m_tearingDown)
+            beginTeardown();
+        return;   // afterTeardown() reports Stopped
+    }
+    // Deploying or waiting to reconnect: no threads, only the deployer (synchronous, bounded).
+    m_deployer->stop();
+    QTimer::singleShot(0, this, [this] {
+        if (m_state == State::Stopping && !m_pipeline)
+            setState(State::Stopped);
+    });
+}
+
+void ScrcpySession::setPortRange(int first, int last)
+{
+    m_deployer->setPortRange(first, last);
+}
+
+ScrcpySession::State ScrcpySession::state() const { return m_state; }
+QString ScrcpySession::serial() const { return m_serial; }
+QString ScrcpySession::deviceName() const { return m_deviceName; }
+QSize ScrcpySession::videoSize() const { return m_videoSize; }
+SessionOptions ScrcpySession::options() const { return m_options; }
+int ScrcpySession::attempt() const { return m_attempt; }
+ScrcpySession::Stats ScrcpySession::stats() const { return m_stats; }
+VideoFrame ScrcpySession::lastFrame() const { return m_lastFrame; }
+
+void ScrcpySession::attachSurface(IVideoSurface* surface)
+{
+    m_surface = surface;
+    if (!m_surface)
+        return;
+    if (m_pipeline)
+        if (std::optional<VideoFrame> f = m_pipeline->mailbox.take())
+            m_lastFrame = std::move(*f);
+    if (m_lastFrame.isValid())
+        m_surface->present(m_lastFrame);
+}
+
+void ScrcpySession::detachSurface()
+{
+    m_surface = nullptr;
+}
+
+void ScrcpySession::presentLatest()
+{
+    if (!m_pipeline)
+        return;
+    std::optional<VideoFrame> f = m_pipeline->mailbox.take();
+    if (!f)
+        return;
+    m_lastFrame = std::move(*f);
+    if (m_surface)
+        m_surface->present(m_lastFrame);
+}
+
+void ScrcpySession::sendControl(const QByteArray& msg, bool droppable, quint64 coalesceKey)
+{
+    if (!m_pipeline || !m_pipeline->writer || !m_pipeline->inputEnabled)
+        return;
+    m_pipeline->writer->enqueue(msg, droppable, coalesceKey);
+}
+
+void ScrcpySession::requestKeyFrame()
+{
+    sendControl(proto::resetVideo());
+}
+
+void ScrcpySession::setDisplayPower(bool on)
+{
+    sendControl(proto::setDisplayPower(on));
+}
+
+void ScrcpySession::sendClipboardAndPaste(const QString& text)
+{
+    constexpr qint32 kKeyV = proto::akey::A + ('V' - 'A');
+    constexpr qint32 kCtrl = proto::ameta::CtrlOn | proto::ameta::CtrlLeftOn;
+    sendControl(proto::setClipboard(0, false, text));
+    sendControl(proto::injectKeycode(proto::KeyAction::Down, kKeyV, 0, kCtrl));
+    sendControl(proto::injectKeycode(proto::KeyAction::Up, kKeyV, 0, kCtrl));
+}
+
+void ScrcpySession::setState(State s)
+{
+    if (m_state == s)
+        return;
+    m_state = s;
+    emit log(QStringLiteral("state: %1").arg(stateName(s)));
+    emit stateChanged(s);
+}
+
+void ScrcpySession::deploy()
+{
+    setState(State::Deploying);
+    m_deployer->start(m_options);
+}
+
+void ScrcpySession::onConnected(ServerSockets& sockets)
+{
+    if (m_state != State::Deploying || m_userStopped || m_pipeline)
+        return;   // the sockets close when the deployer's copy goes away
+    if (sockets.deviceName != m_deviceName) {
+        m_deviceName = sockets.deviceName;
+        emit deviceNameChanged(m_deviceName);
+    }
+    setState(State::Connecting);
+
+    auto pipeline = std::make_unique<Pipeline>();
+    Pipeline* p = pipeline.get();
+    p->generation = ++m_generation;
+    p->outlet = this;
+    const quint64 gen = p->generation;
+
+    // R: the video socket.
+    p->reader = new VideoStreamReader(std::move(sockets.video));
+    p->r = new QThread(this);
+    p->r->setObjectName(QStringLiteral("R"));
+    p->reader->moveToThread(p->r);
+    connect(p->r, &QThread::started, p->reader, &VideoStreamReader::run);
+    connect(p->reader, &VideoStreamReader::finished, p->r, &QThread::quit, Qt::DirectConnection);
+    connect(p->reader, &VideoStreamReader::finished, this,
+            [this, gen](bool error, const QString& reason) { onStreamEnded(gen, error, reason); }, Qt::QueuedConnection);
+
+    // D: its event loop is the packet queue.
+    p->d = new QThread(this);
+    p->d->setObjectName(QStringLiteral("D"));
+    p->decodeContext = new QObject;
+    auto* statsTimer = new QTimer(p->decodeContext);
+    statsTimer->setInterval(kStatsIntervalMs);
+    p->decodeContext->moveToThread(p->d);   // with its child timer
+    connect(p->d, &QThread::started, statsTimer, [p, statsTimer] {
+        p->statClock.start();
+        statsTimer->start();
+    });
+    connect(p->d, &QThread::finished, p->decodeContext, &QObject::deleteLater);
+    connect(p->reader, &VideoStreamReader::finished, p->d, &QThread::quit, Qt::DirectConnection);
+
+    connect(p->reader, &VideoStreamReader::codecMeta, p->decodeContext, [this, p, gen](proto::CodecMeta meta) {
+        const QSize size(int(meta.width), int(meta.height));
+        p->post([this, gen, size, codec = meta.codecId] {
+            emit log(QStringLiteral("video: %1 %2x%3").arg(proto::codecName(codec)).arg(size.width()).arg(size.height()));
+            onCodecMeta(gen, size);
+        });
+        QString error;
+        p->decoderOpen = p->decoder.open(meta.codecId, size, &error);
+        if (!p->decoderOpen)
+            p->post([this, gen, error] { onDecoderFailed(gen, error); });
+    }, Qt::QueuedConnection);
+
+    connect(p->reader, &VideoStreamReader::packet, p->decodeContext, [this, p, gen](const proto::Packet& packet) {
+        if (p->discard.load() || !p->decoderOpen)
+            return;
+        const auto onFrame = [this, p, gen](const VideoFrame& frame) {
+            ++p->frames;
+            if (frame.size() != p->frameSize) {
+                p->frameSize = frame.size();
+                p->post([this, gen, size = p->frameSize] { onFrameSize(gen, size); });
+            }
+            if (p->mailbox.push(frame))   // only when the GUI is not already scheduled
+                p->post([this, gen] { onFrameWake(gen); });
+        };
+        QString error;
+        if (p->decoder.decode(packet, onFrame, &error)) {
+            p->decodeErrors = 0;
+            return;
+        }
+        const bool reset = ++p->decodeErrors >= kMaxDecodeErrors;
+        if (reset) {
+            p->decodeErrors = 0;
+            p->decoder.flush();
+            if (p->writer)
+                p->writer->enqueue(proto::resetVideo(), false);   // thread-safe
+        }
+        p->post([this, gen, error, reset] {
+            if (gen != m_generation)
+                return;
+            emit log(QStringLiteral("decode error: %1").arg(error));
+            if (reset)
+                emit log(QStringLiteral("decoder flushed after %1 errors, key frame requested").arg(kMaxDecodeErrors));
+        });
+    }, Qt::QueuedConnection);
+
+    connect(statsTimer, &QTimer::timeout, p->decodeContext, [this, p, gen] {
+        const qint64 ms = p->statClock.restart();
+        if (ms <= 0)
+            return;
+        const quint64 bytes = p->reader->bytesReceived();
+        const int skipped = p->mailbox.skipped();
+        Stats st;
+        st.fps = double(p->frames - p->statFrames) * 1000.0 / double(ms);
+        st.mbps = double(bytes - p->statBytes) * 8.0 / (double(ms) * 1000.0);
+        st.skippedFrames = skipped - p->statSkipped;
+        st.size = p->frameSize;
+        p->statFrames = p->frames;
+        p->statBytes = bytes;
+        p->statSkipped = skipped;
+        p->post([this, gen, st] { onStats(gen, st); });
+    });
+
+    // C and X: the control socket (closed in view-only mode).
+    if (!m_options.viewOnly && sockets.control.isOpen()) {
+        p->writer = new ControlWriter(std::move(sockets.control));
+        p->c = new QThread(this);
+        p->c->setObjectName(QStringLiteral("C"));
+        p->writer->moveToThread(p->c);
+        connect(p->c, &QThread::started, p->writer, &ControlWriter::run);
+        connect(p->writer, &ControlWriter::finished, p->c, &QThread::quit, Qt::DirectConnection);
+        connect(p->writer, &ControlWriter::finished, this, [this](bool error) {
+            if (error && !m_tearingDown)
+                emit log(QStringLiteral("control: send failed"));
+        }, Qt::QueuedConnection);
+
+        p->deviceReader = new DeviceMessageReader(p->writer->socket());
+        p->x = new QThread(this);
+        p->x->setObjectName(QStringLiteral("X"));
+        p->deviceReader->moveToThread(p->x);
+        connect(p->x, &QThread::started, p->deviceReader, &DeviceMessageReader::run);
+        connect(p->deviceReader, &DeviceMessageReader::finished, p->x, &QThread::quit, Qt::DirectConnection);
+        connect(p->deviceReader, &DeviceMessageReader::finished, this, [this](bool error) {
+            if (error && !m_tearingDown)
+                emit log(QStringLiteral("device messages: read failed"));
+        }, Qt::QueuedConnection);
+        connect(p->deviceReader, &DeviceMessageReader::clipboard, this, [this, gen](const QString& text) {
+            if (gen == m_generation)
+                emit clipboardReceived(text);
+        }, Qt::QueuedConnection);
+    }
+
+    const QList<QThread*> threads = p->threads();
+    p->threadCount = int(threads.size());
+    for (QThread* t : threads)
+        connect(t, &QThread::finished, this, [this, gen] { onThreadFinished(gen); }, Qt::QueuedConnection);
+
+    m_pipeline = std::move(pipeline);
+    // D first: R may finish (and quit D) at once, and a quit() before start() would be lost.
+    p->d->start();
+    if (p->c) {
+        p->c->start();
+        p->x->start();
+    }
+    p->r->start();
+    p->inputEnabled = true;
+
+    if (m_options.turnScreenOff)
+        setDisplayPower(false);   // PROTO §E.11, client-side --turn-screen-off
+}
+
+void ScrcpySession::onDeployFailed(const QString& reason)
+{
+    emit log(QStringLiteral("deploy failed: %1").arg(reason));
+    if (m_userStopped || m_state != State::Deploying)
+        return;
+    if (m_attempt > 0) {   // a failed reconnect attempt: try the next one, if any
+        if (m_options.autoReconnect && m_attempt < kMaxReconnectAttempts) {
+            scheduleReconnect();
+            return;
+        }
+        endTerminally(QStringLiteral("reconnect failed after %1 attempts: %2").arg(m_attempt).arg(reason));
+        return;
+    }
+    endTerminally(reason);
+}
+
+void ScrcpySession::onServerExited(int exitCode)
+{
+    emit log(QStringLiteral("server exited with code %1").arg(exitCode));
+    onStreamEnded(m_generation, true, QStringLiteral("server exited with code %1").arg(exitCode));
+}
+
+void ScrcpySession::onStreamEnded(quint64 generation, bool error, const QString& reason)
+{
+    if (generation != m_generation || !m_pipeline || m_tearingDown || m_userStopped)
+        return;   // a user stop (R ends "stopped"), or the second report of the same end
+    emit log(QStringLiteral("stream ended: %1").arg(reason));
+    m_stableTimer.stop();
+    if (m_options.autoReconnect && m_attempt < kMaxReconnectAttempts)
+        scheduleReconnect();
+    else
+        endTerminally(error ? reason : QStringLiteral("connection closed"));
+}
+
+void ScrcpySession::scheduleReconnect()
+{
+    ++m_attempt;
+    setState(State::Reconnecting);
+    emit log(QStringLiteral("reconnecting in %1 s (attempt %2/%3)")
+                 .arg(kReconnectDelayMs / 1000)
+                 .arg(m_attempt)
+                 .arg(kMaxReconnectAttempts));
+    if (m_pipeline) {
+        m_reconnectAfterTeardown = true;
+        beginTeardown();   // afterTeardown() starts the delay
+    } else {
+        m_deployer->stop();
+        m_reconnectTimer.start();
+    }
+}
+
+void ScrcpySession::endTerminally(const QString& reason)
+{
+    emit log(QStringLiteral("error: %1").arg(reason));
+    emit errorOccurred(reason);
+    stop();
+}
+
+void ScrcpySession::beginTeardown()
+{
+    Pipeline& p = *m_pipeline;
+    m_tearingDown = true;
+    p.inputEnabled = false;   // 1. no more input
+    p.discard = true;
+    if (p.writer)
+        p.writer->stop();      // 2. control.shutdown(): wakes C (and X on the same socket)
+    if (p.deviceReader)
+        p.deviceReader->stop();
+    p.reader->stop();          //    video.shutdown(): wakes R, whose finished() also quits D
+    p.d->quit();
+    // 3. wait for every thread's finished(), bounded.
+    if (p.finishedCount >= p.threadCount) {
+        const quint64 gen = p.generation;
+        QTimer::singleShot(0, this, [this, gen] {
+            if (m_pipeline && m_pipeline->generation == gen)
+                finishTeardown();
+        });
+    } else {
+        m_joinTimer.start();
+    }
+}
+
+void ScrcpySession::onThreadFinished(quint64 generation)
+{
+    if (!m_pipeline || m_pipeline->generation != generation)
+        return;
+    ++m_pipeline->finishedCount;
+    if (m_tearingDown && m_pipeline->finishedCount >= m_pipeline->threadCount)
+        finishTeardown();
+}
+
+void ScrcpySession::finishTeardown()
+{
+    if (!m_tearingDown || !m_pipeline)
+        return;
+    m_joinTimer.stop();
+    releasePipeline();   // 4. joined -> mailbox and workers (sockets) gone
+    m_tearingDown = false;
+    afterTeardown();
+}
+
+void ScrcpySession::releasePipeline()
+{
+    Pipeline* p = m_pipeline.get();
+    // Every thread has normally reported finished() already, so these waits return at once;
+    // otherwise (destructor, join timeout) they bound the whole join to kJoinTimeoutMs.
+    QDeadlineTimer deadline(kJoinTimeoutMs);
+    bool joined = true;
+    for (QThread* t : p->threads())
+        joined = t->wait(deadline) && joined;
+    if (joined) {
+        m_pipeline.reset();
+        return;
+    }
+    // A thread is stuck: never destroy what it may still touch. Cut it off from the session
+    // and leak the pipeline (it cannot reach the session any more).
+    emit log(QStringLiteral("a session thread is stuck; leaking it"));
+    {
+        QMutexLocker lock(&p->outletMutex);
+        p->outlet = nullptr;
+    }
+    for (QObject* o : std::initializer_list<QObject*>{p->reader, p->writer, p->deviceReader})
+        if (o)
+            disconnect(o, nullptr, this, nullptr);
+    for (QThread* t : p->threads()) {
+        disconnect(t, nullptr, this, nullptr);
+        t->setParent(nullptr);
+    }
+    (void)m_pipeline.release();
+}
+
+void ScrcpySession::afterTeardown()
+{
+    m_deployer->stop();   // 5. the sockets are closed: the server exits within the grace period
+    if (!m_userStopped && m_reconnectAfterTeardown) {
+        m_reconnectAfterTeardown = false;
+        m_reconnectTimer.start();
+        return;
+    }
+    m_reconnectAfterTeardown = false;
+    setState(State::Stopped);
+}
+
+void ScrcpySession::onCodecMeta(quint64 generation, QSize size)
+{
+    onFrameSize(generation, size);
+}
+
+void ScrcpySession::onFrameSize(quint64 generation, QSize size)
+{
+    if (generation != m_generation || !size.isValid() || size == m_videoSize)
+        return;
+    m_videoSize = size;
+    emit videoSizeChanged(size);
+}
+
+void ScrcpySession::onFrameWake(quint64 generation)
+{
+    if (generation != m_generation || m_tearingDown)
+        return;
+    if (m_state == State::Connecting) {
+        setState(State::Streaming);
+        m_stableTimer.start();
+    }
+    emit frameReady();
+    presentLatest();
+}
+
+void ScrcpySession::onStats(quint64 generation, const Stats& stats)
+{
+    if (generation != m_generation || m_tearingDown)
+        return;
+    m_stats = stats;
+    emit statsChanged(stats);
+}
+
+void ScrcpySession::onDecoderFailed(quint64 generation, const QString& reason)
+{
+    if (generation != m_generation || m_tearingDown || m_userStopped)
+        return;
+    endTerminally(QStringLiteral("decoder: %1").arg(reason));
+}
+
+} // namespace sp
