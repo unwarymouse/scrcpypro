@@ -16,6 +16,12 @@
 #include <memory>
 #include <optional>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#else
+#include <fcntl.h>
+#endif
+
 using sp::net::Socket;
 
 namespace {
@@ -40,6 +46,20 @@ bool waitFinished(const QFuture<T>& future, int timeoutMs)
         QThread::msleep(5);
     }
     return true;
+}
+
+// True when a child process would inherit this native descriptor.
+bool inheritable(int fd)
+{
+#ifdef Q_OS_WIN
+    DWORD flags = 0;
+    if (!::GetHandleInformation(reinterpret_cast<HANDLE>(qintptr(fd)), &flags))
+        return true;   // unknown: treat as the unsafe answer
+    return (flags & HANDLE_FLAG_INHERIT) != 0;
+#else
+    const int flags = ::fcntl(fd, F_GETFD);
+    return flags == -1 || (flags & FD_CLOEXEC) == 0;
+#endif
 }
 
 // A QTcpServer peer plus a connected sp::net::Socket client.
@@ -326,6 +346,44 @@ private slots:
         listener.shutdown();
         QVERIFY2(waitFinished(f, 1000), "shutdown() did not wake the accept while a child process runs");
         QVERIFY(!f.result());
+    }
+
+    // Every path that produces a descriptor marks it non-inheritable: listen, connect, accept (the
+    // accept branch) and fromFd (adopted descriptors).
+    void every_descriptor_is_non_inheritable()
+    {
+        const quint16 port = freePort();
+        QVERIFY(port != 0);
+        Socket listener;
+        auto guard = qScopeGuard([&] { listener.shutdown(); listener.close(); });
+        QVERIFY(listener.listen(QStringLiteral("127.0.0.1"), port, 4));
+        QVERIFY(!inheritable(listener.fd()));
+        Socket client;
+        QVERIFY(client.connect(QStringLiteral("127.0.0.1"), port, 2000));
+        QVERIFY(!inheritable(client.fd()));
+        std::optional<Socket> accepted = listener.accept(2000);
+        QVERIFY(accepted.has_value());
+        QVERIFY(!inheritable(accepted->fd()));
+
+        // Qt's own descriptors are inheritable on POSIX (no CLOEXEC on accept) and may be on Windows;
+        // make one inheritable explicitly so the test proves fromFd clears it.
+        RawServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QTcpSocket peer;
+        peer.connectToHost(QHostAddress::LocalHost, server.serverPort());
+        QVERIFY(peer.waitForConnected(2000));
+        QVERIFY(server.waitForNewConnection(2000));
+        const int raw = int(server.descriptor);
+#ifdef Q_OS_WIN
+        QVERIFY(::SetHandleInformation(reinterpret_cast<HANDLE>(qintptr(raw)), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
+#else
+        QVERIFY(::fcntl(raw, F_SETFD, ::fcntl(raw, F_GETFD) & ~FD_CLOEXEC) == 0);
+#endif
+        QVERIFY(inheritable(raw));
+        Socket adopted = Socket::fromFd(raw);
+        QVERIFY(adopted.isOpen());
+        QVERIFY(!inheritable(adopted.fd()));
+        peer.abort();
     }
 
     // The controller pattern: one thread only recvSome()s, another only sendAll()s, on one socket.
