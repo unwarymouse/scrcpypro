@@ -11,6 +11,7 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/KeyMap.h
     include/sp/ui/MainWindow.h
     include/sp/ui/NativeSessionManager.h
+    include/sp/ui/PairDialog.h
     include/sp/ui/SessionTab.h
     include/sp/ui/SettingsDialog.h
     include/sp/ui/Sidebar.h
@@ -28,6 +29,7 @@ add_library(scrcpy_ui STATIC
     src/KeyMap.cpp
     src/MainWindow.cpp
     src/NativeSessionManager.cpp
+    src/PairDialog.cpp
     src/SessionTab.cpp
     src/SettingsDialog.cpp
     src/Sidebar.cpp

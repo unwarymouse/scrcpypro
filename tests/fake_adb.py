@@ -7,6 +7,10 @@ Scenario via env FAKE_ADB_SCENARIO (default "basic"):
   pushfail     `push ...` prints "adb: error: failed to copy" and exits 1
   servercrash  `shell CLASSPATH=... app_process ...` prints "[server] ERROR: boom" and exits 1
   slowtunnel   `reverse X Y` / `forward X Y` (not --remove) take 1 s, then succeed
+  connectfail  `connect X` prints "failed to connect to 'X': Connection refused" at once, exit 1
+
+`pair <ip:port> <code>` (any scenario): "Successfully paired to <ip:port> [guid=...]"; code 000000
+prints "Failed: Wrong password or connection was dropped." and exits 1 (like the real adb).
 
 Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces); the append is
 locked, so concurrent fake adbs never lose each other's lines.
@@ -140,7 +144,13 @@ def main(argv):
         if scenario == "offline":
             time.sleep(10)
             return out("failed to connect to " + args[1], 1)
+        if scenario == "connectfail":
+            return out("failed to connect to '%s': Connection refused" % args[1], 1)
         return out("connected to " + args[1])
+    if cmd == "pair" and len(args) == 3:
+        if args[2] == "000000":
+            return out("Failed: Wrong password or connection was dropped.", 1)
+        return out("Successfully paired to %s [guid=adb-2B141FDH2004G3-AbCdEf]" % args[1])
     if args == ["shell", "getprop", "ro.product.model"]:
         return out("Pixel 8 Pro")
     if len(args) == 3 and args[:2] == ["shell", "getprop"] and args[2] in GETPROP:

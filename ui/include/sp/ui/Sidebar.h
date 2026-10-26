@@ -22,8 +22,9 @@ class Fonts;
 
 // The left column of the main window (_build_sidebar of the Python launcher, fixed width 300):
 // Detect (F5) above a scroll area holding DEVICES (a card of DeviceRow), Screenshot, MANUAL
-// CONNECTION (ip, port), SCRCPY OPTIONS, WINDOW & INPUT, CAPTURE & RELIABILITY, "Open in external
-// scrcpy window" and Connect (F6, primary; enabled once a row is selected or an IP is typed).
+// CONNECTION (ip, port, "Pair new device…" -> pairRequested()), SCRCPY OPTIONS, WINDOW & INPUT,
+// CAPTURE & RELIABILITY, "Open in external scrcpy window" and Connect (F6, primary; enabled once a
+// row is selected or an IP is typed).
 //
 // The option widgets are bound both ways to SessionOptions: setOptions() fills them without
 // emitting, options() reads them, and any user change emits optionsChanged(). Fields without a
@@ -70,6 +71,7 @@ signals:
     void connectRequested(const QString& idOrEndpoint, bool external);   // selected id, else manual endpoint
     void deviceAction(const QString& id, const QString& action);
     void screenshotRequested(const QString& id);
+    void pairRequested();   // "Pair new device…" (Android 11+ wireless debugging)
     void optionsChanged(const sp::SessionOptions& options);
     void forceWirelessChanged(bool on);
 
@@ -97,6 +99,7 @@ private:
     QPushButton* m_screenshot = nullptr;
     QLineEdit* m_ip = nullptr;
     QLineEdit* m_port = nullptr;
+    QPushButton* m_pair = nullptr;
 
     QCheckBox* m_stayAwake = nullptr;
     QCheckBox* m_showTouches = nullptr;

@@ -26,6 +26,7 @@ namespace sp::ui {
 class Fonts;
 class MainWindow;
 class NativeSessionManager;
+class PairDialog;
 class SettingsDialog;
 class TrayController;
 
@@ -84,6 +85,8 @@ public slots:
     void disconnectAdb(const QString& serial);
     void switchToTcpip(const QString& serial);
     void copyConnectCommand(const QString& serial);
+    // The pairing wizard (one at a time); on success the endpoint is remembered, then Detect.
+    void openPairDialog();
 
 signals:
     void detectFinished();     // a Detect pass ended and the sidebar rows were rebuilt
@@ -103,6 +106,7 @@ private:
     void rebuildRows();
     void onDeviceAction(const QString& id, const QString& action);
     void openSettings();
+    void onPaired(const QString& endpoint);
     void applySettings();
 
     QString scrcpyPath() const;
@@ -143,6 +147,7 @@ private:
     std::unique_ptr<MainWindow> m_window;   // after the objects it points at: destroyed first
     TrayController* m_tray = nullptr;
     QPointer<SettingsDialog> m_settingsDialog;
+    QPointer<PairDialog> m_pairDialog;
     QString m_adbOverrideInUse;
 
     QStringList m_externalPrefix;
