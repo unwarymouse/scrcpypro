@@ -129,4 +129,30 @@ int batteryLevel(const QString& dumpsysBattery)
     return m.hasMatch() ? m.captured(1).toInt() : -1;
 }
 
+QString parseWlanIp(const QString& ipOutput)
+{
+    // `ip addr`: "47: wlan0: <BROADCAST,...> mtu 1500 ..." starts an interface block (also "wlan0@if3:").
+    static const QRegularExpression header(QStringLiteral(R"(^\d+:\s+([^:@\s]+)[@:])"));
+    static const QRegularExpression inet(QStringLiteral(R"(^inet\s+(\d{1,3}(?:\.\d{1,3}){3})/)"));
+    // `ip route`: "192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.190".
+    static const QRegularExpression route(QStringLiteral(R"(\bdev\s+wlan\S*\s.*\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b)"));
+    QString iface;
+    for (const QString& line : lines(ipOutput)) {
+        if (const QRegularExpressionMatch m = header.match(line); m.hasMatch()) {
+            iface = m.captured(1);
+            continue;
+        }
+        if (const QRegularExpressionMatch m = inet.match(line); m.hasMatch()) {
+            // The block's interface, else the label at the end of the line ("... scope global wlan0").
+            const QString label = iface.isEmpty() ? line.section(QLatin1Char(' '), -1) : iface;
+            if (label.startsWith(QLatin1String("wlan")))
+                return m.captured(1);
+            continue;
+        }
+        if (const QRegularExpressionMatch m = route.match(line); m.hasMatch())
+            return m.captured(1);
+    }
+    return {};
+}
+
 } // namespace sp::adbparse

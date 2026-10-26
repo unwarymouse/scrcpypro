@@ -23,8 +23,11 @@ Linux build is described below but has not been built or run yet.
   You can also type an IP and port under *Manual connection*.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
   force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
-  auto-reconnect, recording. Fullscreen, always on top, borderless, UHID keyboard and Force Wireless
-  ADB apply to external windows only (in-app tabs use the device's current transport). AV1 is
+  auto-reconnect, recording. Fullscreen, always on top, borderless and UHID keyboard apply to
+  external windows only. Force Wireless ADB (on by default) mirrors a USB device over Wi-Fi in tabs
+  too: the app reads the phone's Wi-Fi address, runs `adb tcpip 5555` and `adb connect <ip>:5555`,
+  remembers that endpoint for the device and opens the tab on it, so the cable is free (e.g. for
+  Godot); every step is in the console, and if one fails the tab mirrors over USB. AV1 is
   external-only too.
 - **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
   on/off, Vol −, Vol +, Rotate, Screenshot, Record, Capture keys, Fullscreen, Stats) above the video, which

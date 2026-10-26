@@ -142,6 +142,55 @@ private slots:
         QCOMPARE(sp::adbparse::getpropValue(m.stdOut), QStringLiteral("Pixel 8 Pro"));
     }
 
+    // Force Wireless reads the device's Wi-Fi address from `ip -f inet addr show wlan0`, else `ip route`.
+    void parse_wlan_ip()
+    {
+        using sp::adbparse::parseWlanIp;
+        const QString addrShow = QStringLiteral(
+            "47: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 3000\r\n"
+            "    inet 192.168.1.190/24 brd 192.168.1.255 scope global wlan0\r\n"
+            "       valid_lft forever preferred_lft forever\r\n");
+        QCOMPARE(parseWlanIp(addrShow), QStringLiteral("192.168.1.190"));
+        // `ip addr` of every interface: only a wlan* block counts (not lo, not the cellular rmnet).
+        QCOMPARE(parseWlanIp(QStringLiteral("1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\n"
+                                            "    inet 127.0.0.1/8 scope host lo\n"
+                                            "12: rmnet_data1: <UP,LOWER_UP> mtu 1500\n"
+                                            "    inet 10.20.30.40/30 scope global rmnet_data1\n"
+                                            "48: wlan1: <BROADCAST,UP,LOWER_UP> mtu 1500\n"
+                                            "    inet 10.0.0.7/24 brd 10.0.0.255 scope global wlan1\n")),
+                 QStringLiteral("10.0.0.7"));
+        // `ip route`: the src of a wlan* route; a cellular route alone is no Wi-Fi address.
+        QCOMPARE(parseWlanIp(QStringLiteral("10.20.30.40/30 dev rmnet_data1 proto kernel scope link src 10.20.30.41\n"
+                                            "192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.190\n")),
+                 QStringLiteral("192.168.1.190"));
+        QCOMPARE(parseWlanIp(QStringLiteral("10.20.30.40/30 dev rmnet_data1 proto kernel scope link src 10.20.30.41\n")),
+                 QString());
+        QCOMPARE(parseWlanIp(QStringLiteral("Device \"wlan0\" does not exist.\n")), QString());
+        QCOMPARE(parseWlanIp(QString()), QString());
+
+        // The fake adb's canned replies, and its `nowlan` scenario (a phone without Wi-Fi).
+        auto adb = std::unique_ptr<sp::AdbClient>(makeFake());
+        const QStringList addrArgs{"-s", "X", "shell", "ip", "-f", "inet", "addr", "show", "wlan0"};
+        const QStringList routeArgs{"-s", "X", "shell", "ip", "route"};
+        QCOMPARE(parseWlanIp(adb->runSync(addrArgs, 5000).stdOut), QStringLiteral("192.168.1.190"));
+        QCOMPARE(parseWlanIp(adb->runSync(routeArgs, 5000).stdOut), QStringLiteral("192.168.1.190"));
+        const auto tcpip = adb->runSync({"-s", "X", "tcpip", "5555"}, 5000);
+        QVERIFY(tcpip.ok());
+        QCOMPARE(tcpip.combined(), QStringLiteral("restarting in TCP mode port: 5555"));
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,nowlan");
+        const auto noAddr = adb->runSync(addrArgs, 5000);
+        QCOMPARE(noAddr.exitCode, 1);
+        QCOMPARE(parseWlanIp(noAddr.combined()), QString());
+        const auto noRoute = adb->runSync(routeArgs, 5000);
+        QVERIFY(noRoute.ok());
+        QCOMPARE(parseWlanIp(noRoute.stdOut), QString());
+        QCOMPARE(adb->runSync({"-s", "X", "reverse", "localabstract:scrcpy_1", "tcp:27183"}, 5000).exitCode, 1);
+        qputenv("FAKE_ADB_SCENARIO", "usb");
+        QCOMPARE(adb->runSync({"devices", "-l"}, 5000).stdOut,
+                 QStringLiteral("List of devices attached\n2B141FDH2004G3         device usb:1-1 product:husky "
+                                "model:Pixel_8_Pro device:husky transport_id:5\n"));
+    }
+
     // ---- client --------------------------------------------------------------------------
 
     void run_async_connect()

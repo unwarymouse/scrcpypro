@@ -31,4 +31,9 @@ bool pairSucceeded(const QString& out);    // "Successfully paired to ..."
 QString getpropValue(const QString& out);  // first non-empty line, trimmed
 int batteryLevel(const QString& dumpsysBattery); // "  level: 87" -> 87, -1 if absent
 
+// The device's Wi-Fi IPv4 address: the first "inet a.b.c.d/nn" of a wlan* interface in
+// `ip -f inet addr show wlan0` (or `ip addr`), or the "src a.b.c.d" of a "dev wlan*" route in
+// `ip route`. "" when there is none (no Wi-Fi, an error message, only loopback/cellular addresses).
+QString parseWlanIp(const QString& ipOutput);
+
 } // namespace sp::adbparse

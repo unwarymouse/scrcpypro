@@ -1,7 +1,10 @@
 """Canned `adb` for tests: python fake_adb.py <adb args...>
 
-Scenario via env FAKE_ADB_SCENARIO (default "basic"):
+Scenario via env FAKE_ADB_SCENARIO (default "basic"; several combine with commas, e.g. "noreverse,nowlan"):
   basic        everything succeeds
+  usb          `devices -l` lists the Pixel over USB only (like FAKE_ADB_DEVICES=usb)
+  nowlan       no Wi-Fi: `shell ip -f inet addr show wlan0` fails like a device without wlan0,
+               `shell ip route` prints nothing
   offline      `connect X` sleeps 10 s, then prints "failed to connect to X" (exercises client timeouts)
   noreverse    `reverse ...` exits 1 (forces the forward-tunnel fallback)
   pushfail     `push ...` prints "adb: error: failed to copy" and exits 1
@@ -43,6 +46,14 @@ MDNS = (
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-connect._tcp\t192.168.1.190:41234\n"
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-pairing._tcp\t192.168.1.190:37001\n"
 )
+
+# `ip -f inet addr show wlan0` and `ip route` of the Pixel on Wi-Fi (as Android 16 prints them).
+IP_ADDR_WLAN0 = (
+    "47: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 3000\n"
+    "    inet 192.168.1.190/24 brd 192.168.1.255 scope global wlan0\n"
+    "       valid_lft forever preferred_lft forever\n"
+)
+IP_ROUTE = "192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.190\n"
 
 # Not a real image: the PNG signature plus every byte value (CR/LF included) four times.
 SCREENCAP_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
@@ -125,7 +136,7 @@ def main(argv):
     if log:
         append_log(log, " ".join(argv) + "\n")
 
-    scenario = os.environ.get("FAKE_ADB_SCENARIO", "basic")
+    scenarios = set(os.environ.get("FAKE_ADB_SCENARIO", "basic").split(","))
     args = list(argv)
     if len(args) >= 2 and args[0] == "-s":
         args = args[2:]
@@ -135,16 +146,16 @@ def main(argv):
 
     if args == ["devices", "-l"]:
         devices = os.environ.get("FAKE_ADB_DEVICES", "")
-        if devices == "usb":
+        if devices == "usb" or "usb" in scenarios:
             return out("List of devices attached\n" + DEVICES_USB)
         if devices == "both":
             return out("List of devices attached\n" + DEVICES_WIFI + DEVICES_USB)
         return out(DEVICES_L)
     if cmd == "connect" and len(args) == 2:
-        if scenario == "offline":
+        if "offline" in scenarios:
             time.sleep(10)
             return out("failed to connect to " + args[1], 1)
-        if scenario == "connectfail":
+        if "connectfail" in scenarios:
             return out("failed to connect to '%s': Connection refused" % args[1], 1)
         return out("connected to " + args[1])
     if cmd == "pair" and len(args) == 3:
@@ -158,10 +169,10 @@ def main(argv):
     if args == ["shell", "dumpsys", "battery"]:
         return out("Current Battery Service state:\n  AC powered: false\n  level: 87\n  scale: 100")
     if cmd == "push" and len(args) == 3:
-        if scenario == "pushfail":
+        if "pushfail" in scenarios:
             return out("adb: error: failed to copy '%s' to '%s'" % (args[1], args[2]), 1, err=True)
         return out(args[1] + ": 1 file pushed")
-    if cmd in ("forward", "reverse") and scenario == "slowtunnel" and "--remove" not in args:
+    if cmd in ("forward", "reverse") and "slowtunnel" in scenarios and "--remove" not in args:
         time.sleep(1.0)
         return 0
     if cmd == "forward" and len(args) >= 2:
@@ -170,7 +181,7 @@ def main(argv):
             return out("adb: error: cannot rebind existing socket", 1, err=True)
         return 0
     if cmd == "reverse" and len(args) >= 2:
-        if scenario == "noreverse":
+        if "noreverse" in scenarios:
             return out("adb: error: reverse is not supported", 1, err=True)
         return 0
     if args == ["mdns", "services"]:
@@ -181,14 +192,20 @@ def main(argv):
         return out("restarting in TCP mode port: " + args[1])
     if cmd == "disconnect" and len(args) == 2:
         return out("disconnected " + args[1])
+    if args == ["shell", "ip", "-f", "inet", "addr", "show", "wlan0"]:
+        if "nowlan" in scenarios:
+            return out('Device "wlan0" does not exist.', 1, err=True)
+        return out(IP_ADDR_WLAN0)
     if args == ["shell", "ip", "route"]:
-        return out("192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.190")
+        if "nowlan" in scenarios:
+            return 0
+        return out(IP_ROUTE)
     if args == ["exec-out", "screencap", "-p"]:
         sys.stdout.buffer.write(SCREENCAP_PNG)  # binary: CR/LF bytes must arrive untouched
         sys.stdout.buffer.flush()
         return 0
     if cmd == "shell" and len(args) >= 3 and args[1].startswith("CLASSPATH=") and args[2] == "app_process":
-        if scenario == "servercrash":
+        if "servercrash" in scenarios:
             return out("[server] ERROR: boom", 1, err=True)
         return run_server(control="control=false" not in args)
     return out("fake_adb: unhandled", 1, err=True)

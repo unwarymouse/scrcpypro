@@ -44,6 +44,12 @@ class TrayController;
 // scrcpy started; native: first frame streamed). The slots that take a serial also accept a
 // device-store id or an endpoint.
 //
+// Force Wireless ADB (Settings::forceWirelessAdb, on by default): a native connect that resolves to
+// a USB serial mirrors over Wi-Fi instead: the device's Wi-Fi serial when it is online too, else
+// NativeSessionManager::switchToWireless() (adb tcpip 5555 + adb connect <its Wi-Fi IP>:5555)
+// first, after which the device's record gains the endpoint; any failed step mirrors over USB.
+// External windows get scrcpy's own --tcpip.
+//
 // Auto-mirror: once the startup Detect pass ends, every remembered device with autoMirror that is
 // online gets a native tab (store order, one connectTo() each); later Detects never do this.
 class AppController : public QObject {
@@ -132,6 +138,10 @@ private:
     QString existingSessionKey(const QString& idOrSerial) const;
     void logDeviceInfo(const QString& serial, const QColor& color);
     void connectNative(const QString& idOrEndpoint, const QString& serial);
+    bool openNative(const QString& idOrEndpoint, const QString& serial, const QString& infoSerial,
+                    const SessionOptions& options, const QString& recordPath, const QColor& color);
+    QString onlineWirelessSerial(const QString& usbSerial) const;
+    void rememberSwitchedEndpoint(const QString& usbSerial, const QString& endpoint, const QColor& color);
     QString nativeTitle(const QString& idOrEndpoint, const QString& serial) const;
     QString recordDir() const;                       // Settings::recordDir, else the Videos folder
     QString pickRecordPath(const QString& serial);   // the record picker; "" = cancelled

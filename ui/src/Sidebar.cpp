@@ -207,8 +207,10 @@ void Sidebar::build()
     // Not a SessionOptions field, but it sits with the SCRCPY OPTIONS check boxes.
     m_forceWireless = new QCheckBox(QStringLiteral("Force Wireless ADB (free USB for Godot)"), content);
     m_forceWireless->setObjectName(QStringLiteral("forceWireless"));
-    m_forceWireless->setToolTip(QStringLiteral("External scrcpy window only (in-app tabs use the device's current "
-                                               "transport): %1").arg(m_forceWireless->text()));
+    m_forceWireless->setToolTip(QStringLiteral("%1: a device on USB is mirrored over Wi-Fi, in tabs and external "
+                                               "windows (adb tcpip 5555, then adb connect <its Wi-Fi IP>:5555); "
+                                               "without a Wi-Fi address it mirrors over USB")
+                                    .arg(m_forceWireless->text()));
     clipWidth(m_forceWireless);
     if (m_fonts)
         m_fonts->reg(m_forceWireless, QStringLiteral("ui_sm"));
