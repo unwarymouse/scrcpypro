@@ -41,6 +41,13 @@ class SessionTab;
 // Tab state (dot colour, header status) follows the session; full screen is shared with the main
 // window (F11, the tab's Fullscreen button, Escape). Session output goes to the console under the
 // session colour through log().
+//
+// Detach (a double-click on the tab, the tab's Detach button) moves the SessionTab widget out of
+// the tab area into a FloatingSessionWindow owned here; the session and its view carry on (the
+// view's GL context is recreated). That window's close button and the tab's Dock button re-dock:
+// the tab goes back right after the Console, made current. A floating tab's full screen is its
+// window's own. Shutdown (stopAll) closes the floating windows after stopping the sessions; a
+// removed session takes its floating window with it.
 class NativeSessionManager : public QObject {
     Q_OBJECT
 public:
@@ -75,6 +82,9 @@ public:
     void stopAll();                     // shutdown: stop() every session
     // Start a Stopped (errored) session again (wireless: after `adb connect`) and show its tab.
     void retry(const QString& serial);
+
+    void detach(const QString& serial);   // tab -> its own window (no-op when floating or unknown)
+    void dock(const QString& serial);     // floating window -> tab 1, made current
 
 signals:
     void log(const QString& line, const QString& prefix, const QColor& color);

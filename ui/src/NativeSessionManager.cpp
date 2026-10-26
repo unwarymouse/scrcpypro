@@ -2,6 +2,7 @@
 
 #include "sp/adb/AdbClient.h"
 #include "sp/session/ScrcpySession.h"
+#include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/VideoView.h"
@@ -26,6 +27,8 @@ struct NativeSessionManager::Entry {
     QPointer<AdbClient> adb;
     std::unique_ptr<ScrcpySession> session;
     QPointer<SessionTab> tab;      // a page of the main window's tab widget; deleted by remove()
+    QPointer<FloatingSessionWindow> floating;   // the tab's window while detached; deleted by remove() / dock()
+    QString title;                 // the tab's title (re-dock)
     QString recordPath;            // recorded from the first packet ("" = no recording asked for)
     bool recordPending = false;    // startRecording() before each start until the session streamed once
     bool userStopped = false;
@@ -40,6 +43,11 @@ NativeSessionManager::NativeSessionManager(MainWindow* window, Fonts* fonts, QOb
     , m_fonts(fonts)
 {
     connect(m_window, &MainWindow::fullscreenToggled, this, &NativeSessionManager::syncFullscreen);
+    connect(m_window, &MainWindow::detachRequested, this, [this](int index) {
+        const QString serial = serialOfTab(m_window->tabs()->widget(index));
+        if (!serial.isEmpty())
+            detach(serial);
+    });
 }
 
 NativeSessionManager::~NativeSessionManager()
@@ -47,6 +55,7 @@ NativeSessionManager::~NativeSessionManager()
     for (auto& [serial, e] : m_entries) {
         disconnect(e->session.get(), nullptr, this, nullptr);
         delete e->tab;          // detaches the view first
+        delete e->floating;     // empty by now
         e->session.reset();     // a live session stops synchronously (bounded join)
     }
     m_entries.clear();
@@ -168,6 +177,7 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     e->adb = adb;
     e->recordPath = recordPath;
     e->recordPending = !recordPath.isEmpty();
+    e->title = title;
     e->session = std::make_unique<ScrcpySession>(adb, serial, options, serverJarPath);
     if (m_portFirst > 0)
         e->session->setPortRange(m_portFirst, m_portLast);
@@ -177,6 +187,7 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
 
     auto* tab = new SessionTab(session, m_fonts);
     e->tab = tab;
+    tab->setWindowTitle(title);   // the floating window's "<title> — scrcpy pro"
     tab->setSessionColor(color);
     tab->setScreenshotDir(m_screenshotDir);
     tab->setRecordDir(m_recordDir);
@@ -189,7 +200,11 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     connect(tab, &SessionTab::log, this, [this, serial, color](const QString& line) { emit log(line, serial, color); });
     connect(tab, &SessionTab::closeRequested, this, [this, serial] { stop(serial); });
     tab->setRetryHandler([this, serial] { retry(serial); });
-    connect(tab, &SessionTab::fullscreenRequested, m_window, &MainWindow::setFullscreenMode);
+    connect(tab, &SessionTab::fullscreenRequested, this, [this, tab](bool on) {
+        if (!tab->isFloating())   // a floating tab's window handles it
+            m_window->setFullscreenMode(on);
+    });
+    connect(tab, &SessionTab::detachRequested, this, [this, serial] { detach(serial); });
     connect(tab, &SessionTab::statusChanged, this, [this, tab](const QString& text, const QColor& dot) {
         m_window->setSessionTabDot(tab, dot);
         m_window->setStatus(text, dot);
@@ -303,6 +318,9 @@ void NativeSessionManager::stopAll()
 {
     for (const QString& serial : serials())
         stop(serial);
+    for (auto& [serial, e] : m_entries)   // closed, not re-docked; remove() deletes them
+        if (e->floating)
+            e->floating->hide();
 }
 
 void NativeSessionManager::retry(const QString& serial)
@@ -310,8 +328,12 @@ void NativeSessionManager::retry(const QString& serial)
     Entry* e = entry(serial);
     if (!e)
         return;
-    if (e->tab)
+    if (e->floating) {
+        e->floating->raise();
+        e->floating->activateWindow();
+    } else if (e->tab) {
         m_window->tabs()->setCurrentWidget(e->tab);
+    }
     if (e->session->state() != ScrcpySession::State::Stopped || e->userStopped || e->retryPending)
         return;
     if (!SessionOptions::isWirelessSerial(serial)) {
@@ -345,6 +367,7 @@ void NativeSessionManager::remove(const QString& serial)
             tabs->removeTab(index);
         delete e->tab;
     }
+    delete e->floating;   // after its tab (its central widget)
     e->session.reset();
     emit ended(serial);
     emit changed();
@@ -354,8 +377,53 @@ void NativeSessionManager::syncFullscreen()
 {
     const bool on = m_window->isFullscreenMode();
     for (auto& [serial, e] : m_entries)
-        if (e->tab)
+        if (e->tab && !e->floating)
             e->tab->setFullscreen(on);
+}
+
+void NativeSessionManager::detach(const QString& serial)
+{
+    Entry* e = entry(serial);
+    if (!e || !e->tab || e->floating)
+        return;
+    SessionTab* tab = e->tab;
+    if (tab->isFullscreen())
+        tab->setFullscreen(false);   // the main window leaves full screen with it
+    const bool shown = tab->isVisible();
+    const QPoint at = tab->mapToGlobal(QPoint(0, 0));
+    QTabWidget* tabs = m_window->tabs();
+    const int index = tabs->indexOf(tab);
+    if (index > 0)
+        tabs->removeTab(index);   // the page only; the widget moves on
+    auto* window = new FloatingSessionWindow(tab);   // reparents it: same tab, view and session
+    e->floating = window;
+    tab->setFloating(true);
+    connect(window, &FloatingSessionWindow::dockRequested, this, [this, serial] { dock(serial); });
+    if (shown)
+        window->move(at);   // where the video was
+    window->show();
+    window->raise();
+    window->activateWindow();
+    tab->view()->setFocus(Qt::OtherFocusReason);
+}
+
+void NativeSessionManager::dock(const QString& serial)
+{
+    Entry* e = entry(serial);
+    if (!e || !e->floating)
+        return;
+    FloatingSessionWindow* window = e->floating;
+    e->floating = nullptr;
+    disconnect(window, nullptr, this, nullptr);
+    SessionTab* tab = window->takeTab();   // out of full screen, parentless
+    window->hide();
+    window->deleteLater();   // dockRequested may come from inside its closeEvent
+    if (!tab)
+        return;
+    tab->setFloating(false);
+    m_window->insertSessionTab(1, tab, e->title, tab->statusColor());
+    tab->setFullscreen(m_window->isFullscreenMode());
+    tab->view()->setFocus(Qt::OtherFocusReason);
 }
 
 } // namespace sp::ui

@@ -12,14 +12,20 @@
 #include <QIcon>
 #include <QKeySequence>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTimer>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <utility>
 
 namespace sp::ui {
 
@@ -79,7 +85,7 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
     m_tabs->setObjectName(QStringLiteral("sessionTabs"));
     m_tabs->setDocumentMode(true);
     m_tabs->setTabsClosable(true);
-    m_tabs->setMovable(false);
+    m_tabs->setMovable(true);   // session tabs only: the Console stays first (eventFilter, keepConsoleFirst)
     m_console = new ConsoleWidget(fonts, m_tabs);
     m_tabs->addTab(m_console, QStringLiteral("Console"));
     m_tabs->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
@@ -89,6 +95,20 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
             emit tabCloseRequested(index);
     });
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::updateChrome);
+    // After QTabWidget's own tabMoved handler (connected at its construction): the pages follow.
+    connect(m_tabs->tabBar(), &QTabBar::tabMoved, this, &MainWindow::keepConsoleFirst);
+    connect(m_tabs, &QTabWidget::tabBarDoubleClicked, this, [this](int index) {
+        if (index <= 0)
+            return;
+        // Queued: the receiver removes the tab, which must not happen inside the tab bar's handler.
+        QPointer<QWidget> page(m_tabs->widget(index));
+        QTimer::singleShot(0, this, [this, page] {
+            const int at = page ? m_tabs->indexOf(page) : -1;
+            if (at > 0)
+                emit detachRequested(at);
+        });
+    });
+    m_tabs->tabBar()->installEventFilter(this);
     rv->addWidget(m_tabs, 1);
 
     m_splitter->addWidget(right);
@@ -178,6 +198,13 @@ int MainWindow::addSessionTab(QWidget* page, const QString& title, const QColor&
     return index;
 }
 
+int MainWindow::insertSessionTab(int index, QWidget* page, const QString& title, const QColor& dot)
+{
+    const int at = m_tabs->insertTab(std::max(1, index), page, dotIcon(dot), title);
+    m_tabs->setCurrentIndex(at);
+    return at;
+}
+
 void MainWindow::setSessionTabDot(QWidget* page, const QColor& dot)
 {
     const int index = m_tabs->indexOf(page);
@@ -239,6 +266,74 @@ void MainWindow::updateChrome()
     m_header->setVisible(chrome);
     m_tabs->tabBar()->setVisible(chrome);
     m_statusBar->setVisible(chrome);
+}
+
+void MainWindow::keepConsoleFirst()
+{
+    const int at = m_tabs->indexOf(m_console);
+    if (at > 0)
+        m_tabs->tabBar()->moveTab(at, 0);   // re-enters once with the Console at 0
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    QTabBar* bar = m_tabs ? m_tabs->tabBar() : nullptr;
+    if (!bar || watched != bar)
+        return QMainWindow::eventFilter(watched, event);
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick: {   // a double-click also reaches QTabBar's press handler
+        auto* me = static_cast<QMouseEvent*>(event);
+        const QPoint pos = me->position().toPoint();
+        const int index = bar->tabAt(pos);
+        if (me->button() == Qt::MiddleButton) {
+            m_middlePressIndex = index;
+            return true;
+        }
+        if (me->button() != Qt::LeftButton)
+            break;
+        m_grabOffset = -1;
+        if (index == 0) {   // the Console: selected, never dragged
+            m_tabs->setCurrentIndex(0);
+            return true;
+        }
+        if (index > 0)
+            m_grabOffset = pos.x() - bar->tabRect(index).left();
+        break;
+    }
+    case QEvent::MouseMove: {
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (m_reposting || m_grabOffset < 0 || !(me->buttons() & Qt::LeftButton))
+            break;
+        // QTabBar draws the dragged tab at mouse x - grab offset and slides it past a neighbour
+        // its left edge enters: keep that edge right of the Console.
+        const qreal minX = bar->tabRect(0).right() + 1 + m_grabOffset;
+        if (me->position().x() >= minX)
+            break;
+        const QPointF local(minX, me->position().y());
+        QMouseEvent clamped(QEvent::MouseMove, local, me->globalPosition() + (local - me->position()), me->button(),
+                            me->buttons(), me->modifiers());
+        m_reposting = true;
+        QCoreApplication::sendEvent(bar, &clamped);
+        m_reposting = false;
+        return true;
+    }
+    case QEvent::MouseButtonRelease: {
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::MiddleButton) {
+            const int index = bar->tabAt(me->position().toPoint());
+            const int pressed = std::exchange(m_middlePressIndex, -1);
+            if (index > 0 && index == pressed)
+                emit tabCloseRequested(index);
+            return true;
+        }
+        if (me->button() == Qt::LeftButton)
+            m_grabOffset = -1;
+        break;
+    }
+    default: break;
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::closeCurrentTab()

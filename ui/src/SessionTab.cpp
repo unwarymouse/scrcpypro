@@ -43,6 +43,10 @@ constexpr int kFullscreenHintMs = 4000;
 constexpr const char* kRecordRed = "#da3633";
 const QString kRecordIdleText = QStringLiteral("Record");
 const QString kRecordActiveText = QStringLiteral("\u23FA REC");
+const QString kDetachText = QStringLiteral("\u21F1 Detach");
+const QString kDockText = QStringLiteral("\u21F2 Dock");
+const QString kDetachTip = QStringLiteral("Move this device into its own window (or double-click its tab)");
+const QString kDockTip = QStringLiteral("Put this device back into a tab of the main window (or close this window)");
 
 QString toolbarStyle()
 {
@@ -234,6 +238,7 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     m_statsButton = addButton(bar, "statsButton", QStringLiteral("Stats"),
                               QStringLiteral("Show resolution, fps, bitrate and skipped frames over the video"));
     m_statsButton->setCheckable(true);
+    m_detachButton = addButton(bar, "detachButton", kDetachText, kDetachTip);
     h->addStretch(1);
     m_recordLabel = new QLabel(bar);
     m_recordLabel->setObjectName(QStringLiteral("recordLabel"));
@@ -265,6 +270,12 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     connect(m_recordButton, &QToolButton::clicked, this, &SessionTab::toggleRecording);
     connect(m_captureButton, &QToolButton::toggled, this, &SessionTab::setCaptureKeyboard);
     connect(m_fullscreenButton, &QToolButton::clicked, this, [this] { setFullscreen(!m_fullscreen); });
+    connect(m_detachButton, &QToolButton::clicked, this, [this] {
+        if (m_floating)
+            emit dockRequested();
+        else
+            emit detachRequested();
+    });
     return bar;
 }
 
@@ -351,6 +362,13 @@ void SessionTab::setCaptureKeyboard(bool on)
     m_view->setCaptureKeyboard(on);
     const QSignalBlocker block(m_captureButton);
     m_captureButton->setChecked(on);
+}
+
+void SessionTab::setFloating(bool on)
+{
+    m_floating = on;
+    m_detachButton->setText(on ? kDockText : kDetachText);
+    m_detachButton->setToolTip(on ? kDockTip : kDetachTip);
 }
 
 void SessionTab::setSessionColor(const QColor& color)

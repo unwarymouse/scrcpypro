@@ -8,6 +8,7 @@
 #include "sp/ui/AppController.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
+#include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/StatsOverlay.h"
@@ -47,6 +48,7 @@ extern "C" {
 
 using sp::ScrcpySession;
 using sp::ui::AppController;
+using sp::ui::FloatingSessionWindow;
 using sp::ui::SessionTab;
 using State = ScrcpySession::State;
 
@@ -234,6 +236,28 @@ int probePackets(const QString& path, bool* firstIsKey)
     }
     avformat_close_input(&ctx);
     return packets;
+}
+
+// Share of the pixels that are not near black.
+double litShare(const QImage& source)
+{
+    if (source.isNull())
+        return 0;
+    const QImage img = source.convertToFormat(QImage::Format_RGB32);
+    qint64 lit = 0, total = 0;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x) {
+            const QRgb p = img.pixel(x, y);
+            ++total;
+            if (qRed(p) + qGreen(p) + qBlue(p) > 3 * 24)
+                ++lit;
+        }
+    return total ? double(lit) / double(total) : 0;
+}
+
+FloatingSessionWindow* floatingOf(SessionTab* tab)
+{
+    return qobject_cast<FloatingSessionWindow*>(tab->window());
 }
 
 sp::SessionOptions quietOptions()
@@ -703,6 +727,201 @@ private slots:
         QVERIFY(done.wait(4000));
         QCOMPARE(done.count(), 1);
         QVERIFY(!c.hasSession(kSerial));
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void double_click_detaches_and_close_redocks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QPointer<ScrcpySession> session(tab->session());
+        QTRY_VERIFY2_WITH_TIMEOUT(session->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QTabBar* bar = rig.tabs()->tabBar();
+        auto* detach = child<QToolButton>(tab, "detachButton");
+        QVERIFY(detach);
+        QCOMPARE(detach->text(), QStringLiteral("⇱ Detach"));
+        QCOMPARE(detach->focusPolicy(), Qt::NoFocus);
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(0).center());   // the Console: not detachable
+        QTest::qWait(100);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QVERIFY(!floatingOf(tab));
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());
+        QTRY_COMPARE(rig.tabs()->count(), 1);
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QCOMPARE(win->centralWidget(), static_cast<QWidget*>(tab));   // the same widget, reparented
+        QCOMPARE(tab->session(), session.data());                     // the same session
+        QCOMPARE(win->windowTitle(), QStringLiteral("Pixel 8 Pro — scrcpy pro"));
+        QVERIFY(win->isVisible());
+        QVERIFY(tab->isVisible());
+        QCOMPARE(detach->text(), QStringLiteral("⇲ Dock"));
+        QCOMPARE(session->state(), State::Streaming);
+        QVERIFY(c.hasSession(kSerial));
+
+        // Another tab opened meanwhile: the re-docked one goes right after the Console.
+        auto* other = new QWidget;
+        w->addSessionTab(other, QStringLiteral("other"), QColor(Qt::red));
+        QVERIFY(!win->close());   // the close button re-docks instead of stopping
+        QCOMPARE(rig.tabs()->count(), 3);
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(rig.tabs()->widget(2), other);
+        QCOMPARE(rig.tabs()->currentIndex(), 1);
+        QCOMPARE(rig.tabs()->tabText(1), QStringLiteral("Pixel 8 Pro"));
+        QCOMPARE(tab->window(), static_cast<QWidget*>(w));
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(detach->text(), QStringLiteral("⇱ Detach"));
+        QCOMPARE(session->state(), State::Streaming);
+        rig.tabs()->removeTab(2);
+        delete other;
+
+        // The toolbar: Detach, then the same button as Dock.
+        detach->click();
+        QCOMPARE(rig.tabs()->count(), 1);
+        win = floatingOf(tab);
+        QVERIFY(win);
+        QCOMPARE(detach->text(), QStringLiteral("⇲ Dock"));
+        detach->click();
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QTRY_VERIFY(win.isNull());
+        QTest::qWait(300);
+        QCOMPARE(session->state(), State::Streaming);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void floating_window_fullscreen()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        auto* toolbar = child<QWidget>(tab, "sessionToolbar");
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        win->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(win));
+        tab->setCaptureKeyboard(false);   // else F11 goes to the device
+        sp::ui::VideoView* view = tab->view();
+        view->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+
+        child<QToolButton>(tab, "fullscreenButton")->click();   // this window, not the main one
+        QVERIFY(win->isFullScreen());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!toolbar->isVisible());
+        QVERIFY(!w->isFullscreenMode());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(!win->isFullScreen());
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(toolbar->isVisible());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(win->isFullScreen());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!w->isFullscreenMode());
+        QTest::keyClick(view, Qt::Key_Escape);   // capture off: Escape leaves too
+        QVERIFY(!win->isFullScreen());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(win->isFullScreen());
+
+        // The main window's full screen leaves a floating tab alone.
+        w->setFullscreenMode(true);
+        QVERIFY(tab->isFullscreen());   // still its own window's
+        w->setFullscreenMode(false);
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(win->isFullScreen());
+
+        // Re-docking in full screen: the tab follows the main window (not full screen).
+        QVERIFY(!win->close());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(toolbar->isVisible());
+        QVERIFY(!w->isFullscreenMode());
+        QTRY_VERIFY(win.isNull());
+        QVERIFY(rig.tabs()->tabBar()->isVisible());
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void detach_survives_video_frames()
+    {
+        // 10 fps: the fixture rotates at packet 13 (216x480 -> 480x216) and back at packet 67.
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        sp::ui::VideoView* view = tab->view();
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming && view->hasFrame(),
+                                  qPrintable(rig.console()), 8000);
+        QCOMPARE(view->presentedFrameSize(), QSize(216, 480));
+
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        // Still presenting while floating: the rotation arrives in the floating window's view.
+        QTRY_COMPARE_WITH_TIMEOUT(view->presentedFrameSize(), QSize(480, 216), 8000);
+        // The fixture is a dark home screen (a few light icons): any lit pixel is the picture.
+        QVERIFY2(litShare(view->grab().toImage()) > 0, "the floating view is blank");
+
+        QVERIFY(!win->close());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        const qint64 dockedPts = view->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != dockedPts, 3000);
+        // ... and after re-docking: the rotation back arrives in the docked view.
+        QTRY_COMPARE_WITH_TIMEOUT(view->presentedFrameSize(), QSize(216, 480), 10000);
+        QVERIFY2(litShare(view->grab().toImage()) > 0, "the re-docked view is blank");
+        QCOMPARE(tab->session()->state(), State::Streaming);
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+    }
+
+    void shutdown_with_floating_window_stops_session()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        QPointer<SessionTab> tab(rig.sessionTab(1));
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QPointer<ScrcpySession> session(tab->session());
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QCOMPARE(rig.tabs()->count(), 1);
+
+        QSignalSpy done(&c, &AppController::shutdownFinished);
+        QVERIFY(c.window()->close());
+        QVERIFY(win.isNull() || !win->isVisible());   // closed at once, not re-docked
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(done.wait(4000));
+        QCOMPARE(done.count(), 1);
+        QVERIFY(!c.hasSession(kSerial));
+        QTRY_VERIFY(win.isNull());
+        QVERIFY(tab.isNull());
+        QVERIFY(session.isNull());
         QCOMPARE(rig.tabs()->count(), 1);
         QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
     }

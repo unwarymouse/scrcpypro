@@ -27,11 +27,14 @@ Linux build is described below but has not been built or run yet.
   ADB apply to external windows only (in-app tabs use the device's current transport). AV1 is
   external-only too.
 - **Session tabs:** one tab per device. The tab has a toolbar (Home, Back, Recents, Power, Screen
-  on/off, Vol −, Vol +, Rotate, Screenshot, Record, Capture keys, Fullscreen, Stats) above the video, which
+  on/off, Vol −, Vol +, Rotate, Screenshot, Record, Capture keys, Fullscreen, Stats, Detach) above the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
   Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows
-  reconnect wireless sessions only.
+  reconnect wireless sessions only. Session tabs can be dragged into any order (the Console stays
+  first); a middle click closes one. *Detach* (or a double click on the tab) moves the device into
+  its own window, the session carrying on; that window's close button or *Dock* puts it back as
+  the first tab after the Console. F11 in a detached window makes that window full screen.
 - **Input in the video:**
 
   | Input | Sends |
@@ -63,6 +66,8 @@ Linux build is described below but has not been built or run yet.
 | F6 | Connect the selected device or the typed address (anywhere in the window) |
 | F11 | Full screen. The current session tab gets the whole screen. |
 | Ctrl+W | Close the current session tab (stops its session) |
+| Middle click on a tab | Close that session tab (stops its session) |
+| Double click on a tab | Detach that session into its own window |
 | Ctrl+Alt+Esc | Release keyboard capture |
 | Esc | Leave full screen (only while keyboard capture is off) |
 
@@ -206,7 +211,7 @@ or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
 - No wireless pairing wizard. For Android 11+ pairing, run `adb pair` yourself. There is also no
-  detach/re-dock of tabs, and no stats overlay beyond the fps/bitrate label.
+  no stats overlay beyond the fps/bitrate label.
 - Decoding is software only (FFmpeg on the CPU).
 
 ## Layout
