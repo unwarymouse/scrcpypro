@@ -17,6 +17,7 @@
 #include "sp/ui/Theme.h"
 #include "sp/ui/Toast.h"
 #include "sp/ui/TrayController.h"
+#include "sp/video/Decoder.h"
 #include "sp/video/Recorder.h"
 
 #include <QClipboard>
@@ -445,6 +446,7 @@ void AppController::logPaths()
     const QString server = bundledServerPath();
     log(server.isEmpty() ? QStringLiteral("Using server: scrcpy-server not bundled next to the app (needed for in-app tabs)")
                          : QStringLiteral("Using server: %1").arg(native(server)));
+    log(QStringLiteral("In-app decoders: %1").arg(Decoder::capabilities()));   // the bundle's FFmpeg build
     log(QStringLiteral("Config: %1").arg(native(QDir(m_configDir).absolutePath())));
 }
 

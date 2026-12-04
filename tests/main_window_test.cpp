@@ -163,6 +163,7 @@ private slots:
         QVERIFY2(log.contains(QStringLiteral("Using adb: ") + QDir::toNativeSeparators(QStringLiteral(TESTS_PYTHON))),
                  qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Using scrcpy: ")), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("In-app decoders: h264 available, h265 available")), qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Restarting ADB server")), qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Detect finished: 1 online")), qPrintable(log));
 

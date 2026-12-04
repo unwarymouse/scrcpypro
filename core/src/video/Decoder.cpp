@@ -10,6 +10,8 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include <QStringList>
+
 #include <cstring>
 
 namespace sp {
@@ -43,7 +45,49 @@ VideoFrame allocateFrame(int width, int height)
     return f;
 }
 
+AVCodecID decoderId(quint32 codecId)
+{
+    if (codecId == proto::kCodecH264)
+        return AV_CODEC_ID_H264;
+    if (codecId == proto::kCodecH265)
+        return AV_CODEC_ID_HEVC;
+    return AV_CODEC_ID_NONE;
+}
+
+bool isYuvjFormat(int fmt)
+{
+    return fmt == AV_PIX_FMT_YUVJ420P || fmt == AV_PIX_FMT_YUVJ422P || fmt == AV_PIX_FMT_YUVJ444P
+        || fmt == AV_PIX_FMT_YUVJ440P || fmt == AV_PIX_FMT_YUVJ411P;
+}
+
 } // namespace
+
+Decoder::FrameColor Decoder::frameColor(int avColorspace, int avColorRange, int avPixFmt, bool convertedToYuv420p)
+{
+    FrameColor c;
+    if (avColorspace == AVCOL_SPC_BT470BG || avColorspace == AVCOL_SPC_SMPTE170M)
+        c.matrix = VideoFrame::ColorMatrix::Bt601;
+    if (isYuvjFormat(avPixFmt))
+        c.fullRange = !convertedToYuv420p;   // swscale maps YUVJ (full) to YUV420P (limited)
+    else
+        c.fullRange = avColorRange == AVCOL_RANGE_JPEG;   // swscale copies the range of other formats as is
+    return c;
+}
+
+bool Decoder::available(quint32 codecId)
+{
+    const AVCodecID id = decoderId(codecId);
+    return id != AV_CODEC_ID_NONE && avcodec_find_decoder(id) != nullptr;
+}
+
+QString Decoder::capabilities()
+{
+    QStringList parts;
+    for (quint32 codec : {proto::kCodecH264, proto::kCodecH265})
+        parts << QStringLiteral("%1 %2").arg(proto::codecName(codec), available(codec) ? QStringLiteral("available")
+                                                                                       : QStringLiteral("MISSING"));
+    return parts.join(QStringLiteral(", "));
+}
 
 Decoder::~Decoder()
 {
@@ -54,15 +98,12 @@ bool Decoder::open(quint32 codecId, QSize initialSize, QString* error)
 {
     close();
 
-    AVCodecID id = AV_CODEC_ID_NONE;
-    if (codecId == proto::kCodecH264) {
-        id = AV_CODEC_ID_H264;
-    } else if (codecId == proto::kCodecH265) {
-        id = AV_CODEC_ID_HEVC;
-    } else if (codecId == proto::kCodecAV1) {
+    const AVCodecID id = decoderId(codecId);
+    if (codecId == proto::kCodecAV1) {
         setError(error, QStringLiteral("av1 not supported in v1"));
         return false;
-    } else {
+    }
+    if (id == AV_CODEC_ID_NONE) {
         setError(error, QStringLiteral("unsupported video codec %1").arg(proto::codecName(codecId)));
         return false;
     }
@@ -191,6 +232,9 @@ bool Decoder::emitFrame(const std::function<void(const VideoFrame&)>& onFrame, Q
 
     VideoFrame out = allocateFrame(width, height);
     out.ptsUs = m_frame->pts == AV_NOPTS_VALUE ? 0 : m_frame->pts;
+    const FrameColor color = frameColor(m_frame->colorspace, m_frame->color_range, m_frame->format, yuv == m_converted);
+    out.matrix = color.matrix;
+    out.fullRange = color.fullRange;
     const int rows[3] = {height, (height + 1) / 2, (height + 1) / 2};
     for (int i = 0; i < 3; ++i) {
         char* dst = out.planes[i].data();

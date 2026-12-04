@@ -37,6 +37,18 @@ public:
 
     static QImage toImage(const VideoFrame& frame);   // swscale YUV420P -> RGB32 (screenshots)
 
+    // The colour description of a decoded frame (FFmpeg enum values as ints). `convertedToYuv420p`:
+    // the frame went through swscale, which turns a YUVJ format into limited-range YUV420P.
+    struct FrameColor {
+        VideoFrame::ColorMatrix matrix = VideoFrame::ColorMatrix::Bt709;
+        bool fullRange = false;
+    };
+    static FrameColor frameColor(int avColorspace, int avColorRange, int avPixFmt, bool convertedToYuv420p);
+
+    // Whether in-app tabs can decode this codec here: h264/h265 with an FFmpeg decoder (av1: never).
+    static bool available(quint32 codecId);
+    static QString capabilities();   // "h264 available, h265 available" ("MISSING" for an absent one)
+
 private:
     bool emitFrame(const std::function<void(const VideoFrame&)>& onFrame, QString* error);
 

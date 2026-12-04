@@ -6,6 +6,7 @@
 
 extern "C" {
 #include <libavutil/log.h>
+#include <libavutil/pixfmt.h>
 }
 
 #include <QFile>
@@ -226,6 +227,58 @@ private slots:
             for (int x = 0; x < image.width(); x += 8)
                 colours.insert(image.pixel(x, y));
         QVERIFY(colours.size() > 1);
+    }
+
+    void frame_colour_from_avframe()
+    {
+        using M = VideoFrame::ColorMatrix;
+        // Unspecified stays BT.709 limited (what the shader always did).
+        Decoder::FrameColor c = Decoder::frameColor(AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, AV_PIX_FMT_YUV420P, false);
+        QCOMPARE(c.matrix, M::Bt709);
+        QVERIFY(!c.fullRange);
+        c = Decoder::frameColor(AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, AV_PIX_FMT_YUV420P, false);
+        QCOMPARE(c.matrix, M::Bt709);
+        QVERIFY(!c.fullRange);
+        for (int spc : {int(AVCOL_SPC_BT470BG), int(AVCOL_SPC_SMPTE170M)}) {
+            c = Decoder::frameColor(spc, AVCOL_RANGE_MPEG, AV_PIX_FMT_YUV420P, false);
+            QCOMPARE(c.matrix, M::Bt601);
+            QVERIFY(!c.fullRange);
+        }
+        c = Decoder::frameColor(AVCOL_SPC_SMPTE170M, AVCOL_RANGE_JPEG, AV_PIX_FMT_YUV420P, false);
+        QCOMPARE(c.matrix, M::Bt601);
+        QVERIFY(c.fullRange);
+        // A YUVJ format is full range by definition...
+        c = Decoder::frameColor(AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, AV_PIX_FMT_YUVJ420P, false);
+        QVERIFY(c.fullRange);
+        // ...but swscale converts YUVJ to limited-range YUV420P; other formats keep their range.
+        c = Decoder::frameColor(AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_JPEG, AV_PIX_FMT_YUVJ420P, true);
+        QVERIFY(!c.fullRange);
+        c = Decoder::frameColor(AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_JPEG, AV_PIX_FMT_NV12, true);
+        QVERIFY(c.fullRange);
+    }
+
+    void decoded_frames_carry_their_colour()
+    {
+        Capture capture;
+        QList<VideoFrame> frames;
+        QString error;
+        QVERIFY2(loadCapture("scrcpy-3.3.4-h264-480p.bin", &capture, &error), qPrintable(error));
+        QVERIFY2(decodeAll(capture, &frames, &error), qPrintable(error));
+        QVERIFY(!frames.isEmpty());
+        // One stream, one colour description: every frame agrees with the first.
+        for (const VideoFrame& f : frames) {
+            QCOMPARE(f.matrix, frames.first().matrix);
+            QCOMPARE(f.fullRange, frames.first().fullRange);
+        }
+    }
+
+    void decoder_capabilities()
+    {
+        // This FFmpeg build has both (the bundle's LGPL build does too).
+        QCOMPARE(Decoder::available(proto::kCodecH264), true);
+        QCOMPARE(Decoder::available(proto::kCodecH265), true);
+        QCOMPARE(Decoder::available(proto::kCodecAV1), false);   // not supported in-app, whatever FFmpeg has
+        QCOMPARE(Decoder::capabilities(), QStringLiteral("h264 available, h265 available"));
     }
 
     void decode_garbage_returns_false()

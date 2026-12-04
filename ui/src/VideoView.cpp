@@ -571,6 +571,9 @@ void VideoView::paintGL()
                   qRound(r.height() * dpr));
 
     m_program->bind();
+    const YuvCoefficients k = yuvCoefficients(m_frame);   // the frame's matrix and range
+    m_program->setUniformValue("yuvY", k.yScale, k.yOffset);
+    m_program->setUniformValue("yuvC", k.rv, k.gu, k.gv, k.bu);
     for (int i = 0; i < 3; ++i) {
         f->glActiveTexture(GL_TEXTURE0 + i);
         f->glBindTexture(GL_TEXTURE_2D, m_textures[i]);
