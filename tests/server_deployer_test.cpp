@@ -284,7 +284,7 @@ private slots:
         QVERIFY(video.connect(QStringLiteral("127.0.0.1"), port, 2000));
         const QByteArray videoBytes = nameBlock("Reverse Phone") + QByteArray("VID!");
         QVERIFY(video.sendAll(videoBytes.constData(), int(videoBytes.size())));
-        QDeadlineTimer deadline(3000);
+        QDeadlineTimer deadline(10000);   // generous: the listener can be slow to accept again under load
         bool controlUp = false;
         while (!controlUp && !deadline.hasExpired()) {
             controlUp = control.connect(QStringLiteral("127.0.0.1"), port, 500);

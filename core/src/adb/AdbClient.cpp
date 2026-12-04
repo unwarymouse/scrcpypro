@@ -40,6 +40,13 @@ QString normalized(const QByteArray& bytes)
 
 void collectOutput(QProcess* proc, AdbResult& result)
 {
+    // Timeout-vs-exit race: the timeout can fire (and kill()) after the child already exited on its
+    // own but before finished() was delivered; kill() on an exited child changes nothing, so a normal
+    // exit status means it was NOT our kill that ended it: report the real result, not a timeout.
+    // (NormalExit is also what a process that has not finished reports: a kill that was not reaped
+    // in time stays a timeout.)
+    if (result.timedOut && proc->state() == QProcess::NotRunning && proc->exitStatus() == QProcess::NormalExit)
+        result.timedOut = false;
     result.stdOut = normalized(proc->readAllStandardOutput());
     result.stdErr = normalized(proc->readAllStandardError());
     if (!result.timedOut && proc->exitStatus() == QProcess::NormalExit)

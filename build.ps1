@@ -5,6 +5,7 @@
 #   pwsh ./build.ps1 -TestFilter decoder   run only the tests matching the regex (ctest -R)
 # The SDK downloads (ffmpeg/, platform-tools-*/, scrcpy-server/) come from ./third_party, or, in a git
 # worktree, from $env:SCRCPY_PRO_THIRD_PARTY (passed to CMake as SP_THIRD_PARTY_DIR). Never junction.
+#Requires -Version 7
 param(
     [ValidateSet("release", "debug")][string]$Config = "release",
     [switch]$NoTest,

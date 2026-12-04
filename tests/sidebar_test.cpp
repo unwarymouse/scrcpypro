@@ -255,6 +255,34 @@ private slots:
         QCOMPARE(s.manualEndpoint(), QStringLiteral("10.0.0.7:4444"));
     }
 
+    void manual_endpoint_rejects_out_of_range_port()
+    {
+        Fonts fonts;
+        Sidebar s(&fonts);
+        QPushButton* button = connectButton(s);
+        QTest::keyClicks(ipEdit(s), QStringLiteral("10.0.0.5"));
+        for (const char* bad : {"0", "65536", "99999", "00000"}) {
+            portEdit(s)->setText(QString::fromLatin1(bad));
+            QVERIFY2(s.manualEndpoint().isEmpty(), bad);
+            QVERIFY2(!button->isEnabled(), bad);
+        }
+        for (const char* good : {"1", "65535", "5555"}) {
+            portEdit(s)->setText(QString::fromLatin1(good));
+            QCOMPARE(s.manualEndpoint(), QStringLiteral("10.0.0.5:") + QString::number(QByteArray(good).toInt()));
+            QVERIFY(button->isEnabled());
+        }
+        // the same check for a whole "ip:port" typed into the IP entry
+        portEdit(s)->clear();
+        for (const char* bad : {"10.0.0.7:0", "10.0.0.7:70000", "10.0.0.7:", "10.0.0.7:x"}) {
+            ipEdit(s)->setText(QString::fromLatin1(bad));
+            QVERIFY2(s.manualEndpoint().isEmpty(), bad);
+            QVERIFY2(!button->isEnabled(), bad);
+        }
+        ipEdit(s)->setText(QStringLiteral("10.0.0.7:65535"));
+        QCOMPARE(s.manualEndpoint(), QStringLiteral("10.0.0.7:65535"));
+        QVERIFY(button->isEnabled());
+    }
+
     void select_row_fills_ip_port()
     {
         Fonts fonts;
@@ -660,6 +688,38 @@ private slots:
         QCOMPARE(previews2.last().value("uiFontSize").toInt(), 9);
         QCOMPARE(fonts.font(QStringLiteral("ui")).pointSize(), 9);
         QCOMPARE(live.toJson(), before);
+    }
+
+    void settings_dialog_applies_fonts_only_when_a_font_field_changes()
+    {
+        QTemporaryDir dir;
+        Settings live(dir.filePath(QStringLiteral("settings.json")));
+        Fonts fonts;
+        fonts.apply(live);
+        QLabel probe;
+        fonts.reg(&probe, QStringLiteral("ui"));
+        const QFont marker(QStringLiteral("Courier New"), 19);
+
+        SettingsDialog dlg(&live, &fonts);
+        QList<QJsonObject> previews;
+        connect(&dlg, &SettingsDialog::previewChanged, this,
+                [&](const Settings& c) { previews.append(c.toJson()); });
+
+        // Typing a path or toggling a checkbox previews, but does not re-apply every font.
+        probe.setFont(marker);
+        QTest::keyClicks(child<QLineEdit>(dlg, "adbPathOverride"), QStringLiteral("C:/adb.exe"));
+        child<QCheckBox>(dlg, "wordWrap")->click();
+        QCOMPARE(previews.size(), 11);   // 10 keystrokes + the checkbox
+        QCOMPARE(probe.font().pointSize(), 19);
+
+        // A font field change applies them.
+        child<QSlider>(dlg, "uiFontSize")->setValue(13);
+        QCOMPARE(probe.font().pointSize(), 13);
+
+        // Cancel reverts the fonts once (a font field differs from the original).
+        probe.setFont(marker);
+        child<QPushButton>(dlg, "cancelButton")->click();
+        QCOMPARE(probe.font().pointSize(), 9);
     }
 
     void settings_dialog_ok_keeps_non_font_fields()

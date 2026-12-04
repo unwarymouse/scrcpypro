@@ -47,7 +47,7 @@ public:
     void setScanning(bool scanning);   // disables Detect and shows "Scanning…"
 
     QString selectedId() const;
-    QString manualEndpoint() const;    // "ip:port" from the entries (port defaults to 5555), or ""
+    QString manualEndpoint() const;    // "ip:port" from the entries (port defaults to 5555), or "" (also for a port outside 1-65535)
 
     SessionOptions options() const;
     void setOptions(const SessionOptions& options);

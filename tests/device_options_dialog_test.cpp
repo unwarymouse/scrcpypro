@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDeadlineTimer>
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -27,6 +28,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QTabWidget>
@@ -54,6 +56,8 @@ const QString kFakeAdb = QStringLiteral(TESTS_DIR "/fake_adb.py");
 const QString kPixelSerial = QStringLiteral("2B141FDH2004G3");
 const QString kPixelEndpoint = QStringLiteral("192.168.1.190:5555");
 const QString kOfflineEndpoint = QStringLiteral("10.0.0.7:5555");
+const QString kSecondSerial = QStringLiteral("37011FDJH000A7");      // FAKE_ADB_DEVICES=two
+const QString kSecondEndpoint = QStringLiteral("192.168.1.191:5555");
 const QString kJar = QStringLiteral("C:/fake/scrcpy-server-v3.3.4");
 
 // The offscreen QPA leaves some QPlatformWindow hooks at their defaults ("This plugin does not
@@ -395,6 +399,68 @@ private slots:
         emit c.window()->sidebar()->deviceAction(QStringLiteral("R5CT1234USB"), QStringLiteral("options"));
         QVERIFY(!rig.dialog());
         QVERIFY2(rig.console().contains(QStringLiteral("R5CT1234USB is not remembered")), qPrintable(rig.console()));
+    }
+
+    void last_seen_refreshed_on_connect()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        c.store()->upsert(pixelRecord());
+        QVERIFY(rig.startAndDetect());
+        // Long ago, as if Detect had not seen it for a while; the connect itself is a sighting.
+        const QDateTime old = QDateTime::currentDateTimeUtc().addDays(-30);
+        DeviceRecord r = *c.store()->byId(kPixelSerial);
+        r.lastSeen = old;
+        c.store()->upsert(r);
+
+        c.connectTo(kPixelSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QTRY_VERIFY(c.store()->byId(kPixelSerial)->lastSeen > old.addDays(29));
+        sp::DeviceStore saved(c.store()->filePath());
+        QVERIFY(saved.load());
+        QVERIFY(saved.byId(kPixelSerial)->lastSeen > old.addDays(29));   // and saved
+        QCOMPARE(c.store()->devices().size(), 1);   // a refresh, not a new record
+    }
+
+    void status_bar_follows_the_current_tab()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,pushfail");   // both tabs end in an error at once
+        qputenv("FAKE_ADB_DEVICES", "two");
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_DEVICES"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+        c.connectTo(kPixelEndpoint, false);
+        c.connectTo(kSecondEndpoint, false);
+        SessionTab* first = rig.sessionTab(1);
+        SessionTab* second = rig.sessionTab(2);
+        QVERIFY(first && second);
+        QTRY_VERIFY_WITH_TIMEOUT(first->session()->state() == State::Stopped, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(second->session()->state() == State::Stopped, 5000);
+        QCOMPARE(rig.tabs()->currentWidget(), second);   // the last one opened is current
+
+        QLabel* bar = c.window()->findChild<QLabel*>(QStringLiteral("statusBarLabel"));
+        QLabel* header = c.window()->findChild<QLabel*>(QStringLiteral("statusLabel"));
+        QVERIFY(bar && header);
+        QCOMPARE(bar->text(), second->statusText());
+
+        // A background tab's status change keeps its dot but not the status bar.
+        emit first->statusChanged(QStringLiteral("probe from the background tab"), QColor(Qt::red));
+        QCOMPARE(bar->text(), second->statusText());
+        QCOMPARE(header->text(), second->statusText());
+
+        // Making a tab current shows its status.
+        rig.tabs()->setCurrentWidget(first);
+        QCOMPARE(bar->text(), first->statusText());
+        QVERIFY(first->statusText().contains(kPixelEndpoint));
+        emit second->statusChanged(QStringLiteral("probe from the other tab"), QColor(Qt::red));
+        QCOMPARE(bar->text(), first->statusText());
     }
 
     void auto_mirror_opens_tab_on_startup()

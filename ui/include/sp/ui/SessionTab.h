@@ -34,8 +34,8 @@ class VideoView;
 // view keeps the keyboard. Keyboard capture is on by default (application shortcuts such as F11
 // and Ctrl+W reach the device while the view has focus); the toolbar toggle or Ctrl+Alt+Esc
 // turns it off. Escape leaves full screen only while capture is off. Entering full screen with
-// capture on shows a 4 s hint on the video ("Ctrl+Alt+Esc releases the keyboard; F11 leaves
-// fullscreen").
+// capture on shows a 4 s hint on the video ("Ctrl+Alt+Esc releases the keyboard, then Esc or F11
+// leaves full screen").
 // The Stats toggle shows a StatsOverlay in the video's top-left corner (hidden by default).
 //
 // Record toggles ScrcpySession::startRecording() (file from the record picker, container by its

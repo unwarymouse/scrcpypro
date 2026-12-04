@@ -18,6 +18,9 @@ set(SP_INSTALL_DOC_DIR "${_sp_default_doc_dir}" CACHE STRING "Install directory 
 install(TARGETS scrcpy_pro RUNTIME DESTINATION "${SP_INSTALL_APP_DIR}")
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt"
         DESTINATION "${SP_INSTALL_DOC_DIR}")
+# The licence texts THIRD_PARTY_NOTICES.txt refers to (LGPL-3.0, GPL-3.0, Apache-2.0).
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/licenses/" DESTINATION "${SP_INSTALL_DOC_DIR}/licenses"
+        FILES_MATCHING PATTERN "*.txt")
 
 include(BundleTools)
 sp_bundle_tools(scrcpy_pro "${SP_INSTALL_APP_DIR}")

@@ -580,13 +580,15 @@ private slots:
     void records_to_file()
     {
         const QString dump = m_dir.filePath(QStringLiteral("record-control-%1.bin").arg(m_counter));
-        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--rate 20 --dump-control \"%1\"").arg(dump).toLocal8Bit());
+        // --rate 10: the last config packet (67 of 85) is 6.7 s in, so a loaded machine still starts the recording
+        // before it (the fake server ignores RESET_VIDEO: a later start would find no key frame).
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--rate 10 --dump-control \"%1\"").arg(dump).toLocal8Bit());
         Harness h(SessionOptions{}, m_port);   // turnScreenOff: SET_DISPLAY_POWER(off) goes first
         QElapsedTimer clock;
         clock.start();
         h.session->start();
         QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
-        QTest::qWait(1000);   // mid-stream (~packet 20 of 85): the file begins at config 67 + key 68
+        QTest::qWait(500);   // mid-stream (~packet 5 of 85): the file begins at config 67 + key 68
 
         const QString path = m_dir.filePath(QStringLiteral("rec-%1.mkv").arg(m_counter));
         QVERIFY(!h.session->isRecording());
@@ -599,8 +601,8 @@ private slots:
         // Mid-stream: a key frame is requested at once (the real server restarts its encoder).
         QTRY_COMPARE_WITH_TIMEOUT(readBytes(dump), proto::setDisplayPower(false) + proto::resetVideo(), 3000);
 
-        // The fixture is over after ~4.3 s; the stream then idles, and stop closes the file anyway.
-        while (clock.elapsed() < 5500)
+        // The fixture is over after ~8.5 s; the stream then idles, and stop closes the file anyway.
+        while (clock.elapsed() < 9500)
             QTest::qWait(50);
         h.session->stopRecording();
         QVERIFY(!h.session->isRecording());

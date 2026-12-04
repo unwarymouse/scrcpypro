@@ -19,7 +19,9 @@ namespace sp::ui {
 namespace {
 
 constexpr int kAdbConnectTimeoutMs = 5000;
-constexpr int kAdbReconnectTimeoutMs = 3000;   // within the session's 2 s reconnect delay + deploy
+// Lands before the session's 2 s reconnect delay ends and it deploys again (that deploy's own adb
+// calls would otherwise race a still-pending `adb connect`).
+constexpr int kAdbReconnectTimeoutMs = 1500;
 
 // Force Wireless.
 constexpr int kWirelessPort = 5555;
@@ -34,7 +36,7 @@ QString resultText(const AdbResult& r, int timeoutMs)
     if (r.failedToStart)
         return QStringLiteral("adb failed to start");
     if (r.timedOut)
-        return QStringLiteral("timed out after %1 s").arg(timeoutMs / 1000);
+        return QStringLiteral("timed out after %1 s").arg(timeoutMs / 1000.0);   // "1.5", "5"
     return r.combined();
 }
 
@@ -74,6 +76,12 @@ NativeSessionManager::NativeSessionManager(MainWindow* window, Fonts* fonts, QOb
     , m_fonts(fonts)
 {
     connect(m_window, &MainWindow::fullscreenToggled, this, &NativeSessionManager::syncFullscreen);
+    // Switching tabs shows that tab's status (a background tab's changes only move its dot).
+    connect(m_window->tabs(), &QTabWidget::currentChanged, this, [this](int index) {
+        auto* tab = qobject_cast<SessionTab*>(m_window->tabs()->widget(index));
+        if (tab && !serialOfTab(tab).isEmpty())
+            m_window->setStatus(tab->statusText(), tab->statusColor());
+    });
     connect(m_window, &MainWindow::detachRequested, this, [this](int index) {
         const QString serial = serialOfTab(m_window->tabs()->widget(index));
         if (!serial.isEmpty())
@@ -238,7 +246,8 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
     connect(tab, &SessionTab::detachRequested, this, [this, serial] { detach(serial); });
     connect(tab, &SessionTab::statusChanged, this, [this, tab](const QString& text, const QColor& dot) {
         m_window->setSessionTabDot(tab, dot);
-        m_window->setStatus(text, dot);
+        if (m_window->tabs()->currentWidget() == tab)   // the status bar shows the current tab only
+            m_window->setStatus(text, dot);
     });
     m_entries[serial] = std::move(owned);
 
@@ -263,11 +272,12 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
 }
 
 // `adb connect <serial>` (logged), then `then` if the entry is still the same one. Wireless only.
-void NativeSessionManager::adbConnect(const QString& serial, int timeoutMs, std::function<void()> then)
+// False (and `then` never runs) when there is no such entry or its AdbClient is gone.
+bool NativeSessionManager::adbConnect(const QString& serial, int timeoutMs, std::function<void()> then)
 {
     Entry* e = entry(serial);
     if (!e || !e->adb)
-        return;
+        return false;
     QPointer<NativeSessionManager> self(this);
     const quint64 token = e->token;
     const QColor color = e->color;
@@ -278,14 +288,13 @@ void NativeSessionManager::adbConnect(const QString& serial, int timeoutMs, std:
         const Entry* e = self->entry(serial);
         if (!e || e->token != token)
             return;
-        const QString out = r.failedToStart ? QStringLiteral("adb failed to start")
-                            : r.timedOut    ? QStringLiteral("timed out after %1 s").arg(timeoutMs / 1000)
-                                            : r.combined();
+        const QString out = resultText(r, timeoutMs);
         emit self->log(QStringLiteral("adb connect %1 → %2").arg(serial, out.isEmpty() ? QStringLiteral("no output") : out),
                        serial, color);
         if (then)
             then();
     });
+    return true;
 }
 
 // ── Force Wireless ───────────────────────────────────────────────────────────
@@ -516,7 +525,7 @@ void NativeSessionManager::retry(const QString& serial)
         return;
     }
     e->retryPending = true;
-    adbConnect(serial, kAdbReconnectTimeoutMs, [this, serial] {
+    const bool started = adbConnect(serial, kAdbReconnectTimeoutMs, [this, serial] {
         Entry* e = entry(serial);
         e->retryPending = false;
         if (!e->userStopped && e->session->state() == ScrcpySession::State::Stopped) {
@@ -524,6 +533,8 @@ void NativeSessionManager::retry(const QString& serial)
             e->session->start();
         }
     });
+    if (!started)
+        e->retryPending = false;   // no `adb connect` (AdbClient gone): nothing will clear it later
 }
 
 void NativeSessionManager::remove(const QString& serial)

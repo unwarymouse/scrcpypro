@@ -151,7 +151,7 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
     ov->addLayout(buttons);
     grid->addWidget(m_overlay, 0, 0, Qt::AlignCenter);
 
-    m_fullscreenHint = new QLabel(QStringLiteral("Ctrl+Alt+Esc releases the keyboard; F11 leaves fullscreen"), area);
+    m_fullscreenHint = new QLabel(QStringLiteral("Ctrl+Alt+Esc releases the keyboard, then Esc or F11 leaves full screen"), area);
     m_fullscreenHint->setObjectName(QStringLiteral("fullscreenHint"));
     m_fullscreenHint->setStyleSheet(QStringLiteral("QLabel { color: %1; background: rgba(14, 17, 23, 220); border: 1px solid %2;"
                                                    " border-radius: 6px; padding: 6px 12px; }")

@@ -295,13 +295,20 @@ QString Sidebar::selectedId() const
 
 QString Sidebar::manualEndpoint() const
 {
+    const auto validPort = [](const QString& port) {
+        bool ok = false;
+        const int n = port.toInt(&ok);
+        return ok && n >= 1 && n <= 65535;
+    };
     const QString ip = m_ip->text().trimmed();
     if (ip.isEmpty())
         return {};
     if (ip.contains(QLatin1Char(':')))   // a whole "ip:port" typed into the IP entry
-        return ip;
+        return validPort(ip.section(QLatin1Char(':'), -1)) ? ip : QString();
     const QString port = m_port->text().trimmed();
-    return ip + QLatin1Char(':') + (port.isEmpty() ? QString::fromLatin1(kDefaultPort) : port);
+    if (port.isEmpty())
+        return ip + QLatin1Char(':') + QString::fromLatin1(kDefaultPort);
+    return validPort(port) ? ip + QLatin1Char(':') + QString::number(port.toInt()) : QString();
 }
 
 SessionOptions Sidebar::options() const
@@ -404,7 +411,7 @@ void Sidebar::onEntryEdited()
 
 void Sidebar::updateButtons()
 {
-    m_connect->setEnabled(!m_selectedId.isEmpty() || !m_ip->text().trimmed().isEmpty());
+    m_connect->setEnabled(!m_selectedId.isEmpty() || !manualEndpoint().isEmpty());
     m_screenshot->setEnabled(!m_selectedId.isEmpty());
 }
 

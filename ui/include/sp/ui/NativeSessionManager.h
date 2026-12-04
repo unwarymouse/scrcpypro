@@ -125,7 +125,7 @@ private:
     void switchFinish(const QString& usbSerial, const QString& failedStep);
     void startSession(const QString& serial);
     void startPendingRecording(Entry* e);
-    void adbConnect(const QString& serial, int timeoutMs, std::function<void()> then);
+    bool adbConnect(const QString& serial, int timeoutMs, std::function<void()> then);
     void onStateChanged(const QString& serial);
     void remove(const QString& serial);
     void syncFullscreen();

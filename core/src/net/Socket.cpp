@@ -152,20 +152,48 @@ bool isSelfConnected(Native s)
 // Windows creates children with bInheritHandles=TRUE, so every adb process started while a socket
 // is open would hold a duplicate handle: close()/shutdown() then neither reach the peer nor wake a
 // blocked accept()/recv() until that child exits (a long-running `adb shell` never does).
-void makeNonInheritable(Native s)
+// Sockets are created non-inheritable atomically where the platform allows it (WSASocketW with
+// WSA_FLAG_NO_HANDLE_INHERIT, SOCK_CLOEXEC, accept4) so another thread's process spawn cannot slip
+// between creation and the flag; this is the fallback and the belt for accepted Winsock sockets.
+bool makeNonInheritable(Native s)
 {
 #ifdef _WIN32
-    ::SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+    return ::SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0) != 0;
 #else
-    ::fcntl(s, F_SETFD, ::fcntl(s, F_GETFD) | FD_CLOEXEC);
+    const int flags = ::fcntl(s, F_GETFD);
+    return flags != -1 && ::fcntl(s, F_SETFD, flags | FD_CLOEXEC) == 0;
+#endif
+}
+
+// Closes `s` without clobbering the error code of the failure that made us give it up.
+void closePreservingError(Native s)
+{
+#ifdef _WIN32
+    const int e = ::WSAGetLastError();
+    closeNative(s);
+    ::WSASetLastError(e);
+#else
+    const int e = errno;
+    closeNative(s);
+    errno = e;
 #endif
 }
 
 Native newTcpSocket()
 {
+#ifdef _WIN32
+    // WSA_FLAG_OVERLAPPED keeps what ::socket() creates by default.
+    Native s = ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+#elif defined(SOCK_CLOEXEC)
+    Native s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+#else
     Native s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s != kInvalid)
-        makeNonInheritable(s);
+    if (s != kInvalid && !makeNonInheritable(s)) {
+        closePreservingError(s);
+        return kInvalid;
+    }
+#endif
 #ifdef __APPLE__
     if (s != kInvalid) {
         int one = 1;
@@ -173,6 +201,21 @@ Native newTcpSocket()
     }
 #endif
     return s;
+}
+
+// accept() with the result non-inheritable: atomically via accept4 where it exists.
+Native acceptNonInheritable(Native listener)
+{
+#if defined(__linux__)
+    return ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+#else
+    const Native c = ::accept(listener, nullptr, nullptr);
+    if (c != kInvalid && !makeNonInheritable(c)) {
+        closePreservingError(c);
+        return kInvalid;
+    }
+    return c;
+#endif
 }
 
 #ifdef _WIN32
@@ -245,7 +288,13 @@ Socket Socket::fromFd(int fd)
     Socket s;
     if (fd != -1) {
         const Native n = toNative(std::intptr_t(fd));
-        setBlocking(n, true);  // descriptors handed over by Qt are non-blocking
+        // Descriptors handed over by Qt are non-blocking and may be inheritable. Ownership moves to
+        // us either way, so a descriptor we cannot prepare is closed rather than leaked.
+        if (!setBlocking(n, true) || !makeNonInheritable(n)) {
+            s.setSystemError("fromFd");
+            closeNative(n);
+            return s;
+        }
         s.m_fd.store(fromNative(n));
     }
     return s;
@@ -396,7 +445,7 @@ std::optional<Socket> Socket::accept(int timeoutMs)
                 return std::nullopt;
             }
         }
-        const Native c = ::accept(s, nullptr, nullptr);
+        const Native c = acceptNonInheritable(s);
         if (c == kInvalid) {
             const int e = lastErrno();
             if (interruptedCall(e) && !m_interrupted.load())
@@ -409,7 +458,6 @@ std::optional<Socket> Socket::accept(int timeoutMs)
             setError(QStringLiteral("interrupted"));
             return std::nullopt;
         }
-        makeNonInheritable(c);
         Socket accepted;
         accepted.m_fd.store(fromNative(c));
         return accepted;

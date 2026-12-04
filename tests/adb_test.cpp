@@ -234,6 +234,32 @@ private slots:
         QVERIFY2(t.elapsed() < 2000, qPrintable(QString::number(t.elapsed())));
     }
 
+    // The process exits before the timeout, but the event loop is blocked past the deadline, so the
+    // timeout timer and the process's finished() are both pending when it resumes. A child that exited
+    // on its own is never reported as timed out, whichever of the two is delivered first.
+    void run_async_exit_beats_late_timeout()
+    {
+        auto adb = std::unique_ptr<sp::AdbClient>(makeFake());
+        for (int i = 0; i < 3; ++i) {
+            QEventLoop loop;
+            sp::AdbResult got;
+            bool called = false;
+            adb->run({"connect", "1.2.3.4:5555"}, 50, [&](sp::AdbResult r) {
+                got = r;
+                called = true;
+                loop.quit();
+            });
+            QThread::msleep(2500);   // the fake adb starts, prints and exits meanwhile
+            QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+            if (!called)
+                loop.exec();
+            QVERIFY(called);
+            QVERIFY2(!got.timedOut, qPrintable(QString::number(i)));
+            QVERIFY2(got.ok(), qPrintable(got.combined()));
+            QCOMPARE(got.combined(), QStringLiteral("connected to 1.2.3.4:5555"));
+        }
+    }
+
     void destroying_client_reaps_running_commands()
     {
         QTest::failOnWarning(QRegularExpression(QStringLiteral("Destroyed while process")));

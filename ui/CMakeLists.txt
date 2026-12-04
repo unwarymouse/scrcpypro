@@ -3,10 +3,14 @@
 # Shaders are embedded through resources/ui.qrc (AUTORCC); VideoView calls Q_INIT_RESOURCE(ui)
 # because the linker drops an unreferenced resource object from a static library.
 add_library(scrcpy_ui STATIC
+    include/sp/ui/AdbTasks.h
     include/sp/ui/AppController.h
+    include/sp/ui/AppPaths.h
     include/sp/ui/ConsoleWidget.h
+    include/sp/ui/DeviceDirectory.h
     include/sp/ui/DeviceOptionsDialog.h
     include/sp/ui/DeviceRow.h
+    include/sp/ui/ExternalSessionManager.h
     include/sp/ui/FloatingSessionWindow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
@@ -25,10 +29,14 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/VideoView.h
     include/sp/ui/YuvToRgb.h
     resources/ui.qrc
+    src/AdbTasks.cpp
     src/AppController.cpp
+    src/AppPaths.cpp
     src/ConsoleWidget.cpp
+    src/DeviceDirectory.cpp
     src/DeviceOptionsDialog.cpp
     src/DeviceRow.cpp
+    src/ExternalSessionManager.cpp
     src/FloatingSessionWindow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp

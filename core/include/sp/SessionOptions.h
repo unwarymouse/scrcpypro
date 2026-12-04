@@ -41,7 +41,7 @@ struct SessionOptions {
     QStringList toScrcpyCliArgs(const QString& serial, bool forceWireless) const;
     QJsonObject toJson() const;                                   // every field, stable key names (camelCase as above)
     static SessionOptions fromJson(const QJsonObject& o, const SessionOptions& base);   // sparse: missing keys keep `base`
-    static bool isWirelessSerial(const QString& serial);          // ^\d+\.\d+\.\d+\.\d+:\d+$
+    static bool isWirelessSerial(const QString& serial);          // \A[0-9]+(\.[0-9]+){3}:[0-9]+\z (ASCII, no trailing newline)
     // ^\d+:\d+:\d+:\d+$ (W:H:X:Y). Anything else is treated as "no crop": the value reaches `adb shell` (PROTO §A.2).
     static bool isValidCrop(const QString& crop);
     // No space and none of ;'"*$?&`#\|<>[]{}()!~ CR LF: a server option value passed through `adb shell` (PROTO §A.2).
