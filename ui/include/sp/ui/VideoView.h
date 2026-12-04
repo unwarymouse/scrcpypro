@@ -41,6 +41,9 @@ public:
     // Capture: accept ShortcutOverride for every key except Ctrl+Alt+Escape, so application
     // shortcuts reach the device instead (RENDER §5.3).
     void setCaptureKeyboard(bool capture);
+    // UHID keyboard: keys leave as hidKey() (physical key, no text, no auto-repeat: the device
+    // repeats and applies its own layout) instead of key()/text(). Ctrl+V stays pasteRequested().
+    void setHidKeyboard(bool hid);
 
     bool hasFrame() const;
     VideoFrame lastFrame() const;   // for screenshots
@@ -54,6 +57,7 @@ signals:
     void scroll(QPoint pos, QSize frameSize, float hscroll, float vscroll);
     void key(sp::proto::KeyAction action, qint32 keycode, qint32 metaState, quint32 repeat);
     void text(const QString& text);
+    void hidKey(quint8 usage, bool down);   // HID keyboard usage (sp/input/HidKeyboard.h)
     void backOrScreenOn(sp::proto::KeyAction action);   // right button
     void homeKey(sp::proto::KeyAction action);          // middle button
     void appSwitchKey(sp::proto::KeyAction action);     // X1
@@ -110,6 +114,8 @@ private:
     QPoint m_lastFingerPos;
     quint32 m_repeat = 0;
     QHash<quint32, qint32> m_heldKeys;   // scan code (or Qt key) -> keycode whose Down was sent
+    bool m_hidKeyboard = false;
+    QHash<quint32, quint8> m_heldHid;    // scan code (or Qt key) -> HID usage whose Down was sent
     Qt::MouseButtons m_heldButtons;      // right/middle/X1 whose Down was sent
 
     // QPainter fallback. Unsupported = no GL at construction, or no context can be created at all:

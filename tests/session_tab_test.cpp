@@ -9,6 +9,7 @@
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
 #include "sp/ui/FloatingSessionWindow.h"
+#include "sp/ui/HidKeyMap.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/StatsOverlay.h"
@@ -351,6 +352,42 @@ private slots:
         // Up has pressure 0, Down pressure 1 (u16 fixed point at offset 22).
         QCOMPARE(qFromBigEndian<quint16>(bytes.constData() + 22), quint16(0xFFFF));
         QCOMPARE(qFromBigEndian<quint16>(bytes.constData() + 32 + 22), quint16(0));
+    }
+
+    // "Physical Keyboard (UHID)" in a tab: UHID_CREATE at connect, then one 8-byte report per key
+    // change instead of key events and text.
+    void uhid_keyboard_creates_the_device_and_sends_reports()
+    {
+        const QString dump = m_dir.filePath(QStringLiteral("uhid-%1.bin").arg(m_counter));
+        qputenv("FAKE_SCRCPY_FLAGS", QStringLiteral("--dump-control \"%1\"").arg(dump).toLocal8Bit());
+        sp::SessionOptions options = quietOptions();
+        options.keyboard = sp::SessionOptions::Keyboard::Uhid;
+        TabRig rig(options, m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        QVERIFY(rig.session->usesHidKeyboard());
+        QVERIFY2(rig.logs.join(QLatin1Char('\n')).contains(QStringLiteral("keyboard: UHID")), qPrintable(rig.trace()));
+
+        sp::ui::VideoView* view = rig.tab->view();
+        QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);   // Shift down, A down, A up, Shift up
+
+        const QByteArray descriptor = sp::HidKeyboard::reportDescriptor();
+        const QByteArray create = sp::proto::uhidCreate(1, 0, 0, {}, descriptor);
+        // The host's CapsLock / NumLock, when on, are tapped first (two reports each).
+        const int lockReports = int(sp::ui::hostLockKeysOn().size()) * 2;
+        const int reportSize = 5 + 8;
+        const int expected = int(create.size()) + (lockReports + 4) * reportSize;
+        QTRY_COMPARE_WITH_TIMEOUT(int(readBytes(dump).size()), expected, 3000);
+        QTest::qWait(200);
+        const QByteArray bytes = readBytes(dump);
+        QCOMPARE(int(bytes.size()), expected);
+        QCOMPARE(bytes.left(create.size()), create);
+        QByteArray typed = bytes.mid(create.size() + lockReports * reportSize);
+        const auto report = [](const char* hexReport) {
+            return sp::proto::uhidInput(1, QByteArray::fromHex(hexReport));
+        };
+        QCOMPARE(typed, report("0200000000000000") + report("0200040000000000")
+                            + report("0200000000000000") + report("0000000000000000"));
     }
 
     void toolbar_home_sends_keycode_3_down_up()

@@ -1,6 +1,7 @@
 #include "sp/VideoFrame.h"
 #include "sp/protocol/Constants.h"
 #include "sp/ui/FrameMapper.h"
+#include "sp/ui/HidKeyMap.h"
 #include "sp/ui/KeyMap.h"
 #include "sp/ui/VideoView.h"
 #include "sp/ui/YuvToRgb.h"
@@ -592,6 +593,107 @@ private slots:
         QCOMPARE(spy.at(1).at(0).value<KeyAction>(), KeyAction::Up);
         QCOMPARE(spy.at(1).at(1).value<qint32>(), akey::A);
         QCOMPARE(text.count(), 0);
+    }
+
+    void hid_mode_emits_usages_not_keycodes_or_text()
+    {
+        showView();
+        m_view->setHidKeyboard(true);
+        QSignalSpy hid(m_view.get(), &VideoView::hidKey);
+        QSignalSpy key(m_view.get(), &VideoView::key);
+        QSignalSpy text(m_view.get(), &VideoView::text);
+        // QTest presses and releases the modifier key around each click.
+        QTest::keyClick(m_view.get(), Qt::Key_A, Qt::ShiftModifier);
+        QTest::keyClick(m_view.get(), Qt::Key_1, Qt::ShiftModifier);   // "!" is text in SDK mode
+        QCOMPARE(key.count(), 0);
+        QCOMPARE(text.count(), 0);
+        const QList<QPair<int, bool>> expected{{0xE1, true}, {0x04, true}, {0x04, false}, {0xE1, false},
+                                               {0xE1, true}, {0x1E, true}, {0x1E, false}, {0xE1, false}};
+        QCOMPARE(hid.count(), expected.size());
+        for (int i = 0; i < expected.size(); ++i) {
+            QCOMPARE(hid.at(i).at(0).toInt(), expected.at(i).first);
+            QCOMPARE(hid.at(i).at(1).toBool(), expected.at(i).second);
+        }
+    }
+
+    void hid_mode_ignores_autorepeat_and_releases_on_focus_loss()
+    {
+        showView();
+        m_view->setHidKeyboard(true);
+        QSignalSpy hid(m_view.get(), &VideoView::hidKey);
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"), true);
+        QCoreApplication::sendEvent(m_view.get(), &press);
+        QCoreApplication::sendEvent(m_view.get(), &repeat);
+        QCoreApplication::sendEvent(m_view.get(), &repeat);
+        QCOMPARE(hid.count(), 1);
+        m_view->setInputEnabled(false);   // as on focus loss: nothing stays pressed on the device
+        QCOMPARE(hid.count(), 2);
+        QCOMPARE(hid.at(1).at(0).toInt(), 0x04);
+        QCOMPARE(hid.at(1).at(1).toBool(), false);
+        m_view->setInputEnabled(true);
+
+        // Leaving HID mode releases what was pressed in it.
+        QCoreApplication::sendEvent(m_view.get(), &press);
+        m_view->setHidKeyboard(false);
+        QCOMPARE(hid.count(), 4);
+        QCOMPARE(hid.at(3).at(1).toBool(), false);
+    }
+
+    void hid_mode_ctrl_v_still_requests_a_paste()
+    {
+        showView();
+        m_view->setHidKeyboard(true);
+        QSignalSpy hid(m_view.get(), &VideoView::hidKey);
+        QSignalSpy paste(m_view.get(), &VideoView::pasteRequested);
+        QTest::keyClick(m_view.get(), Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(paste.count(), 1);
+        QCOMPARE(hid.count(), 2);   // Ctrl down and up; the V itself is the paste
+        QCOMPARE(hid.at(0).at(0).toInt(), 0xE0);
+        QCOMPARE(hid.at(1).at(0).toInt(), 0xE0);
+    }
+
+    void hid_usage_from_scan_codes()
+    {
+        using namespace sp::ui;
+        // Windows: scan code set 1, bit 0x100 = extended.
+        QCOMPARE(int(hidUsageFromSet1(0x1E)), 0x04);    // A
+        QCOMPARE(int(hidUsageFromSet1(0x10)), 0x14);    // Q position (A on AZERTY: the key, not the letter)
+        QCOMPARE(int(hidUsageFromSet1(0x02)), 0x1E);    // 1
+        QCOMPARE(int(hidUsageFromSet1(0x0B)), 0x27);    // 0
+        QCOMPARE(int(hidUsageFromSet1(0x1C)), 0x28);    // Enter
+        QCOMPARE(int(hidUsageFromSet1(0x11C)), 0x58);   // keypad Enter
+        QCOMPARE(int(hidUsageFromSet1(0x1D)), 0xE0);    // left Ctrl
+        QCOMPARE(int(hidUsageFromSet1(0x11D)), 0xE4);   // right Ctrl
+        QCOMPARE(int(hidUsageFromSet1(0x36)), 0xE5);    // right Shift
+        QCOMPARE(int(hidUsageFromSet1(0x138)), 0xE6);   // right Alt
+        QCOMPARE(int(hidUsageFromSet1(0x148)), 0x52);   // Up
+        QCOMPARE(int(hidUsageFromSet1(0x48)), 0x60);    // keypad 8
+        QCOMPARE(int(hidUsageFromSet1(0x153)), 0x4C);   // Delete
+        QCOMPARE(int(hidUsageFromSet1(0x145)), 0x53);   // NumLock
+        QCOMPARE(int(hidUsageFromSet1(0x45)), 0x48);    // Pause
+        QCOMPARE(int(hidUsageFromSet1(0x58)), 0x45);    // F12
+        QCOMPARE(int(hidUsageFromSet1(0x56)), 0x64);    // the key left of Z on ISO keyboards
+        QCOMPARE(int(hidUsageFromSet1(0x15B)), 0xE3);   // left Windows
+        QCOMPARE(int(hidUsageFromSet1(0x59)), 0);
+        QCOMPARE(int(hidUsageFromSet1(0x1FF)), 0);
+        // Linux: evdev key codes.
+        QCOMPARE(int(hidUsageFromEvdev(30)), 0x04);     // KEY_A
+        QCOMPARE(int(hidUsageFromEvdev(28)), 0x28);     // KEY_ENTER
+        QCOMPARE(int(hidUsageFromEvdev(96)), 0x58);     // KEY_KPENTER
+        QCOMPARE(int(hidUsageFromEvdev(69)), 0x53);     // KEY_NUMLOCK
+        QCOMPARE(int(hidUsageFromEvdev(119)), 0x48);    // KEY_PAUSE
+        QCOMPARE(int(hidUsageFromEvdev(103)), 0x52);    // KEY_UP
+        QCOMPARE(int(hidUsageFromEvdev(100)), 0xE6);    // KEY_RIGHTALT
+        QCOMPARE(int(hidUsageFromEvdev(125)), 0xE3);    // KEY_LEFTMETA
+        QCOMPARE(int(hidUsageFromEvdev(88)), 0x45);     // KEY_F12
+        QCOMPARE(int(hidUsageFromEvdev(240)), 0);
+        // No scan code: the Qt key, as on a US layout.
+        QCOMPARE(int(hidUsageFromQtKey(Qt::Key_Z)), 0x1D);
+        QCOMPARE(int(hidUsageFromQtKey(Qt::Key_F5)), 0x3E);
+        QCOMPARE(int(hidUsageFromQtKey(Qt::Key_Backtab)), 0x2B);
+        QCOMPARE(int(hidUsageFromQtKey(Qt::Key_Control)), 0xE0);
+        QCOMPARE(int(hidUsageFromQtKey(Qt::Key_VolumeUp)), 0);
     }
 
     void key_autorepeat_counts_up()

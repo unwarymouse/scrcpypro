@@ -1,5 +1,6 @@
 #include "sp/ui/VideoView.h"
 
+#include "sp/ui/HidKeyMap.h"
 #include "sp/ui/KeyMap.h"
 #include "sp/ui/YuvToRgb.h"
 
@@ -159,6 +160,14 @@ void VideoView::setInputEnabled(bool enabled)
         releaseHeldButtons();
     }
     m_inputEnabled = enabled;
+}
+
+void VideoView::setHidKeyboard(bool hid)
+{
+    if (hid == m_hidKeyboard)
+        return;
+    releaseHeldKeys();   // in the mode they were pressed in
+    m_hidKeyboard = hid;
 }
 
 void VideoView::setCursorHidden(bool hidden)
@@ -401,6 +410,18 @@ void VideoView::keyPressEvent(QKeyEvent* e)
             emit pasteRequested(QGuiApplication::clipboard()->text());
         return;
     }
+    if (m_hidKeyboard) {
+        const quint8 usage = hidUsage(e);
+        if (usage == 0) {
+            e->ignore();
+            return;
+        }
+        if (!e->isAutoRepeat()) {   // the device repeats a held key itself
+            m_heldHid.insert(keyIdentity(e), usage);
+            emit hidKey(usage, true);
+        }
+        return;
+    }
     const KeyMapping m = mapKey(e->key(), mods, e->text());
     if (m.isTextKey) {
         emit text(e->text());
@@ -419,6 +440,12 @@ void VideoView::keyReleaseEvent(QKeyEvent* e)
 {
     if (!m_inputEnabled || e->isAutoRepeat()) {
         e->ignore();
+        return;
+    }
+    if (const auto hid = m_heldHid.constFind(keyIdentity(e)); hid != m_heldHid.cend()) {
+        const quint8 usage = hid.value();
+        m_heldHid.erase(hid);
+        emit hidKey(usage, false);
         return;
     }
     const auto it = m_heldKeys.constFind(keyIdentity(e));
@@ -456,6 +483,10 @@ void VideoView::releaseHeldKeys()
     m_heldKeys.clear();
     for (qint32 keycode : held)
         emit key(KeyAction::Up, keycode, 0, 0);
+    const QList<quint8> heldHid = m_heldHid.values();
+    m_heldHid.clear();
+    for (quint8 usage : heldHid)
+        emit hidKey(usage, false);
 }
 
 // ---- QPainter fallback -----------------------------------------------------------------------

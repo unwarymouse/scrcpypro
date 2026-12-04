@@ -134,7 +134,10 @@ void OptionsPanel::build()
         cb->setToolTip(QStringLiteral("External scrcpy window only"));
     m_viewOnly = addCheck(QStringLiteral("viewOnly"), QStringLiteral("View Only (no control)"));
     m_uhidKeyboard = addCheck(QStringLiteral("uhidKeyboard"), QStringLiteral("Physical Keyboard (UHID)"));
-    m_uhidKeyboard->setToolTip(QStringLiteral("External scrcpy window only (not implemented in in-app tabs yet)"));
+    m_uhidKeyboard->setToolTip(QStringLiteral("Type through a simulated USB keyboard: every key and shortcut reaches the device, "
+                                              "which applies its own layout (set it on the device under Settings → "
+                                              "System → Keyboard → Physical keyboard). Off: keys are injected as "
+                                              "Android key events and text."));
 
     m_maxFps = new QLineEdit(this);
     m_maxFps->setObjectName(QStringLiteral("maxFpsEdit"));

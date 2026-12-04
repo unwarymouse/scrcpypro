@@ -28,7 +28,7 @@ compiles and passes its tests in WSL (Ubuntu 24.04); see below.
   The paired device is remembered. The console shows each command with the code masked.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
   force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
-  auto-reconnect, recording. Fullscreen, always on top, borderless and UHID keyboard apply to
+  auto-reconnect, recording. Fullscreen, always on top and borderless apply to
   external windows only. Force Wireless ADB (on by default) mirrors a USB device over Wi-Fi in tabs
   too: the app reads the phone's Wi-Fi address, runs `adb tcpip 5555` and `adb connect <ip>:5555`,
   remembers that endpoint for the device and opens the tab on it, so the cable is free (e.g. for
@@ -86,6 +86,17 @@ Keyboard capture is **on** by default. While the video has focus, every key goes
 including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Keys* toggle first, then the
 application shortcuts work again. When you enter full screen with capture on, a hint shows for
 4 s.
+
+## Physical keyboard (UHID)
+
+By default a tab injects Android key events and text, which covers ASCII and little else. With
+*Physical Keyboard (UHID)* ticked, the tab (like an external window) creates a simulated USB
+keyboard on the device instead and sends it the physical keys you press. Every key and shortcut
+then reaches the device (Alt+Tab, Ctrl+A, Win+…), and the device turns keys into characters with
+its own layout. Set that layout once on the phone: Settings → System → Keyboard → Physical
+keyboard. Key repeat is the device's. Ctrl+V still pastes the PC clipboard. It needs input, so
+View Only sessions do not get the keyboard. While it is connected Android may hide the on-screen
+keyboard.
 
 ## External-window mode
 
@@ -234,8 +245,8 @@ under `xvfb-run`.
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
 - Pairing works with a pairing code only, not with a QR code.
-- The UHID keyboard option applies to external windows only; tabs forward keys as key events and
-  text.
+- UHID keyboard: the host's CapsLock/NumLock state is matched at connect on Windows only, and the
+  keyboard LEDs do not follow the device. On Windows, AltGr reaches the device as Ctrl + right Alt.
 - Decoding is software only (FFmpeg on the CPU). The console lists the available in-app decoders
   at startup.
 - AV1 is not available in tabs.
