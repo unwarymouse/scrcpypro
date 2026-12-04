@@ -29,6 +29,7 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/Toast.h
     include/sp/ui/TrayController.h
     include/sp/ui/VideoView.h
+    include/sp/ui/WirelessSwitcher.h
     include/sp/ui/YuvToRgb.h
     resources/ui.qrc
     src/AdbTasks.cpp
@@ -57,6 +58,7 @@ add_library(scrcpy_ui STATIC
     src/Toast.cpp
     src/TrayController.cpp
     src/VideoView.cpp
+    src/WirelessSwitcher.cpp
     src/YuvToRgb.cpp
 )
 target_include_directories(scrcpy_ui PUBLIC include)

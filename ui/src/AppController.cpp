@@ -200,6 +200,11 @@ QString AppController::recordDir() const
 QString AppController::pickRecordPath(const QString& serial)
 {
     const QString suggested = Recorder::suggestedName(recordDir(), serial, Recorder::Container::Mkv);   // as the tabs
+    if (m_autoMirroring) {   // nobody asked for this connect: no dialog at startup, the suggested name
+        QDir().mkpath(recordDir());
+        log(QStringLiteral("Auto-mirror: recording %1 to %2").arg(serial, QDir::toNativeSeparators(suggested)));
+        return suggested;
+    }
     return m_recordPathPicker ? m_recordPathPicker(suggested)
                               : QFileDialog::getSaveFileName(m_window.get(), QStringLiteral("Record scrcpy session to…"),
                                                              suggested,
@@ -549,7 +554,9 @@ void AppController::autoMirrorOnStartup()
         if (!m_devices->isOnline(r) || !existingSessionKey(r.id).isEmpty())
             continue;
         log(QStringLiteral("Auto-mirroring %1").arg(r.displayName()));
+        m_autoMirroring = true;
         connectTo(r.id, false);
+        m_autoMirroring = false;
     }
 }
 

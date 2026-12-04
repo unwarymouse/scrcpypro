@@ -23,6 +23,7 @@ namespace sp::ui {
 class Fonts;
 class MainWindow;
 class SessionTab;
+class WirelessSwitcher;
 
 // The native (in-app tab) sessions of AppController: one ScrcpySession + SessionTab per adb serial.
 // Resolving the device, the options and the title, and the "Already connected" check stay with
@@ -36,11 +37,8 @@ class SessionTab;
 //
 // Force Wireless (the controller calls it for a USB serial before open()):
 //
-//   switchToWireless() -> `adb -s <usb> shell ip -f inet addr show wlan0` (else `shell ip route`)
-//     -> `adb -s <usb> tcpip 5555` -> `adb connect <ip>:5555` (up to 3 tries while adbd restarts)
-//     -> done("<ip>:5555"); any failed step: a WARNING "Force Wireless: <step> failed — mirroring
-//     over USB" and done(""). The address is read first so a device without Wi-Fi never has its
-//     adbd restarted. Every command is logged with its result.
+//   switchToWireless() runs a WirelessSwitcher (see there) -> done("<ip>:5555"); any failed step:
+//     a WARNING "Force Wireless: <step> failed — mirroring over USB" and done("").
 //
 // Recording: open() with a recordPath calls ScrcpySession::startRecording() before the session
 // starts, so the file begins at the first packet (the session rolls over to -reconnectN files
@@ -111,18 +109,8 @@ signals:
 
 private:
     struct Entry;
-    struct WirelessSwitch;
-    using SwitchStep = std::function<void(WirelessSwitch& s, const AdbResult& r, const QString& out)>;
 
     Entry* entry(const QString& serial) const;
-    WirelessSwitch* wirelessSwitch(const QString& usbSerial, quint64 token) const;
-    void switchRun(const QString& usbSerial, const QStringList& args, int timeoutMs, SwitchStep next);
-    void switchLog(const WirelessSwitch& s, const QStringList& args, const QString& result);
-    void switchReadAddress(const QString& usbSerial, bool viaRoute);
-    void switchTcpip(const QString& usbSerial);
-    void switchConnectLater(const QString& usbSerial);
-    void switchConnect(const QString& usbSerial);
-    void switchFinish(const QString& usbSerial, const QString& failedStep);
     void startSession(const QString& serial);
     void startPendingRecording(Entry* e);
     bool adbConnect(const QString& serial, int timeoutMs, std::function<void()> then);
@@ -139,7 +127,7 @@ private:
     bool m_showStats = false;
     quint64 m_nextToken = 1;
     std::map<QString, std::unique_ptr<Entry>> m_entries;   // by adb serial
-    std::map<QString, std::unique_ptr<WirelessSwitch>> m_switches;   // by USB serial
+    WirelessSwitcher* m_switcher;   // Force Wireless; owned (child)
 };
 
 } // namespace sp::ui

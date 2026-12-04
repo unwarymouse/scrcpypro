@@ -915,10 +915,12 @@ void ScrcpySession::onRecordClosed(const QString& path, bool ok, const QString& 
         return;
     }
     if (packets == 0) {
-        const QString text = QStringLiteral("nothing was recorded to %1 (no key frame arrived)").arg(native);
+        // Told to the user either way: after a stop of theirs, or when the stream ended first.
+        const QString text = QStringLiteral("nothing was recorded to %1 (%2)")
+                                 .arg(native, user ? QStringLiteral("no key frame arrived")
+                                                   : QStringLiteral("the stream ended before a key frame arrived"));
         emit log(QStringLiteral("recording: %1").arg(text));
-        if (user)
-            emit recordingFailed(text);
+        emit recordingFailed(text);
         return;
     }
     emit log(QStringLiteral("recording saved → %1 (%2 packets, %3)").arg(native).arg(packets).arg(sizeText(bytes)));

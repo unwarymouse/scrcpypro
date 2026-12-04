@@ -3,10 +3,12 @@
 #include "sp/adb/AdbClient.h"
 #include "sp/adb/AdbParse.h"
 #include "sp/session/ScrcpySession.h"
+#include "sp/ui/AdbTasks.h"
 #include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/VideoView.h"
+#include "sp/ui/WirelessSwitcher.h"
 #include "sp/video/Recorder.h"
 
 #include <QGuiApplication>
@@ -23,35 +25,7 @@ constexpr int kAdbConnectTimeoutMs = 5000;
 // calls would otherwise race a still-pending `adb connect`).
 constexpr int kAdbReconnectTimeoutMs = 1500;
 
-// Force Wireless.
-constexpr int kWirelessPort = 5555;
-constexpr int kReadAddressTimeoutMs = 5000;
-constexpr int kTcpipTimeoutMs = 10000;
-constexpr int kWirelessConnectTimeoutMs = 5000;
-constexpr int kWirelessConnectTries = 3;
-constexpr int kWirelessConnectDelayMs = 1500;   // before each try: adbd restarts in TCP mode after `adb tcpip`
-
-QString resultText(const AdbResult& r, int timeoutMs)
-{
-    if (r.failedToStart)
-        return QStringLiteral("adb failed to start");
-    if (r.timedOut)
-        return QStringLiteral("timed out after %1 s").arg(timeoutMs / 1000.0);   // "1.5", "5"
-    return r.combined();
-}
-
 } // namespace
-
-// A Force Wireless switch in flight (see the header).
-struct NativeSessionManager::WirelessSwitch {
-    QPointer<AdbClient> adb;
-    QString usbSerial;
-    QColor color;
-    quint64 token = 0;
-    QString endpoint;   // <ip>:5555 once the address is known
-    int connectTries = 0;
-    std::function<void(const QString&)> done;
-};
 
 struct NativeSessionManager::Entry {
     QString serial;
@@ -74,7 +48,9 @@ NativeSessionManager::NativeSessionManager(MainWindow* window, Fonts* fonts, QOb
     : QObject(parent)
     , m_window(window)
     , m_fonts(fonts)
+    , m_switcher(new WirelessSwitcher(QStringLiteral("Force Wireless: "), WirelessSwitcher::NoAddress::Fail, this))
 {
+    connect(m_switcher, &WirelessSwitcher::log, this, &NativeSessionManager::log);
     connect(m_window, &MainWindow::fullscreenToggled, this, &NativeSessionManager::syncFullscreen);
     // Switching tabs shows that tab's status (a background tab's changes only move its dot).
     connect(m_window->tabs(), &QTabWidget::currentChanged, this, [this](int index) {
@@ -288,7 +264,7 @@ bool NativeSessionManager::adbConnect(const QString& serial, int timeoutMs, std:
         const Entry* e = self->entry(serial);
         if (!e || e->token != token)
             return;
-        const QString out = resultText(r, timeoutMs);
+        const QString out = adbResultText(r, timeoutMs);
         emit self->log(QStringLiteral("adb connect %1 → %2").arg(serial, out.isEmpty() ? QStringLiteral("no output") : out),
                        serial, color);
         if (then)
@@ -304,139 +280,20 @@ void NativeSessionManager::switchToWireless(AdbClient* adb, const QString& usbSe
 {
     if (!adb || isSwitching(usbSerial))
         return;
-    auto s = std::make_unique<WirelessSwitch>();
-    s->adb = adb;
-    s->usbSerial = usbSerial;
-    s->color = color;
-    s->token = m_nextToken++;
-    s->done = std::move(done);
-    m_switches[usbSerial] = std::move(s);
-    emit log(QStringLiteral("Force Wireless: switching %1 from USB to Wi-Fi (adb tcpip %2)…").arg(usbSerial).arg(kWirelessPort),
+    emit log(QStringLiteral("Force Wireless: switching %1 from USB to Wi-Fi (adb tcpip %2)…").arg(usbSerial).arg(WirelessSwitcher::kPort),
              usbSerial, color);
-    switchReadAddress(usbSerial, false);
+    m_switcher->start(adb, usbSerial, color,
+                      [this, usbSerial, color, done = std::move(done)](const QString& endpoint, const QString& failedStep) {
+        if (!failedStep.isEmpty())
+            emit log(QStringLiteral("WARNING: Force Wireless: %1 failed — mirroring over USB").arg(failedStep), usbSerial, color);
+        if (done)
+            done(endpoint);
+    });
 }
 
 bool NativeSessionManager::isSwitching(const QString& usbSerial) const
 {
-    return m_switches.count(usbSerial) > 0;
-}
-
-NativeSessionManager::WirelessSwitch* NativeSessionManager::wirelessSwitch(const QString& usbSerial, quint64 token) const
-{
-    const auto it = m_switches.find(usbSerial);
-    return it != m_switches.end() && it->second->token == token ? it->second.get() : nullptr;
-}
-
-// One adb step of a switch: `next` runs with its result while the switch is still the same one.
-void NativeSessionManager::switchRun(const QString& usbSerial, const QStringList& args, int timeoutMs, SwitchStep next)
-{
-    const auto it = m_switches.find(usbSerial);
-    if (it == m_switches.end())
-        return;
-    WirelessSwitch* s = it->second.get();
-    if (!s->adb) {
-        switchFinish(usbSerial, QStringLiteral("adb"));
-        return;
-    }
-    QPointer<NativeSessionManager> self(this);
-    const quint64 token = s->token;
-    s->adb->run(args, timeoutMs, [self, usbSerial, token, timeoutMs, next = std::move(next)](const AdbResult& r) {
-        if (!self)
-            return;
-        if (WirelessSwitch* s = self->wirelessSwitch(usbSerial, token))
-            next(*s, r, resultText(r, timeoutMs));
-    });
-}
-
-void NativeSessionManager::switchLog(const WirelessSwitch& s, const QStringList& args, const QString& result)
-{
-    const QString cmd = s.adb ? s.adb->displayCommand(args) : QStringLiteral("adb ") + args.join(QLatin1Char(' '));
-    emit log(QStringLiteral("Force Wireless: %1 → %2").arg(cmd, result.isEmpty() ? QStringLiteral("no output") : result),
-             s.usbSerial, s.color);
-}
-
-// The Wi-Fi address first: `ip -f inet addr show wlan0`, else the src of a wlan route.
-void NativeSessionManager::switchReadAddress(const QString& usbSerial, bool viaRoute)
-{
-    const QStringList args = viaRoute
-        ? QStringList{QStringLiteral("-s"), usbSerial, QStringLiteral("shell"), QStringLiteral("ip"), QStringLiteral("route")}
-        : QStringList{QStringLiteral("-s"), usbSerial, QStringLiteral("shell"), QStringLiteral("ip"), QStringLiteral("-f"),
-                      QStringLiteral("inet"), QStringLiteral("addr"), QStringLiteral("show"), QStringLiteral("wlan0")};
-    switchRun(usbSerial, args, kReadAddressTimeoutMs, [this, usbSerial, args, viaRoute](WirelessSwitch& s, const AdbResult& r, const QString& out) {
-        const QString ip = r.ok() ? adbparse::parseWlanIp(r.stdOut) : QString();
-        if (ip.isEmpty()) {
-            const QString why = r.ok() || out.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(out.section(QLatin1Char('\n'), 0, 0));
-            switchLog(s, args, QStringLiteral("no Wi-Fi address") + why);
-            if (viaRoute)
-                switchFinish(usbSerial, QStringLiteral("reading the Wi-Fi address"));
-            else
-                switchReadAddress(usbSerial, true);
-            return;
-        }
-        switchLog(s, args, ip);
-        s.endpoint = QStringLiteral("%1:%2").arg(ip).arg(kWirelessPort);
-        switchTcpip(usbSerial);
-    });
-}
-
-void NativeSessionManager::switchTcpip(const QString& usbSerial)
-{
-    const QStringList args{QStringLiteral("-s"), usbSerial, QStringLiteral("tcpip"), QString::number(kWirelessPort)};
-    switchRun(usbSerial, args, kTcpipTimeoutMs, [this, usbSerial, args](WirelessSwitch& s, const AdbResult& r, const QString& out) {
-        switchLog(s, args, out);
-        if (!r.ok()) {
-            switchFinish(usbSerial, QStringLiteral("adb tcpip %1").arg(kWirelessPort));
-            return;
-        }
-        switchConnectLater(usbSerial);
-    });
-}
-
-void NativeSessionManager::switchConnectLater(const QString& usbSerial)
-{
-    const auto it = m_switches.find(usbSerial);
-    if (it == m_switches.end())
-        return;
-    const quint64 token = it->second->token;
-    QTimer::singleShot(kWirelessConnectDelayMs, this, [this, usbSerial, token] {
-        if (wirelessSwitch(usbSerial, token))
-            switchConnect(usbSerial);
-    });
-}
-
-void NativeSessionManager::switchConnect(const QString& usbSerial)
-{
-    const auto it = m_switches.find(usbSerial);
-    if (it == m_switches.end())
-        return;
-    ++it->second->connectTries;
-    const QStringList args{QStringLiteral("connect"), it->second->endpoint};
-    switchRun(usbSerial, args, kWirelessConnectTimeoutMs, [this, usbSerial, args](WirelessSwitch& s, const AdbResult& r, const QString& out) {
-        switchLog(s, args, out);
-        if (!r.timedOut && !r.failedToStart && adbparse::connectSucceeded(out))
-            switchFinish(usbSerial, {});
-        else if (s.connectTries < kWirelessConnectTries)
-            switchConnectLater(usbSerial);
-        else
-            switchFinish(usbSerial, QStringLiteral("adb connect %1").arg(s.endpoint));
-    });
-}
-
-// Ends the switch: done(endpoint), or a WARNING and done("") after a failed step.
-void NativeSessionManager::switchFinish(const QString& usbSerial, const QString& failedStep)
-{
-    const auto it = m_switches.find(usbSerial);
-    if (it == m_switches.end())
-        return;
-    std::unique_ptr<WirelessSwitch> s = std::move(it->second);
-    m_switches.erase(it);
-    QString endpoint = s->endpoint;
-    if (!failedStep.isEmpty()) {
-        emit log(QStringLiteral("WARNING: Force Wireless: %1 failed — mirroring over USB").arg(failedStep), usbSerial, s->color);
-        endpoint.clear();
-    }
-    if (s->done)
-        s->done(endpoint);
+    return m_switcher->isSwitching(usbSerial);
 }
 
 void NativeSessionManager::startSession(const QString& serial)
@@ -498,7 +355,7 @@ void NativeSessionManager::stop(const QString& serial)
 
 void NativeSessionManager::stopAll()
 {
-    m_switches.clear();   // their pending adb calls and timers find nothing; `done` never runs
+    m_switcher->cancelAll();   // `done` never runs
     for (const QString& serial : serials())
         stop(serial);
     for (auto& [serial, e] : m_entries)   // closed, not re-docked; remove() deletes them

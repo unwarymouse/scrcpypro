@@ -305,6 +305,17 @@ private slots:
         QCOMPARE(Recorder::pathForAttempt(QStringLiteral("a/b"), 3), QStringLiteral("a/b-reconnect3"));
         QCOMPARE(Recorder::pathForAttempt(QString(), 3), QString());
 
+        // A reconnect file never replaces an existing one.
+        const QString base = m_dir.filePath(QStringLiteral("taken.mkv"));
+        const QString first = m_dir.filePath(QStringLiteral("taken-reconnect1.mkv"));
+        QCOMPARE(Recorder::pathForAttempt(base, 1), first);
+        for (const QString& name : {first, m_dir.filePath(QStringLiteral("taken-reconnect1-2.mkv"))}) {
+            QFile f(name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        QCOMPARE(Recorder::pathForAttempt(base, 1), m_dir.filePath(QStringLiteral("taken-reconnect1-3.mkv")));
+        QCOMPARE(Recorder::pathForAttempt(base, 2), m_dir.filePath(QStringLiteral("taken-reconnect2.mkv")));
+
         const QString mkv = Recorder::suggestedName(QStringLiteral("C:/rec"), QStringLiteral("192.168.1.190:5555"), Container::Mkv);
         QVERIFY2(QRegularExpression(QStringLiteral("^C:/rec/scrcpy-192\\.168\\.1\\.190-5555-\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d-\\d\\d\\.mkv$"))
                      .match(mkv)

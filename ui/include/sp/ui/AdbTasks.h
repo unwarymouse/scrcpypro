@@ -12,6 +12,8 @@ struct AdbResult;
 
 namespace sp::ui {
 
+class WirelessSwitcher;
+
 // What an adb call ended with, for a console line: its output, "adb failed to start" or
 // "timed out after N s".
 QString adbResultText(const AdbResult& result, int timeoutMs);
@@ -35,8 +37,8 @@ public:
     void saveScreenshot(const QString& serial, const QString& path);
     // `adb disconnect <serial>`, then detectRequested().
     void disconnectDevice(const QString& serial);
-    // USB -> Wi-Fi: read the device's Wi-Fi address, `adb tcpip 5555`, `adb connect <ip>:5555`,
-    // then detectRequested().
+    // USB -> Wi-Fi with a WirelessSwitcher (`adb tcpip 5555` runs even when the address cannot be
+    // read), then detectRequested().
     void switchToTcpip(const QString& usbSerial);
 
 signals:
@@ -45,6 +47,7 @@ signals:
 
 private:
     std::function<AdbClient*()> m_adb;
+    WirelessSwitcher* m_switcher;   // owned (child)
 };
 
 } // namespace sp::ui
