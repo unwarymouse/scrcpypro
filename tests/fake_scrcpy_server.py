@@ -17,6 +17,7 @@ Exits when the video peer closes (exit 1 if no client connects within 30 s). Imp
 fake_adb.py runs it in-process via runpy, so: no os._exit, daemon threads only.
 """
 import argparse
+import os
 import socket
 import struct
 import sys
@@ -157,6 +158,10 @@ def main(argv):
     with open(args.fixture, "rb") as f:
         data = f.read()
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if os.name != "nt":
+        # A restarted server rebinds the port of the one that just exited (reconnect tests); POSIX
+        # keeps that port in TIME_WAIT without this. (On Windows the option means something else.)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     control = None
     try:
         listener.bind(("127.0.0.1", args.port))

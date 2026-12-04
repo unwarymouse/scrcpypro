@@ -477,7 +477,7 @@ private slots:
     // An unreadable devices.json / settings.json is moved aside before anything can save over it.
     void unreadable_config_is_backed_up_not_overwritten()
     {
-        for (const QString name : {QStringLiteral("devices.json"), QStringLiteral("settings.json")}) {
+        for (const QString& name : {QStringLiteral("devices.json"), QStringLiteral("settings.json")}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
             const QByteArray garbage("{ not json");

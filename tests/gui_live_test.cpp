@@ -137,7 +137,7 @@ Ink inkOf(const QImage& source)
 
 // adb.exe processes on this machine as "pid ppid commandline" lines (Win32_Process, which has the
 // parent pid that tasklist lacks).
-QStringList adbProcesses()
+[[maybe_unused]] QStringList adbProcesses()
 {
 #ifdef Q_OS_WIN
     QProcess ps;

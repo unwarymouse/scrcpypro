@@ -14,7 +14,11 @@ add_custom_target(test_all
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     USES_TERMINAL)
 
-set(SP_TEST_ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# offscreen everywhere, except Qt < 6.5 on Linux: there a QOpenGLWidget in a window crashes the
+# offscreen platform (QPlatformBackingStore::rhiFlush without OpenGL), so tools/linux/build.sh
+# passes xcb and a display.
+set(SP_TEST_QPA_PLATFORM "offscreen" CACHE STRING "QT_QPA_PLATFORM the tests run with")
+set(SP_TEST_ENVIRONMENT "QT_QPA_PLATFORM=${SP_TEST_QPA_PLATFORM}")
 if(WIN32)
     file(TO_NATIVE_PATH "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" _qt_bin_dir)
     file(TO_NATIVE_PATH "${FFMPEG_BIN_DIR}" _ffmpeg_bin_dir)

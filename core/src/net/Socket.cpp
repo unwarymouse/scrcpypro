@@ -166,7 +166,7 @@ bool makeNonInheritable(Native s)
 }
 
 // Closes `s` without clobbering the error code of the failure that made us give it up.
-void closePreservingError(Native s)
+[[maybe_unused]] void closePreservingError(Native s)
 {
 #ifdef _WIN32
     const int e = ::WSAGetLastError();

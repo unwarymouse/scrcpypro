@@ -7,6 +7,7 @@
 #include "sp/ui/Theme.h"
 
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>

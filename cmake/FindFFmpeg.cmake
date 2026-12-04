@@ -45,7 +45,7 @@ elseif(WIN32 AND NOT FFMPEG_ROOT)
         "-DSP_THIRD_PARTY_DIR=<dir>. Never junction third_party/ into a worktree.")
 endif()
 
-if(NOT DEFINED FFMPEG_ROOT AND SP_THIRD_PARTY_DIR AND IS_DIRECTORY "${SP_THIRD_PARTY_DIR}/ffmpeg")
+if(WIN32 AND NOT DEFINED FFMPEG_ROOT AND SP_THIRD_PARTY_DIR AND IS_DIRECTORY "${SP_THIRD_PARTY_DIR}/ffmpeg")
     set(FFMPEG_ROOT "${SP_THIRD_PARTY_DIR}/ffmpeg" CACHE PATH "FFmpeg root (include/, lib/, bin/)")
 endif()
 

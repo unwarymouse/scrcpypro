@@ -43,7 +43,9 @@ private slots:
 #endif
         QVERIFY2(!dir.isEmpty(), "SP_THIRD_PARTY_DIR is empty");
         QVERIFY2(QFileInfo(dir).isDir(), qPrintable(dir));
+#ifdef Q_OS_WIN   // elsewhere FFmpeg comes from pkg-config and the folder holds only adb and the server
         QVERIFY2(QFileInfo(QDir(dir).filePath(QStringLiteral("ffmpeg"))).isDir(), qPrintable(dir));
+#endif
     }
 };
 

@@ -11,6 +11,8 @@
 #include <QComboBox>
 #include <QFile>
 #include <QFontComboBox>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,6 +32,25 @@ using sp::ui::Sidebar;
 using sp::ui::SidebarDevice;
 
 namespace {
+
+// A font family the font combo boxes can select that is not the application default: Arial where
+// it is installed (Windows), otherwise the first other installed family.
+QString otherFamily()
+{
+    // Picked once: the tests change the application font, which must not change the answer.
+    static const QString picked = [] {
+        const QStringList families = QFontDatabase::families();
+        if (families.contains(QStringLiteral("Arial")))
+            return QStringLiteral("Arial");
+        const QString current = QFontInfo(QApplication::font()).family();
+        for (const QString& family : families) {
+            if (family != current && !QFontDatabase::isPrivateFamily(family))
+                return family;
+        }
+        return current;
+    }();
+    return picked;
+}
 
 // The offscreen QPA leaves some QPlatformWindow hooks at their defaults ("This plugin does not
 // support raise()" and similar). That is the test platform talking, not the code under test.
@@ -657,8 +678,8 @@ private slots:
         child<QSlider>(dlg, "logFontSize")->setValue(16);
         QCOMPARE(previews.last().value("logFontSize").toInt(), 16);
         QCOMPARE(fonts.font(QStringLiteral("log")).pointSize(), 16);
-        child<QFontComboBox>(dlg, "logFontFamily")->setCurrentFont(QFont(QStringLiteral("Arial")));
-        QCOMPARE(previews.last().value("logFontFamily").toString(), QStringLiteral("Arial"));
+        child<QFontComboBox>(dlg, "logFontFamily")->setCurrentFont(QFont(otherFamily()));
+        QCOMPARE(previews.last().value("logFontFamily").toString(), otherFamily());
         child<QCheckBox>(dlg, "wordWrap")->click();
         QCOMPARE(previews.last().value("wordWrap").toBool(), false);
         QCOMPARE(previews.size(), 4);
@@ -749,7 +770,7 @@ private slots:
         live.forceWirelessAdb = false;
 
         child<QSlider>(dlg, "uiFontSize")->setValue(12);
-        child<QFontComboBox>(dlg, "uiFontFamily")->setCurrentFont(QFont(QStringLiteral("Arial")));
+        child<QFontComboBox>(dlg, "uiFontFamily")->setCurrentFont(QFont(otherFamily()));
         child<QCheckBox>(dlg, "wordWrap")->click();
         QTest::keyClicks(child<QLineEdit>(dlg, "adbPathOverride"), QStringLiteral("C:/tools/adb.exe"));
         QCOMPARE(previews.last().value("adbPathOverride").toString(), QStringLiteral("C:/tools/adb.exe"));
@@ -767,7 +788,7 @@ private slots:
         QCOMPARE(changedSpy.size(), 1);
 
         QCOMPARE(live.uiFontSize, 12);
-        QCOMPARE(live.uiFontFamily, QStringLiteral("Arial"));
+        QCOMPARE(live.uiFontFamily, otherFamily());
         QCOMPARE(live.wordWrap, false);
         QCOMPARE(live.adbPathOverride, QStringLiteral("C:/tools/adb.exe"));
         QCOMPARE(live.scrcpyPathOverride, QStringLiteral("C:/tools/scrcpy.exe"));
@@ -786,7 +807,7 @@ private slots:
         Settings reloaded(live.filePath());
         QVERIFY(reloaded.load());
         QCOMPARE(reloaded.toJson(), live.toJson());
-        QCOMPARE(prefsOf(reloaded).value("uiFontFamily").toString(), QStringLiteral("Arial"));
+        QCOMPARE(prefsOf(reloaded).value("uiFontFamily").toString(), otherFamily());
     }
 
     void settings_dialog_reset_restores_defaults()

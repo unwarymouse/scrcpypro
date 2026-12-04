@@ -1,0 +1,13 @@
+build-essential
+cmake
+ninja-build
+pkg-config
+qt6-base-dev
+libqt6opengl6-dev
+libgl1-mesa-dev
+libavcodec-dev
+libavformat-dev
+libavutil-dev
+libswscale-dev
+python3
+xvfb
