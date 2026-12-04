@@ -11,20 +11,21 @@
 #include <QStringList>
 
 #include <functional>
-#include <map>
 #include <memory>
 
 namespace sp {
 class AdbClient;
 struct DeviceRecord;
 class DeviceStore;
-class ExternalSession;
 class Settings;
 } // namespace sp
 
 namespace sp::ui {
 
+class AdbTasks;
+class DeviceDirectory;
 class DeviceOptionsDialog;
+class ExternalSessionManager;
 class Fonts;
 class MainWindow;
 class NativeSessionManager;
@@ -38,9 +39,9 @@ class TrayController;
 //
 // Native sessions (connectTo(..., external=false), the default) mirror the device in a tab of the
 // main window (NativeSessionManager: ScrcpySession + SessionTab). External sessions run a stock
-// scrcpy per device, its output in the console under the session colour, auto-reconnect for
-// wireless devices (3 tries, 2 s apart; never after a user stop or exit code 0). One session per
-// serial, of either kind. A new device is remembered once its first session connects (external:
+// scrcpy per device (ExternalSessionManager: output in the console under the session colour,
+// auto-reconnect for wireless devices). One session per device, of either kind. Which device a
+// store id, serial or endpoint means is DeviceDirectory's; one-off adb jobs are AdbTasks'. A new device is remembered once its first session connects (external:
 // scrcpy started; native: first frame streamed). The slots that take a serial also accept a
 // device-store id or an endpoint.
 //
@@ -109,8 +110,6 @@ signals:
     void shutdownFinished();
 
 private:
-    struct Session;
-
     AdbClient* adb();
     Discovery* discovery();
     void log(const QString& text, const QString& prefix = {}, const QColor& color = {});
@@ -128,33 +127,22 @@ private:
     void applySettings();
 
     QString scrcpyPath() const;
-    QString adbPathForScrcpy();   // absolute path of our adb for env ADB of external scrcpy, "" if unresolved
-    QString serialFor(const QString& idOrSerial) const;
-    const DiscoveredDevice* onlineDevice(const QString& serial) const;
     SessionOptions optionsFor(const QString& idOrSerial, const QString& serial) const;
 
-    // The serial an existing session (either kind) of this device runs under: the input itself, what serialFor()
-    // resolves it to, or any endpoint / USB serial of its device record (or of the same online device). "" = none.
+    // The serial an existing session (either kind) of this device runs under (one of
+    // DeviceDirectory::sessionKeys()). "" = none.
     QString existingSessionKey(const QString& idOrSerial) const;
     void logDeviceInfo(const QString& serial, const QColor& color);
     void connectNative(const QString& idOrEndpoint, const QString& serial);
     bool openNative(const QString& idOrEndpoint, const QString& serial, const QString& infoSerial,
                     const SessionOptions& options, const QString& recordPath, const QColor& color);
-    QString onlineWirelessSerial(const QString& usbSerial) const;
-    void rememberSwitchedEndpoint(const QString& usbSerial, const QString& endpoint, const QColor& color);
-    QString nativeTitle(const QString& idOrEndpoint, const QString& serial) const;
     QString recordDir() const;                       // Settings::recordDir, else the Videos folder
     QString pickRecordPath(const QString& serial);   // the record picker; "" = cancelled
     void rememberOnConnect(const QString& serial, const QColor& color);   // the known-devices rule
     void onNativeStreaming(const QString& serial);
     void afterSessionEnded(const QString& ip);
 
-    Session* liveSession(const QString& serial, quint64 token);
-    void launch(const QString& serial, quint64 token);
-    void startProcess(Session* s);
-    void onSessionStarted(const QString& serial, quint64 token);
-    void onSessionExited(const QString& serial, quint64 token, int code, bool failedToStart);
-    void endSession(const QString& serial);
+    void onExternalStarted(const QString& serial, bool reconnected);
     void updateTitle();
     void finishShutdown();
 
@@ -175,14 +163,12 @@ private:
     QPointer<DeviceOptionsDialog> m_deviceOptionsDialog;
     QString m_adbOverrideInUse;
 
-    QStringList m_externalPrefix;
     std::function<QString(const QString&)> m_recordPathPicker;
-    QList<DiscoveredDevice> m_online;
-    QStringList m_unreachable;
-    std::map<QString, std::unique_ptr<Session>> m_sessions;   // external sessions by adb serial
-    std::unique_ptr<NativeSessionManager> m_native;           // before m_window is destroyed (its tabs)
+    std::unique_ptr<DeviceDirectory> m_devices;      // the store + the last Detect pass
+    std::unique_ptr<AdbTasks> m_adbTasks;
+    std::unique_ptr<ExternalSessionManager> m_external;
+    std::unique_ptr<NativeSessionManager> m_native;   // before m_window is destroyed (its tabs)
     QString m_serverJarForTests;
-    quint64 m_nextToken = 1;
     int m_colorIndex = 0;
     bool m_shuttingDown = false;
     bool m_detectAgain = false;      // a pairing landed during a Detect pass: run another when it ends

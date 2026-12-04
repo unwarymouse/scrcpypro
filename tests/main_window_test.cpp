@@ -432,7 +432,7 @@ private slots:
 
         c.saveAdbScreenshot(kPixelEndpoint, dir.filePath(QStringLiteral("shot.png")));
         const auto screencapRunning = [&c] {
-            const QList<QProcess*> procs = c.findChildren<QProcess*>(Qt::FindDirectChildrenOnly);
+            const QList<QProcess*> procs = c.findChildren<QProcess*>();   // the screencap is a child of the controller's AdbTasks
             return std::any_of(procs.cbegin(), procs.cend(), [](QProcess* p) { return p->state() == QProcess::Running; });
         };
         QTRY_VERIFY_WITH_TIMEOUT(screencapRunning(), 5000);
