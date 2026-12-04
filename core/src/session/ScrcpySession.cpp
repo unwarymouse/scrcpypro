@@ -279,7 +279,9 @@ void ScrcpySession::sendControl(const QByteArray& msg, bool droppable, quint64 c
 
 void ScrcpySession::requestKeyFrame()
 {
-    sendControl(proto::resetVideo());
+    // Not input: it goes out even while input is disabled (a recording start depends on it).
+    if (m_pipeline && m_pipeline->writer)
+        m_pipeline->writer->enqueue(proto::resetVideo(), false, 0);
 }
 
 void ScrcpySession::setDisplayPower(bool on)
@@ -754,8 +756,15 @@ void ScrcpySession::queueRecordFile(Pipeline& p, QSize size)
     }
     // Mid-stream the file needs a config + key frame: ask for one now (the server restarts its
     // encoder), which also wakes an idle stream so that R opens the file at once.
-    if (midStream)
+    if (!midStream)
+        return;
+    if (p.writer) {
         requestKeyFrame();
+    } else {   // view-only: no control socket to ask on
+        emit log(QStringLiteral("recording: a view-only session cannot request a key frame; %1 starts at the "
+                                "device's next one (change what is on screen if nothing gets recorded)")
+                     .arg(QDir::toNativeSeparators(path)));
+    }
 }
 
 void ScrcpySession::recordOnReader(ScrcpySession* self, Pipeline* p, const proto::Packet& raw)

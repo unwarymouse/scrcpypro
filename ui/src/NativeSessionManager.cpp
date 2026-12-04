@@ -520,8 +520,8 @@ void NativeSessionManager::retry(const QString& serial)
     if (e->session->state() != ScrcpySession::State::Stopped || e->userStopped || e->retryPending)
         return;
     if (!SessionOptions::isWirelessSerial(serial)) {
-        startPendingRecording(e);
         e->session->start();
+        startPendingRecording(e);   // after start(): a Stopped session refuses to record
         return;
     }
     e->retryPending = true;
@@ -529,8 +529,8 @@ void NativeSessionManager::retry(const QString& serial)
         Entry* e = entry(serial);
         e->retryPending = false;
         if (!e->userStopped && e->session->state() == ScrcpySession::State::Stopped) {
-            startPendingRecording(e);
             e->session->start();
+            startPendingRecording(e);
         }
     });
     if (!started)
@@ -611,6 +611,8 @@ void NativeSessionManager::dock(const QString& serial)
     tab->setFloating(false);
     m_window->insertSessionTab(1, tab, e->title, tab->statusColor());
     tab->setFullscreen(m_window->isFullscreenMode());
+    if (!m_window->isVisible() || m_window->isMinimized())
+        m_window->showNormal();   // hidden in the tray or minimised: the mirror must not vanish
     m_window->raise();
     m_window->activateWindow();
     tab->view()->setFocus(Qt::OtherFocusReason);

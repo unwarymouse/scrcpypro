@@ -1018,6 +1018,10 @@ private slots:
         QVERIFY(win->width() >= 320);
         QCOMPARE(win->height(), 860);
 
+        // The rest needs exact frame geometry; a real window manager decorates (and may move) the
+        // window after it is shown.
+        if (QGuiApplication::platformName() != QLatin1String("offscreen"))
+            QSKIP("frame geometry depends on the window manager");
         // A tiny fake screen: the window is shrunk and shifted inside it, frame included.
         const QRect tiny(0, 0, 640, 480);
         win->showAt(QPoint(450, 300), tiny);
@@ -1121,6 +1125,36 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
             QCOMPARE(rig.console().count(QStringLiteral("adb connect %1 → ").arg(kSerial)), 2);
         }
+    }
+
+    // A failed first deploy ends the connect-time recording; Retry must start it again, not refuse
+    // it because the session is Stopped.
+    void retry_after_failed_deploy_records_again()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "pushfail");
+        const auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        const QString target = dir.filePath(QStringLiteral("retry.mkv"));
+        c.setRecordPathPicker([&](const QString&) { return target; });
+        QVERIFY(rig.startAndDetect());
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.recordEnabled = true;
+        c.window()->sidebar()->setOptions(options);
+
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+
+        QSignalSpy states(tab->session(), &ScrcpySession::stateChanged);
+        child<QPushButton>(tab, "retryButton")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!states.isEmpty(), 5000);   // after its adb connect
+        QVERIFY2(!rig.console().contains(QStringLiteral("the session is not running")), qPrintable(rig.console()));
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+        QVERIFY2(!rig.console().contains(QStringLiteral("the session is not running")), qPrintable(rig.console()));
     }
 
     void native_recording_starts_with_the_mirror()

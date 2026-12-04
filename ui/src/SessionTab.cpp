@@ -568,10 +568,13 @@ void SessionTab::toggleRecording()
     }
     const QString dir = m_recordDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : m_recordDir;
     const QString suggested = Recorder::suggestedName(dir, m_session->serial(), Recorder::Container::Mkv);
+    const QPointer<SessionTab> self(this);   // the tab can be closed while the dialog is open
     const QString path = m_recordPicker
         ? m_recordPicker(suggested)
         : QFileDialog::getSaveFileName(this, QStringLiteral("Record to…"), suggested,
                                        QStringLiteral("Matroska video (*.mkv);;MP4 video (*.mp4)"));
+    if (!self)
+        return;
     if (!path.isEmpty() && m_session)   // the session may have gone while the dialog was open
         m_session->startRecording(path, Recorder::containerForPath(path));
     updateRecordUi();   // cancelled or refused: the button is not left checked
