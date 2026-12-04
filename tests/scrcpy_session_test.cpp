@@ -26,6 +26,7 @@ extern "C" {
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtEndian>
+#include <QRegularExpression>
 #include <QtTest>
 
 #include <algorithm>
@@ -87,6 +88,16 @@ int probePackets(const QString& path)
     }
     avformat_close_input(&ctx);
     return packets;
+}
+
+int probeStreams(const QString& path)
+{
+    AVFormatContext* ctx = nullptr;
+    if (avformat_open_input(&ctx, path.toUtf8().constData(), nullptr, nullptr) < 0)
+        return -1;
+    const int streams = avformat_find_stream_info(ctx, nullptr) >= 0 ? int(ctx->nb_streams) : -1;
+    avformat_close_input(&ctx);
+    return streams;
 }
 
 // Test double for the video view: records what was presented.
@@ -416,11 +427,61 @@ private slots:
         QVERIFY(h.errors.isEmpty());
     }
 
-    // options.audio: a third socket between video and control, raw PCM handed on in order.
+    // options.audio: a third socket between video and control; the device's Opus is decoded.
+    void opus_audio_is_decoded()
+    {
+        SessionOptions options;
+        options.audio = true;
+        Harness h(options, m_port);
+        QByteArray pcm;
+        QObject::connect(h.session.get(), &ScrcpySession::audioData, h.session.get(), [&](const QByteArray& d) { pcm += d; });
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.session->state() == State::Streaming, qPrintable(h.trace()), 8000);
+        QVERIFY2(readLines(m_adbLog).join(QLatin1Char(' ')).contains(QStringLiteral("audio_codec=opus")), qPrintable(h.trace()));
+        QTRY_VERIFY2_WITH_TIMEOUT(pcm.size() > 50 * 960 * 4 - 4000, qPrintable(h.trace()), 5000);   // about 1 s of sound
+        QVERIFY(pcm.size() <= 51 * 960 * 4);
+        QCOMPARE(pcm.size() % 4, 0);
+        int peak = 0;
+        const auto* samples = reinterpret_cast<const qint16*>(pcm.constData());
+        for (qsizetype i = 0; i < pcm.size() / 2; ++i)
+            peak = qMax(peak, qAbs(int(samples[i])));
+        QVERIFY2(peak > 2000, qPrintable(QString::number(peak)));   // the fixture's tone, not silence
+        QVERIFY2(h.logs.contains(QStringLiteral("audio: opus, 48000 Hz, 2 channels")), qPrintable(h.trace()));
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QVERIFY(h.errors.isEmpty());
+    }
+
+    // A recording that starts with the session holds the sound as a second stream.
+    void records_audio_with_the_video()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 30");
+        SessionOptions options;
+        options.audio = true;
+        Harness h(options, m_port);
+        const QString path = m_dir.filePath(QStringLiteral("rec-audio-%1.mkv").arg(m_counter));
+        h.session->startRecording(path, Recorder::Container::Mkv);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QTest::qWait(2000);   // the fake's second of sound and 60 pictures
+        h.session->stopRecording();
+        QVERIFY2(h.recordFailures.isEmpty(), qPrintable(h.recordFailures.join(QLatin1Char(10))));
+        const QStringList saved = h.logs.filter(QStringLiteral("recording saved"));
+        QCOMPARE(saved.size(), 1);
+        const QRegularExpressionMatch m = QRegularExpression(QStringLiteral(", audio: (%1d+) packets%1)").arg(QLatin1Char(92))).match(saved.first());
+        QVERIFY2(m.hasMatch(), qPrintable(saved.first()));
+        QVERIFY2(m.captured(1).toInt() >= 45, qPrintable(saved.first()));
+        QCOMPARE(probeStreams(path), 2);
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+    }
+
+    // A build without an Opus decoder asks for raw PCM (audioRaw), handed on in order.
     void audio_is_forwarded()
     {
         SessionOptions options;
         options.audio = true;
+        options.audioRaw = true;
         Harness h(options, m_port);
         int started = 0, rate = 0, channels = 0;
         QByteArray pcm;
@@ -441,7 +502,7 @@ private slots:
         QCOMPARE(channels, 2);
         for (int i = 0; i < pcm.size(); i += 997)
             QCOMPARE(int(uchar(pcm.at(i))), i & 0xFF);
-        QVERIFY2(h.logs.contains(QStringLiteral("audio: 48000 Hz, 2 channels")), qPrintable(h.trace()));
+        QVERIFY2(h.logs.contains(QStringLiteral("audio: uncompressed, 48000 Hz, 2 channels")), qPrintable(h.trace()));
         QVERIFY(stopped.isEmpty());
 
         h.session->stop();

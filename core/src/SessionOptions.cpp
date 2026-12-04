@@ -56,8 +56,9 @@ QStringList SessionOptions::toServerArgs(quint32 scid, bool tunnelForward) const
         QStringLiteral("scid=%1").arg(scid, 8, 16, QLatin1Char('0')),
         QStringLiteral("log_level=info"),
         // The server default is audio=true with opus. Without audio it must be told, or it waits for an audio
-        // socket nobody opens; with audio, raw PCM needs no decoder on our side.
-        audio ? QStringLiteral("audio_codec=raw") : QStringLiteral("audio=false"),
+        // socket nobody opens. With audio the codec is always named: opus, or raw PCM for a build without an
+        // Opus decoder.
+        !audio ? QStringLiteral("audio=false") : audioRaw ? QStringLiteral("audio_codec=raw") : QStringLiteral("audio_codec=opus"),
     };
     if (codec != Codec::H264)
         args << QStringLiteral("video_codec=") + codecName(codec);

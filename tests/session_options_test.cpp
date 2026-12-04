@@ -376,7 +376,11 @@ private slots:
         QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--no-audio")));
         o.audio = true;
         const QStringList server = o.toServerArgs(1, false);
-        QCOMPARE(server.at(2), QStringLiteral("audio_codec=raw"));   // where audio=false was
+        QCOMPARE(server.at(2), QStringLiteral("audio_codec=opus"));   // where audio=false was
+        SessionOptions raw = o;
+        raw.audioRaw = true;   // set by the session, never saved
+        QCOMPARE(raw.toServerArgs(1, false).at(2), QStringLiteral("audio_codec=raw"));
+        QVERIFY(!raw.toJson().contains(QStringLiteral("audioRaw")));
         QVERIFY(!server.contains(QStringLiteral("audio=false")));
         QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--no-audio")));
         QCOMPARE(o.toJson().value(QStringLiteral("audio")).toBool(), true);

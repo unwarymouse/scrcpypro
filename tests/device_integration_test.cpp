@@ -16,9 +16,12 @@
 #include "sp/protocol/ControlMessage.h"
 #include "sp/session/ScrcpySession.h"
 #include "sp/session/ServerDeployer.h"
+#include "sp/video/Recorder.h"
 
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -435,6 +438,10 @@ private slots:
         connect(m_session.get(), &ScrcpySession::audioData, this, [&](const QByteArray& d) { bytes += d.size(); });
         connect(m_session.get(), &ScrcpySession::audioStopped, this, [&](const QString& r) { stopped << r; });
         m_session->attachSurface(&m_surface);
+        // Recorded from the first packet, sound included (kept for a look with ffprobe).
+        const QString record = QDir::temp().filePath(QStringLiteral("scrcpy_pro-device-audio.mkv"));
+        QFile::remove(record);
+        m_session->startRecording(record, Recorder::Container::Mkv);
         m_session->start();
         QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Streaming || m_session->state() == State::Stopped,
                                  kStreamingTimeoutMs);
@@ -453,6 +460,14 @@ private slots:
         QVERIFY2(rate > 150000 && rate < 240000, qPrintable(QString::number(rate)));
         QVERIFY(m_errors.isEmpty());
         QVERIFY(m_session->state() == State::Streaming);
+        QVERIFY2(m_logs.filter(QStringLiteral("audio: opus, 48000 Hz")).size() == 1, qPrintable(m_logs.join(QLatin1Char(10))));
+
+        m_session->stopRecording();
+        const QStringList saved = m_logs.filter(QStringLiteral("recording saved"));
+        QVERIFY2(saved.size() == 1, qPrintable(m_logs.join(QLatin1Char(10))));
+        qInfo().noquote() << saved.first();
+        const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("audio: ([0-9]+) packets")).match(saved.first());
+        QVERIFY2(m.hasMatch() && m.captured(1).toInt() >= 80, qPrintable(saved.first()));   // 20 ms each, 2 s
 
         m_session->stop();
         QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Stopped, kStopTimeoutMs);

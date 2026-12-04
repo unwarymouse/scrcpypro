@@ -12,9 +12,11 @@ After the last packet the socket stays open (an idle device) until the peer clos
 --control accepts a second connection, discards what it reads (--dump-control appends the raw
 bytes to PATH), and answers SET_CLIPBOARD (type 9) with seq != 0 with ACK_CLIPBOARD
 (01 <seq u64 BE>); --send-clipboard sends CLIPBOARD (00 <len u32 BE> <utf8>) 500 ms after it.
---audio raw|disabled|error|opus accepts the audio connection after the video one (before
+--audio raw|disabled|error|opus|aac accepts the audio connection after the video one (before
 control) and sends that codec id; raw is followed by 20 packets of 960 stereo frames whose
-bytes count 0..255 over and over (the whole stream is 76800 bytes), 10 ms apart.
+bytes count 0..255 over and over (the whole stream is 76800 bytes), 10 ms apart; opus by
+fixtures/scrcpy-audio-opus.bin (OpusHead, then 51 frames of 20 ms: a 440 Hz tone left, 660 Hz
+right), 10 ms apart. Audio timestamps start at the first video packet's and advance 20 ms a packet.
 --exit-after N closes the video socket after N packets (simulates a server death).
 Exits when the video peer closes (exit 1 if no client connects within 30 s). Import-safe:
 fake_adb.py runs it in-process via runpy, so: no os._exit, daemon threads only.
@@ -45,7 +47,7 @@ def parse_args(argv):
     p.add_argument("--send-clipboard", default=None)
     p.add_argument("--dump-control", default=None)
     p.add_argument("--exit-after", type=int, default=0)
-    p.add_argument("--audio", choices=["raw", "disabled", "error", "opus"], default=None)
+    p.add_argument("--audio", choices=["raw", "disabled", "error", "opus", "aac"], default=None)
     return p.parse_args(argv)
 
 
@@ -139,22 +141,52 @@ def start_daemon(target, *args):
     threading.Thread(target=target, args=args, daemon=True).start()
 
 
-AUDIO_CODEC_IDS = {"raw": 0x00726177, "disabled": 0, "error": 1, "opus": 0x6F707573}
+AUDIO_CODEC_IDS = {"raw": 0x00726177, "disabled": 0, "error": 1, "opus": 0x6F707573, "aac": 0x00616163}
 AUDIO_PACKETS, AUDIO_PACKET_BYTES = 20, 960 * 4
+PTS_MASK = (1 << 62) - 1
 
 
-def send_audio(conn, mode):
-    """Codec id, then (raw only) the counting PCM packets; the socket stays open afterwards."""
+def first_video_pts(data):
+    """The timestamp of the fixture's first picture (audio starts there too, as on a device)."""
+    for chunk, is_config in split_packets(data):
+        if not is_config:
+            return struct.unpack_from(">Q", chunk, 0)[0] & PTS_MASK
+    return 0
+
+
+def opus_packets():
+    """[(flags, payload)] of the Opus fixture: the config packet (OpusHead) first."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "scrcpy-audio-opus.bin")
+    with open(path, "rb") as f:
+        data = f.read()
+    packets, pos = [], 4
+    while pos + HEADER_LEN <= len(data):
+        word, size = struct.unpack_from(">QI", data, pos)
+        packets.append((word & ~PTS_MASK, data[pos + HEADER_LEN:pos + HEADER_LEN + size]))
+        pos += HEADER_LEN + size
+    return packets
+
+
+def send_audio(conn, mode, base_pts):
+    """Codec id, then (raw, opus) the packets; the socket stays open afterwards."""
     try:
         conn.sendall(struct.pack(">I", AUDIO_CODEC_IDS[mode]))
-        if mode != "raw":
-            return
-        counter = 0
-        for i in range(AUDIO_PACKETS):
-            payload = bytes((counter + k) & 0xFF for k in range(AUDIO_PACKET_BYTES))
-            counter += AUDIO_PACKET_BYTES
-            conn.sendall(struct.pack(">QI", i * 20000, len(payload)) + payload)
-            time.sleep(0.01)
+        if mode == "raw":
+            counter = 0
+            for i in range(AUDIO_PACKETS):
+                payload = bytes((counter + k) & 0xFF for k in range(AUDIO_PACKET_BYTES))
+                counter += AUDIO_PACKET_BYTES
+                conn.sendall(struct.pack(">QI", base_pts + i * 20000, len(payload)) + payload)
+                time.sleep(0.01)
+        elif mode == "opus":
+            index = 0
+            for flags, payload in opus_packets():
+                if flags & CONFIG_FLAG:
+                    conn.sendall(struct.pack(">QI", CONFIG_FLAG, len(payload)) + payload)
+                    continue
+                conn.sendall(struct.pack(">QI", flags | (base_pts + index * 20000), len(payload)) + payload)
+                index += 1
+                time.sleep(0.01)
     except OSError:
         pass
 
@@ -201,7 +233,7 @@ def main(argv):
         if args.audio:
             audio, _ = listener.accept()
             audio.settimeout(None)
-            start_daemon(send_audio, audio, args.audio)
+            start_daemon(send_audio, audio, args.audio, first_video_pts(data))
         if args.control:
             conn, _ = listener.accept()
             conn.settimeout(None)

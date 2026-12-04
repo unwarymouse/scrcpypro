@@ -1,4 +1,6 @@
 #include "sp/VideoFrame.h"
+#include "sp/audio/AudioDecoder.h"
+#include "sp/audio/AudioResampler.h"
 #include "sp/protocol/Constants.h"
 #include "sp/protocol/FrameHeader.h"
 #include "sp/video/Decoder.h"
@@ -10,12 +12,14 @@ extern "C" {
 }
 
 #include <QFile>
+#include <QtEndian>
 #include <QImage>
 #include <QRandomGenerator>
 #include <QSet>
 #include <QtTest>
 
 #include <algorithm>
+#include <cmath>
 
 using namespace sp;
 
@@ -227,6 +231,99 @@ private slots:
                     return;
             }
         }
+    }
+
+    // The Opus fixture is a 1 s tone, 440 Hz on the left and 660 Hz on the right.
+    void opus_fixture_decodes_to_the_tone()
+    {
+        QFile file(QStringLiteral(TESTS_DIR "/fixtures/scrcpy-audio-opus.bin"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray all = file.readAll();
+        const auto* p = reinterpret_cast<const uchar*>(all.constData());
+        QCOMPARE(qFromBigEndian<quint32>(p), proto::kCodecOpus);
+        QVERIFY(AudioDecoder::available(proto::kCodecOpus));
+        QVERIFY(!AudioDecoder::available(proto::kCodecAAC));
+
+        AudioDecoder decoder;
+        QByteArray pcm;
+        QString error;
+        QVERIFY(!decoder.decode(QByteArray(10, 'x'), &pcm, &error));   // not open
+        int packets = 0;
+        for (qsizetype pos = 4; pos + proto::kFrameHeaderLen <= all.size();) {
+            const proto::FrameHeader h = proto::FrameHeader::parse(p + pos);
+            const QByteArray data = all.mid(pos + proto::kFrameHeaderLen, h.size);
+            pos += proto::kFrameHeaderLen + h.size;
+            if (h.config) {
+                QCOMPARE(data.left(8), QByteArray("OpusHead"));
+                QVERIFY2(decoder.open(proto::kCodecOpus, data, &error), qPrintable(error));
+                continue;
+            }
+            QCOMPARE(AudioDecoder::opusPacketDurationUs(data), qint64(20000));
+            QVERIFY2(decoder.decode(data, &pcm, &error), qPrintable(error));
+            ++packets;
+        }
+        QCOMPARE(packets, 51);
+        const int frames = int(pcm.size() / 4);
+        QVERIFY2(frames > 50 * 960 - 1000 && frames <= 51 * 960, qPrintable(QString::number(frames)));
+
+        // Rising zero crossings per channel over the middle of the tone give its pitch.
+        const auto* samples = reinterpret_cast<const qint16*>(pcm.constData());
+        const int from = 9600, to = 38400;   // 0.2 s .. 0.8 s
+        for (int channel = 0; channel < 2; ++channel) {
+            int crossings = 0, peak = 0;
+            for (int i = from + 1; i < to; ++i) {
+                const int a = samples[(i - 1) * 2 + channel], b = samples[i * 2 + channel];
+                crossings += a < 0 && b >= 0;
+                peak = qMax(peak, qAbs(b));
+            }
+            const double hz = crossings / 0.6;
+            const double expected = channel == 0 ? 440.0 : 660.0;
+            QVERIFY2(qAbs(hz - expected) < 5.0, qPrintable(QStringLiteral("channel %1: %2 Hz").arg(channel).arg(hz)));
+            QVERIFY2(peak > 2000, qPrintable(QString::number(peak)));
+        }
+
+        QCOMPARE(AudioDecoder::opusPacketDurationUs(QByteArray()), qint64(0));
+        QCOMPARE(AudioDecoder::opusPacketDurationUs(QByteArray::fromHex("fc")), qint64(20000));     // CELT 20 ms, 1 frame
+        QCOMPARE(AudioDecoder::opusPacketDurationUs(QByteArray::fromHex("fd")), qint64(40000));     // 2 frames
+        QCOMPARE(AudioDecoder::opusPacketDurationUs(QByteArray::fromHex("1303")), qint64(120000));  // SILK 40 ms x 3
+        QCOMPARE(AudioDecoder::opusPacketDurationUs(QByteArray::fromHex("ff")), qint64(0));         // count byte missing
+    }
+
+    // The drift corrector: unchanged at ratio 1, 0.5 % shorter or longer otherwise, and smooth
+    // across chunk borders.
+    void resampler_stretches_without_seams()
+    {
+        const int total = 48000, chunk = 960;
+        const double kPi = 3.14159265358979323846;
+        QByteArray tone(total * 4, Qt::Uninitialized);
+        auto* t = reinterpret_cast<qint16*>(tone.data());
+        for (int i = 0; i < total; ++i) {
+            t[i * 2] = qint16(std::lrint(20000.0 * std::sin(2.0 * kPi * 440.0 * i / 48000.0)));
+            t[i * 2 + 1] = qint16(i % 1000);
+        }
+        const auto run = [&](double ratio) {
+            AudioResampler r;
+            QByteArray out;
+            for (int at = 0; at < total; at += chunk)
+                out += r.process(tone.mid(at * 4, chunk * 4), ratio);
+            return out;
+        };
+        const QByteArray same = run(1.0);
+        QCOMPARE(same.size(), qsizetype(total - 1) * 4);   // the last frame waits for a successor
+        QCOMPARE(same, tone.left(same.size()));
+
+        const double maxStep = 20000.0 * 2.0 * kPi * 440.0 / 48000.0;   // the tone's steepest slope per frame
+        for (const double ratio : {1.005, 0.995}) {
+            const QByteArray out = run(ratio);
+            const int frames = int(out.size() / 4);
+            QVERIFY2(qAbs(frames - total / ratio) <= 2.0, qPrintable(QStringLiteral("%1: %2").arg(ratio).arg(frames)));
+            const auto* o = reinterpret_cast<const qint16*>(out.constData());
+            for (int i = 1; i < frames; ++i)
+                QVERIFY2(qAbs(o[i * 2] - o[(i - 1) * 2]) <= maxStep * 1.02 + 1.0,
+                         qPrintable(QStringLiteral("%1: a jump at frame %2").arg(ratio).arg(i)));
+        }
+        AudioResampler r;
+        QCOMPARE(r.process(QByteArray(), 1.0), QByteArray());
     }
 
     void decode_h265_fixture()

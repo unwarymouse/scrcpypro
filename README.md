@@ -8,7 +8,7 @@ device. H.264 has been tested on a real phone and H.265 with captured fixtures. 
 external windows and is untested; in-app tabs refuse it. A device can also be opened in an external
 scrcpy window, like the Python launcher this app replaces.
 
-Version 0.3.0 (phases 1–4 of the plan, plus the UHID keyboard, audio and hardware decoding in tabs). Windows 10 x64 is the main platform. The Linux build
+Version 0.3.1 (phases 1–4 of the plan, plus the UHID keyboard, audio and hardware decoding in tabs). Windows 10 x64 is the main platform. The Linux build
 compiles and passes its tests in WSL (Ubuntu 24.04); see below.
 
 ## Features
@@ -92,8 +92,10 @@ application shortcuts work again. When you enter full screen with capture on, a 
 Tick *Forward Audio* before connecting and the device's sound plays on the PC, in tabs and in
 external windows. It needs Android 11 or newer; on an older device the tab says so and mirrors
 without sound. The device's own speaker is silent while it is mirrored. A tab gets a *Mute* button
-for the PC side. Tabs ask the device for uncompressed sound (48 kHz stereo, about 1.5 Mbit/s on top
-of the video) and keep at most 0.2 s buffered, so sound stays close to the picture.
+for the PC side. The sound travels as Opus (48 kHz stereo, about 0.13 Mbit/s) and is decoded in the
+tab. About 60 ms of it wait in the PC's output; the tab plays up to 0.5 % faster or slower to hold
+that level, because the device and the PC run on separate clocks. A recording made in a tab with
+*Forward Audio* on holds the sound as a second track.
 
 ## Physical keyboard (UHID)
 
@@ -122,8 +124,8 @@ stream as it arrives, without re-encoding, into `.mkv` (default) or `.mp4`, chos
 extension. While recording the button reads "⏺ REC" in red and the toolbar shows "REC <file>".
 After each reconnect a new file `<name>-reconnectN.<ext>` is started, in tabs and external windows
 alike (never over an existing file: `-reconnectN-2` and so on). A device set to auto-mirror with
-recording on records to the suggested name in the record folder, without a dialog at startup. A recording started mid-stream asks the device for a key frame and begins there. Video only
-(no audio). A device rotation mid-recording stays in one file: the new size travels in the stream;
+recording on records to the suggested name in the record folder, without a dialog at startup. A recording started mid-stream asks the device for a key frame and begins there. With
+*Forward Audio* on the sound is recorded too, as an Opus track. A device rotation mid-recording stays in one file: the new size travels in the stream;
 the file header keeps the first size, and some players show the rotated part scaled to it.
 
 ## Configuration
@@ -198,11 +200,12 @@ $env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'
 `gui_live_test` also sends one Home press.
 
 To check a build without opening a window, run the app with `--self-test`. It prints the
-version and exits 0. The exe is a GUI-subsystem program, so capture its output explicitly:
+version and exits 0. `--audio-test` opens the PC's audio output the way a tab does, plays 0.2 s of
+silence and prints how it went. The exe is a GUI-subsystem program, so capture its output explicitly:
 
 ```powershell
 $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
-.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.3.0
+.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.3.1
 ```
 
 ## Deploy (Windows)
@@ -250,10 +253,10 @@ under `xvfb-run`.
 
 ## Known limitations
 
-- Audio: playback only, on the PC's default output; recordings stay video only. The PC and the
-  device run on separate clocks and nothing corrects the drift, so over a long session a few
-  milliseconds of sound are dropped or missed now and then. Not yet checked by ear on a real
-  device (the tests confirm the Pixel delivers the audio stream at the right rate).
+- Audio plays on the PC's default output only (no device choice, no volume slider). Nobody has
+  listened to it yet: the tests confirm that the Pixel's sound arrives at the right rate, decodes,
+  reaches the output and lands in recordings, not how it sounds. When a tab closes, the console
+  says how long it played, how often the output ran dry and how much was dropped.
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
 - Pairing works with a pairing code only, not with a QR code.

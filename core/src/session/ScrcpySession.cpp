@@ -2,6 +2,7 @@
 
 #include "sp/IVideoSurface.h"
 #include "sp/adb/AdbClient.h"
+#include "sp/audio/AudioDecoder.h"
 #include "sp/audio/AudioStreamReader.h"
 #include "sp/protocol/ControlMessage.h"
 #include "sp/protocol/FrameHeader.h"
@@ -49,6 +50,14 @@ QString sizeText(qint64 bytes)
     if (bytes < 1024 * 1024)
         return QStringLiteral("%1 KiB").arg(double(bytes) / 1024.0, 0, 'f', 1);
     return QStringLiteral("%1 MiB").arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+}
+
+// For the "recording saved" line: what became of the sound.
+QString audioText(const Recorder& rec)
+{
+    if (rec.hasAudio())
+        return QStringLiteral(", audio: %1 packets").arg(rec.audioPacketsWritten());
+    return rec.audioNote().isEmpty() ? QString() : QStringLiteral(", no audio: %1").arg(rec.audioNote());
 }
 
 } // namespace
@@ -113,6 +122,12 @@ struct ScrcpySession::Pipeline
     quint32 codecId = 0;           // from R's codecMeta
     QSize metaSize;
     proto::Packet lastConfig;      // the latest config packet: a mid-stream file begins with it
+    // The audio stream as a recorder needs it (A sets these): expected from the start when there
+    // is an audio socket, known once the codec (and Opus's config) arrived or audio ended.
+    bool audioExpected = false;
+    bool audioKnown = false;
+    quint32 audioCodec = 0;        // 0: no audio after all
+    QByteArray audioExtradata;
     bool sawMedia = false;         // a non-config packet went by: a later file needs a key frame
 
     QList<QThread*> threads() const
@@ -170,6 +185,8 @@ ScrcpySession::ScrcpySession(AdbClient* adb, QString serial, SessionOptions opti
     m_stableTimer.setSingleShot(true);
     m_stableTimer.setInterval(kStableStreamMs);
     connect(&m_stableTimer, &QTimer::timeout, this, [this] { m_attempt = 0; });
+    if (m_options.audio && !AudioDecoder::available(proto::kCodecOpus))
+        m_options.audioRaw = true;   // nothing here decodes Opus: ask for uncompressed sound
 }
 
 ScrcpySession::~ScrcpySession()
@@ -497,6 +514,15 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
     // A: the audio socket. Its end never ends the session: the mirror carries on without sound.
     if (sockets.audio.isOpen()) {
         p->audioReader = new AudioStreamReader(std::move(sockets.audio));
+        p->audioExpected = true;
+        // Recording runs on A itself, like the video on R.
+        connect(p->audioReader, &AudioStreamReader::streamInfo, p->audioReader,
+                [this, p](quint32 codecId, const QByteArray& extradata) { audioInfoOnReader(this, p, codecId, extradata); },
+                Qt::DirectConnection);
+        connect(p->audioReader, &AudioStreamReader::packet, p->audioReader,
+                [this, p](const proto::Packet& raw) { recordAudioOnReader(this, p, raw); }, Qt::DirectConnection);
+        connect(p->audioReader, &AudioStreamReader::finished, p->audioReader,
+                [this, p] { audioInfoOnReader(this, p, 0, {}); }, Qt::DirectConnection);   // no audio, if it never said
         p->a = new QThread(this);
         p->a->setObjectName(QStringLiteral("A"));
         p->audioReader->moveToThread(p->a);
@@ -505,7 +531,9 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
         connect(p->audioReader, &AudioStreamReader::started, this, [this, gen] {
             if (gen != m_generation)
                 return;
-            emit log(QStringLiteral("audio: %1 Hz, %2 channels").arg(AudioStreamReader::kSampleRate).arg(AudioStreamReader::kChannels));
+            emit log(QStringLiteral("audio: %1, %2 Hz, %3 channels")
+                         .arg(m_options.audioRaw ? QStringLiteral("uncompressed") : QStringLiteral("opus"))
+                         .arg(AudioStreamReader::kSampleRate).arg(AudioStreamReader::kChannels));
             emit audioStarted(AudioStreamReader::kSampleRate, AudioStreamReader::kChannels);
         }, Qt::QueuedConnection);
         connect(p->audioReader, &AudioStreamReader::pcm, this, [this, gen](const QByteArray& data) {
@@ -809,7 +837,7 @@ void ScrcpySession::stopRecording()
         if (rec) {   // closed here, not on R: an idle stream would keep it open until its next packet
             QString error;
             const bool ok = rec->close(&error);
-            onRecordClosed(rec->path(), ok, error, rec->packetsWritten(), rec->bytesWritten(), true);
+            onRecordClosed(rec->path(), ok, error, rec->packetsWritten(), rec->bytesWritten(), true, audioText(*rec));
         }
     }
     emit recordingChanged(false, path);
@@ -850,7 +878,8 @@ void ScrcpySession::recordOnReader(ScrcpySession* self, Pipeline* p, const proto
         auto rec = std::make_unique<Recorder>();
         QString error;
         const QSize size = start.size.isValid() ? start.size : p->metaSize;
-        if (!rec->open(start.path, p->codecId, size, start.container, &error)) {
+        if (!rec->open(start.path, p->codecId, size, start.container, &error, p->audioExpected)
+            || (p->audioKnown && !rec->setAudio(p->audioCodec, p->audioExtradata, &error))) {
             p->post([self, path = start.path, error] { self->onRecordFailed(path, error); });
         } else {
             if (!raw.header.config && !p->lastConfig.data.isEmpty())
@@ -869,6 +898,35 @@ void ScrcpySession::recordOnReader(ScrcpySession* self, Pipeline* p, const proto
     }
 }
 
+// A thread: the audio stream's parameters are known (codec 0: there will be no audio).
+void ScrcpySession::audioInfoOnReader(ScrcpySession* self, Pipeline* p, quint32 codecId, const QByteArray& extradata)
+{
+    QMutexLocker lock(&p->recordMutex);
+    if (p->audioKnown)
+        return;
+    p->audioKnown = true;
+    p->audioCodec = codecId;
+    p->audioExtradata = extradata;
+    QString error;
+    if (p->recorder && !p->recorder->setAudio(codecId, extradata, &error)) {
+        const QString path = p->recorder->path();
+        p->recorder.reset();
+        p->post([self, path, error] { self->onRecordFailed(path, error); });
+    }
+}
+
+// A thread: one sound packet for the file being recorded.
+void ScrcpySession::recordAudioOnReader(ScrcpySession* self, Pipeline* p, const proto::Packet& raw)
+{
+    QMutexLocker lock(&p->recordMutex);
+    QString error;
+    if (p->recorder && !p->recorder->writeAudio(raw, &error)) {   // the recorder closed itself
+        const QString path = p->recorder->path();
+        p->recorder.reset();
+        p->post([self, path, error] { self->onRecordFailed(path, error); });
+    }
+}
+
 void ScrcpySession::closeRecorderOnReader(ScrcpySession* self, Pipeline* p)
 {
     std::unique_ptr<Recorder> rec;
@@ -881,9 +939,8 @@ void ScrcpySession::closeRecorderOnReader(ScrcpySession* self, Pipeline* p)
         return;
     QString error;
     const bool ok = rec->close(&error);
-    p->post([self, path = rec->path(), ok, error, packets = rec->packetsWritten(), bytes = rec->bytesWritten()] {
-        self->onRecordClosed(path, ok, error, packets, bytes, false);
-    });
+    p->post([self, path = rec->path(), ok, error, packets = rec->packetsWritten(), bytes = rec->bytesWritten(),
+             audio = audioText(*rec)] { self->onRecordClosed(path, ok, error, packets, bytes, false, audio); });
 }
 
 void ScrcpySession::onRecordOpened(const QString& path)
@@ -906,7 +963,7 @@ void ScrcpySession::onRecordFailed(const QString& path, const QString& reason)
 }
 
 void ScrcpySession::onRecordClosed(const QString& path, bool ok, const QString& error, int packets, qint64 bytes,
-                                   bool user)
+                                   bool user, const QString& audio)
 {
     const QString native = QDir::toNativeSeparators(path);
     if (!ok) {
@@ -923,7 +980,7 @@ void ScrcpySession::onRecordClosed(const QString& path, bool ok, const QString& 
         emit recordingFailed(text);
         return;
     }
-    emit log(QStringLiteral("recording saved → %1 (%2 packets, %3)").arg(native).arg(packets).arg(sizeText(bytes)));
+    emit log(QStringLiteral("recording saved → %1 (%2 packets, %3%4)").arg(native).arg(packets).arg(sizeText(bytes), audio));
 }
 
 void ScrcpySession::endRecording()

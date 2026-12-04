@@ -198,10 +198,13 @@ private:
     // inside Pipeline::post() (guarded by the outlet).
     static void recordOnReader(ScrcpySession* self, Pipeline* p, const proto::Packet& raw);   // every raw packet
     static void closeRecorderOnReader(ScrcpySession* self, Pipeline* p);                     // the stream ended
+    static void audioInfoOnReader(ScrcpySession* self, Pipeline* p, quint32 codecId, const QByteArray& extradata);
+    static void recordAudioOnReader(ScrcpySession* self, Pipeline* p, const proto::Packet& raw);
     void onRecordOpened(const QString& path);
     void onRecordFailed(const QString& path, const QString& reason);
     // A file was closed: logs it; user = stopRecording() (nothing recorded -> recordingFailed()).
-    void onRecordClosed(const QString& path, bool ok, const QString& error, int packets, qint64 bytes, bool user);
+    void onRecordClosed(const QString& path, bool ok, const QString& error, int packets, qint64 bytes, bool user,
+                        const QString& audio);
     void endRecording();   // before Stopped: recordingChanged(false) if recording
 
     QString m_serial;

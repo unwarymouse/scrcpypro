@@ -15,6 +15,8 @@ extern "C" {
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <utility>
+
 using namespace sp;
 using Container = Recorder::Container;
 
@@ -63,6 +65,9 @@ struct Probe {
     QSize size;              // stream parameters after avformat_find_stream_info
     double durationS = 0;    // container duration
     int packets = 0;         // av_read_frame of the video stream
+    AVCodecID audioCodec = AV_CODEC_ID_NONE;   // of stream 1, if there is one
+    int audioPackets = 0;
+    double firstAudioS = -1, lastAudioS = -1;  // their timestamps
     int keyPackets = 0;
     QList<QSize> frameSizes; // every decoded frame
 };
@@ -86,6 +91,8 @@ Probe probe(const QString& path)
     out.codec = par->codec_id;
     out.size = QSize(par->width, par->height);
     out.durationS = ctx->duration == AV_NOPTS_VALUE ? 0 : double(ctx->duration) / AV_TIME_BASE;
+    if (ctx->nb_streams > 1)
+        out.audioCodec = ctx->streams[1]->codecpar->codec_id;
 
     const AVCodec* codec = avcodec_find_decoder(par->codec_id);
     AVCodecContext* dec = codec ? avcodec_alloc_context3(codec) : nullptr;
@@ -102,6 +109,12 @@ Probe probe(const QString& path)
             out.frameSizes << QSize(frame->width, frame->height);
     };
     while (av_read_frame(ctx, pkt) >= 0) {
+        if (pkt->stream_index == 1) {
+            ++out.audioPackets;
+            out.lastAudioS = double(pkt->pts) * av_q2d(ctx->streams[1]->time_base);
+            if (out.firstAudioS < 0)
+                out.firstAudioS = out.lastAudioS;
+        }
         if (pkt->stream_index == 0) {
             ++out.packets;
             if (pkt->flags & AV_PKT_FLAG_KEY)
@@ -295,6 +308,134 @@ private slots:
         QVERIFY2(record(m_h264, again, Container::Mkv, 60, &rec, &error), qPrintable(error));
         QCOMPARE(rec.packetsWritten(), 17);
         QCOMPARE(rec.droppedPackets(), 7);
+    }
+
+    // Video and sound in one file: the header waits for the audio parameters, the video that
+    // arrived meanwhile is kept, and sound from before the first picture is left out.
+    void records_audio_data()
+    {
+        QTest::addColumn<int>("container");
+        QTest::addColumn<bool>("opus");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("opus mkv") << int(Container::Mkv) << true << QStringLiteral("audio-opus.mkv");
+        QTest::newRow("opus mp4") << int(Container::Mp4) << true << QStringLiteral("audio-opus.mp4");
+        QTest::newRow("raw mkv") << int(Container::Mkv) << false << QStringLiteral("audio-raw.mkv");
+    }
+
+    void records_audio()
+    {
+        QFETCH(int, container);
+        QFETCH(bool, opus);
+        QFETCH(QString, name);
+        QList<proto::Packet> audio;
+        QByteArray extradata;
+        const qint64 origin = m_h264.packets.at(1).header.ptsUs;   // packet 0 is the config
+        if (opus) {
+            QFile file(QStringLiteral(TESTS_DIR "/fixtures/scrcpy-audio-opus.bin"));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray all = file.readAll();
+            const auto* p = reinterpret_cast<const uchar*>(all.constData());
+            for (qsizetype pos = 4; pos + proto::kFrameHeaderLen <= all.size();) {
+                proto::Packet packet;
+                packet.header = proto::FrameHeader::parse(p + pos);
+                packet.data = all.mid(pos + proto::kFrameHeaderLen, packet.header.size);
+                pos += proto::kFrameHeaderLen + packet.header.size;
+                if (packet.header.config)
+                    extradata = packet.data;
+                else
+                    audio.append(packet);
+            }
+            QCOMPARE(audio.size(), 51);
+        } else {
+            for (int i = 0; i < 51; ++i) {
+                proto::Packet packet;
+                packet.data = QByteArray(960 * 4, char(i));
+                packet.header.size = quint32(packet.data.size());
+                audio.append(packet);
+            }
+        }
+        // 20 ms apart, the first two from before the first picture.
+        for (int i = 0; i < audio.size(); ++i)
+            audio[i].header.ptsUs = origin + (i - 2) * 20000;
+
+        const QString path = m_dir.filePath(name);
+        Recorder rec;
+        QString error;
+        const QSize size(int(m_h264.meta.width), int(m_h264.meta.height));
+        QVERIFY2(rec.open(path, m_h264.meta.codecId, size, Container(container), &error, true), qPrintable(error));
+        QVERIFY(!rec.hasAudio());
+        // Five video packets before the audio parameters are known: none may be lost.
+        for (int i = 0; i < 5; ++i)
+            QVERIFY2(rec.write(m_h264.packets.at(i), &error), qPrintable(error));
+        QCOMPARE(rec.packetsWritten(), 0);
+        QVERIFY2(rec.writeAudio(audio.first(), &error), qPrintable(error));   // no stream yet: ignored
+        QVERIFY2(rec.setAudio(opus ? proto::kCodecOpus : proto::kCodecRaw, extradata, &error), qPrintable(error));
+        QVERIFY(rec.hasAudio());
+        QVERIFY(rec.packetsWritten() >= 3);   // written one late
+        for (const proto::Packet& packet : std::as_const(audio))
+            QVERIFY2(rec.writeAudio(packet, &error), qPrintable(error));
+        for (qsizetype i = 5; i < m_h264.packets.size(); ++i)
+            QVERIFY2(rec.write(m_h264.packets.at(i), &error), qPrintable(error));
+        QVERIFY2(rec.close(&error), qPrintable(error));
+        QCOMPARE(rec.packetsWritten(), 82);
+        QCOMPARE(rec.audioPacketsWritten(), 49);
+        QCOMPARE(rec.audioNote(), QString());
+
+        const Probe p = probe(path);
+        QVERIFY2(p.error.isEmpty(), qPrintable(p.error));
+        QCOMPARE(p.streams, 2);
+        QCOMPARE(p.codec, AV_CODEC_ID_H264);
+        QCOMPARE(p.packets, 82);
+        QCOMPARE(p.audioCodec, opus ? AV_CODEC_ID_OPUS : AV_CODEC_ID_PCM_S16LE);
+        QCOMPARE(p.audioPackets, 49);
+        QVERIFY2(qAbs(p.firstAudioS) < 0.012, qPrintable(QString::number(p.firstAudioS)));
+        QVERIFY2(qAbs(p.lastAudioS - 0.96) < 0.012, qPrintable(QString::number(p.lastAudioS)));
+    }
+
+    // No sound in the file, and the reason, when the container cannot hold it or audio never came.
+    void audio_that_cannot_be_recorded_leaves_the_video()
+    {
+        const QSize size(int(m_h264.meta.width), int(m_h264.meta.height));
+        QString error;
+        {   // uncompressed sound and .mp4
+            const QString path = m_dir.filePath(QStringLiteral("audio-raw.mp4"));
+            Recorder rec;
+            QVERIFY2(rec.open(path, m_h264.meta.codecId, size, Container::Mp4, &error, true), qPrintable(error));
+            QVERIFY2(rec.setAudio(proto::kCodecRaw, {}, &error), qPrintable(error));
+            QVERIFY(!rec.hasAudio());
+            QVERIFY(rec.audioNote().contains(QStringLiteral(".mkv")));
+            for (const proto::Packet& packet : std::as_const(m_h264.packets))
+                QVERIFY2(rec.write(packet, &error), qPrintable(error));
+            QVERIFY2(rec.close(&error), qPrintable(error));
+            const Probe p = probe(path);
+            QCOMPARE(p.streams, 1);
+            QCOMPARE(p.packets, 82);
+        }
+        {   // the stream ends while the recorder still waits for setAudio()
+            const QString path = m_dir.filePath(QStringLiteral("audio-never.mkv"));
+            Recorder rec;
+            QVERIFY2(rec.open(path, m_h264.meta.codecId, size, Container::Mkv, &error, true), qPrintable(error));
+            for (const proto::Packet& packet : std::as_const(m_h264.packets))
+                QVERIFY2(rec.write(packet, &error), qPrintable(error));
+            QCOMPARE(rec.packetsWritten(), 0);
+            QVERIFY2(rec.close(&error), qPrintable(error));
+            QCOMPARE(rec.packetsWritten(), 82);
+            QVERIFY(!rec.audioNote().isEmpty());
+            const Probe p = probe(path);
+            QCOMPARE(p.streams, 1);
+            QCOMPARE(p.packets, 82);
+        }
+        {   // the device has no audio after all
+            const QString path = m_dir.filePath(QStringLiteral("audio-none.mkv"));
+            Recorder rec;
+            QVERIFY2(rec.open(path, m_h264.meta.codecId, size, Container::Mkv, &error, true), qPrintable(error));
+            QVERIFY2(rec.setAudio(0, {}, &error), qPrintable(error));
+            for (const proto::Packet& packet : std::as_const(m_h264.packets))
+                QVERIFY2(rec.write(packet, &error), qPrintable(error));
+            QVERIFY2(rec.close(&error), qPrintable(error));
+            QCOMPARE(rec.audioNote(), QString());
+            QCOMPARE(probe(path).streams, 1);
+        }
     }
 
     void path_helpers()

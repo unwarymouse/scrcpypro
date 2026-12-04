@@ -414,7 +414,12 @@ private slots:
                          [&](const QByteArray& d) { received += d.size(); });
         rig.session->start();
         QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
-        QTRY_COMPARE_WITH_TIMEOUT(received, qint64(20 * 960 * 4), 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(received > 50 * 960 * 4 - 4000, qPrintable(rig.trace()), 5000);   // the fake's second of Opus
+        // Drift correction: on target unchanged, at most 0.5 % faster or slower.
+        QCOMPARE(sp::ui::AudioOutput::ratioFor(sp::ui::AudioOutput::kTargetMs), 1.0);
+        QCOMPARE(sp::ui::AudioOutput::ratioFor(sp::ui::AudioOutput::kTargetMs + 10), 1.0025);
+        QCOMPARE(sp::ui::AudioOutput::ratioFor(500), 1.005);
+        QCOMPARE(sp::ui::AudioOutput::ratioFor(0), 0.995);
         if (out->isPlaying())
             QVERIFY(out->droppedBytes() < received);   // most of it reached the sink
         else
