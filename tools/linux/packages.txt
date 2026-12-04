@@ -4,6 +4,7 @@ ninja-build
 pkg-config
 qt6-base-dev
 libqt6opengl6-dev
+qt6-multimedia-dev
 libgl1-mesa-dev
 libavcodec-dev
 libavformat-dev

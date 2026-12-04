@@ -414,6 +414,50 @@ private slots:
         QVERIFY2(QTest::qWaitFor([&] { return !keyboardListed(); }, 8000),
                  "the UHID keyboard is still listed after the session stopped");
     }
+
+    // Its own session: with the audio option the device sends PCM (silence included) from the
+    // start. The phone's own speaker is quiet while this runs.
+    void audio_is_captured()
+    {
+        SessionOptions options;
+        options.turnScreenOff = false;
+        options.audio = true;
+        m_session = std::make_unique<ScrcpySession>(m_adb.get(), m_serial, options,
+                                                    thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4"));
+        m_errors.clear();
+        m_logs.clear();
+        int started = 0;
+        qint64 bytes = 0;
+        QStringList stopped;
+        connect(m_session.get(), &ScrcpySession::log, this, [this](const QString& l) { m_logs << l; });
+        connect(m_session.get(), &ScrcpySession::errorOccurred, this, [this](const QString& e) { m_errors << e; });
+        connect(m_session.get(), &ScrcpySession::audioStarted, this, [&] { ++started; });
+        connect(m_session.get(), &ScrcpySession::audioData, this, [&](const QByteArray& d) { bytes += d.size(); });
+        connect(m_session.get(), &ScrcpySession::audioStopped, this, [&](const QString& r) { stopped << r; });
+        m_session->attachSurface(&m_surface);
+        m_session->start();
+        QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Streaming || m_session->state() == State::Stopped,
+                                 kStreamingTimeoutMs);
+        QVERIFY2(m_session->state() == State::Streaming, qPrintable(m_errors.join(QLatin1String("; "))));
+        QVERIFY2(QTest::qWaitFor([&] { return started == 1 || !stopped.isEmpty(); }, 8000),
+                 qPrintable(m_logs.join(QLatin1Char('\n'))));
+        QVERIFY2(stopped.isEmpty(), qPrintable(stopped.join(QLatin1String("; "))));
+        QElapsedTimer clock;
+        clock.start();
+        const qint64 atStart = bytes;
+        QTest::qWait(2000);
+        const double seconds = double(clock.elapsed()) / 1000.0;
+        const double rate = double(bytes - atStart) / seconds;   // 192000 bytes/s nominal
+        qInfo().noquote() << QStringLiteral("audio: %1 bytes in %2 s (%3 bytes/s, nominal 192000)")
+                                 .arg(bytes - atStart).arg(seconds, 0, 'f', 2).arg(rate, 0, 'f', 0);
+        QVERIFY2(rate > 150000 && rate < 240000, qPrintable(QString::number(rate)));
+        QVERIFY(m_errors.isEmpty());
+        QVERIFY(m_session->state() == State::Streaming);
+
+        m_session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Stopped, kStopTimeoutMs);
+        waitForAdbChildren(5000);
+    }
 };
 
 QTEST_GUILESS_MAIN(DeviceIntegrationTest)

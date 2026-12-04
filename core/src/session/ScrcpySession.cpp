@@ -2,6 +2,7 @@
 
 #include "sp/IVideoSurface.h"
 #include "sp/adb/AdbClient.h"
+#include "sp/audio/AudioStreamReader.h"
 #include "sp/protocol/ControlMessage.h"
 #include "sp/protocol/FrameHeader.h"
 #include "sp/session/ControlWriter.h"
@@ -61,6 +62,8 @@ struct ScrcpySession::Pipeline
     QThread* d = nullptr;
     QThread* c = nullptr;
     QThread* x = nullptr;
+    QThread* a = nullptr;
+    AudioStreamReader* audioReader = nullptr;      // lives on A; owns the audio socket
     VideoStreamReader* reader = nullptr;           // lives on R
     QObject* decodeContext = nullptr;              // lives on D (with the stats timer); deleted there at D's end
     ControlWriter* writer = nullptr;               // lives on C; owns the control socket X reads from
@@ -115,7 +118,7 @@ struct ScrcpySession::Pipeline
     QList<QThread*> threads() const
     {
         QList<QThread*> list;
-        for (QThread* t : {d, c, x, r})
+        for (QThread* t : {d, c, x, a, r})
             if (t)
                 list << t;
         return list;
@@ -127,6 +130,7 @@ struct ScrcpySession::Pipeline
         recorder.reset();   // normally closed by R already (closeRecorderOnReader)
         delete deviceReader;
         delete writer;   // closes the control socket
+        delete audioReader;
         delete reader;   // closes the video socket
         for (QThread* t : threads())
             delete t;
@@ -482,6 +486,35 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
         }, Qt::QueuedConnection);
     }
 
+    // A: the audio socket. Its end never ends the session: the mirror carries on without sound.
+    if (sockets.audio.isOpen()) {
+        p->audioReader = new AudioStreamReader(std::move(sockets.audio));
+        p->a = new QThread(this);
+        p->a->setObjectName(QStringLiteral("A"));
+        p->audioReader->moveToThread(p->a);
+        connect(p->a, &QThread::started, p->audioReader, &AudioStreamReader::run);
+        connect(p->audioReader, &AudioStreamReader::finished, p->a, &QThread::quit, Qt::DirectConnection);
+        connect(p->audioReader, &AudioStreamReader::started, this, [this, gen] {
+            if (gen != m_generation)
+                return;
+            emit log(QStringLiteral("audio: %1 Hz, %2 channels").arg(AudioStreamReader::kSampleRate).arg(AudioStreamReader::kChannels));
+            emit audioStarted(AudioStreamReader::kSampleRate, AudioStreamReader::kChannels);
+        }, Qt::QueuedConnection);
+        connect(p->audioReader, &AudioStreamReader::pcm, this, [this, gen](const QByteArray& data) {
+            if (gen == m_generation && !m_tearingDown)
+                emit audioData(data);
+        }, Qt::QueuedConnection);
+        connect(p->audioReader, &AudioStreamReader::finished, this, [this, gen](bool error, const QString& reason) {
+            if (gen != m_generation)
+                return;
+            // A lost connection is the session ending (R reports it); only a device-side refusal is news.
+            const bool ordinary = m_tearingDown || reason == QLatin1String("stopped") || reason == QLatin1String("connection closed");
+            if (!ordinary)
+                emit log(QStringLiteral("%1: %2").arg(error ? QStringLiteral("audio error") : QStringLiteral("audio"), reason));
+            emit audioStopped(ordinary ? QString() : reason);
+        }, Qt::QueuedConnection);
+    }
+
     if (m_recording)
         queueRecordFile(*p, QSize());   // a new connection: base, then -reconnect1, -reconnect2...
 
@@ -497,6 +530,8 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
         p->c->start();
         p->x->start();
     }
+    if (p->a)
+        p->a->start();
     p->r->start();
     p->inputEnabled = true;
 
@@ -605,6 +640,8 @@ void ScrcpySession::beginTeardown()
         p.deviceReader->stop();
     if (p.writer)
         p.writer->stop();
+    if (p.audioReader)
+        p.audioReader->stop();
     p.reader->stop();          //    video.shutdown(): wakes R, whose finished() also quits D
     p.d->quit();
     // 3. wait for every thread's finished(), bounded.

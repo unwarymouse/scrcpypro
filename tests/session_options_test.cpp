@@ -326,7 +326,7 @@ private slots:
         o.codec = SessionOptions::Codec::AV1;
         o.keyboard = SessionOptions::Keyboard::Uhid;
         const QJsonObject j = o.toJson();
-        QCOMPARE(j.size(), 19);   // one key per field
+        QCOMPARE(j.size(), 20);   // one key per field
         QCOMPARE(j.value("codec").toString(), QStringLiteral("av1"));
         QCOMPARE(j.value("keyboard").toString(), QStringLiteral("uhid"));
         QCOMPARE(j.value("bitrateMbps").toInt(), 8);
@@ -367,6 +367,21 @@ private slots:
         QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:5555\n")));
         QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:5555\r\n")));
         QVERIFY(!SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:555\u0665")));   // Arabic-Indic 5
+    }
+    void audio_option()
+    {
+        SessionOptions o;
+        QVERIFY(!o.audio);
+        QVERIFY(o.toServerArgs(1, false).contains(QStringLiteral("audio=false")));
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--no-audio")));
+        o.audio = true;
+        const QStringList server = o.toServerArgs(1, false);
+        QCOMPARE(server.at(2), QStringLiteral("audio_codec=raw"));   // where audio=false was
+        QVERIFY(!server.contains(QStringLiteral("audio=false")));
+        QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--no-audio")));
+        QCOMPARE(o.toJson().value(QStringLiteral("audio")).toBool(), true);
+        QCOMPARE(SessionOptions::fromJson(o.toJson(), SessionOptions{}), o);
+        QVERIFY(!SessionOptions::fromJson(QJsonObject{}, SessionOptions{}).audio);
     }
 };
 

@@ -6,6 +6,7 @@
 #include "sp/protocol/ControlMessage.h"
 #include "sp/session/ScrcpySession.h"
 #include "sp/ui/AppController.h"
+#include "sp/ui/AudioOutput.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
 #include "sp/ui/FloatingSessionWindow.h"
@@ -388,6 +389,46 @@ private slots:
         };
         QCOMPARE(typed, report("0200000000000000") + report("0200040000000000")
                             + report("0200000000000000") + report("0000000000000000"));
+    }
+
+    // "Forward Audio": the tab plays the session's PCM and offers Mute. Whether a sink opens
+    // depends on the machine (none in CI): either way nothing fails and Mute is remembered.
+    void audio_tab_has_an_output_and_a_mute_button()
+    {
+        {
+            TabRig plain(quietOptions(), m_port);
+            QVERIFY(!plain.tab->audioOutput());
+            QVERIFY(!child<QToolButton>(plain.tab.get(), "muteButton")->isVisibleTo(plain.tab.get()));
+        }
+        sp::SessionOptions options = quietOptions();
+        options.audio = true;
+        TabRig rig(options, m_port);
+        sp::ui::AudioOutput* out = rig.tab->audioOutput();
+        QVERIFY(out);
+        auto* mute = child<QToolButton>(rig.tab.get(), "muteButton");
+        QVERIFY(mute && mute->isCheckable());
+        QStringList tabLogs;
+        QObject::connect(rig.tab.get(), &SessionTab::log, rig.tab.get(), [&](const QString& l) { tabLogs << l; });
+        qint64 received = 0;
+        QObject::connect(rig.session.get(), &ScrcpySession::audioData, rig.session.get(),
+                         [&](const QByteArray& d) { received += d.size(); });
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        QTRY_COMPARE_WITH_TIMEOUT(received, qint64(20 * 960 * 4), 5000);
+        if (out->isPlaying())
+            QVERIFY(out->droppedBytes() < received);   // most of it reached the sink
+        else
+            QVERIFY2(tabLogs.join(QLatin1Char(' ')).contains(QStringLiteral("the mirror stays silent")),
+                     qPrintable(tabLogs.join(QLatin1Char(' '))));
+        QVERIFY(!out->isMuted());
+        mute->click();
+        QVERIFY(out->isMuted());
+        mute->click();
+        QVERIFY(!out->isMuted());
+
+        rig.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(rig.session->state() == State::Stopped, 4000);
+        QVERIFY(!out->isPlaying());
     }
 
     void toolbar_home_sends_keycode_3_down_up()

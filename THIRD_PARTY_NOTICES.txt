@@ -10,9 +10,11 @@ tree): licenses/LGPL-3.0.txt, licenses/GPL-3.0.txt (the LGPL v3 incorporates the
 are shipped) and licenses/Apache-2.0.txt.
 
 
-Qt 6 (Qt6Core, Qt6Gui, Qt6Widgets, Qt6Network, Qt6OpenGL, Qt6OpenGLWidgets, Qt6Svg and their plugins)
+Qt 6 (Qt6Core, Qt6Gui, Qt6Widgets, Qt6Network, Qt6OpenGL, Qt6OpenGLWidgets, Qt6Multimedia, Qt6Svg and their plugins)
 -------------------------------------------------------------------------------------------------------
 Copyright (C) The Qt Company Ltd. and other contributors.
+The Qt Multimedia plugin brings its own FFmpeg 7.1 libraries (avcodec-61, avformat-61, avutil-59,
+swresample-5, swscale-8), LGPL; see FFmpeg below.
 Used under the GNU Lesser General Public License version 3 (LGPL v3).
 Licence text: licenses/LGPL-3.0.txt and licenses/GPL-3.0.txt (https://www.gnu.org/licenses/lgpl-3.0.html)
 Source code:  https://download.qt.io/official_releases/qt/

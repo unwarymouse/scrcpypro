@@ -140,6 +140,13 @@ signals:
     void stateChanged(sp::ScrcpySession::State state);
     void log(const QString& line);   // every adb command, server line, state change, error
     void deviceNameChanged(const QString& name);
+    // Audio (options.audio), per connection: audioStarted() once the device sends PCM, then
+    // audioData() with whole frames (signed 16-bit little endian, interleaved), then exactly one
+    // audioStopped(). When the device cannot capture audio, audioStopped(reason) comes alone and
+    // the mirror carries on without sound. `reason` is empty for an ordinary end.
+    void audioStarted(int sampleRate, int channels);
+    void audioData(const QByteArray& pcm);
+    void audioStopped(const QString& reason);
     void videoSizeChanged(const QSize& size);
     // Posted (queued) from D when the mailbox goes from empty to full. The session itself calls
     // presentLatest() right after emitting it; receivers may call it too (it is idempotent).

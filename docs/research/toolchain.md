@@ -197,9 +197,9 @@ target_link_libraries(app PRIVATE Qt6::Widgets Qt6::Multimedia Qt6::Network Qt6:
 ### Measured (2026-12-04, WSL2, Ubuntu 24.04.4)
 
 Built with `tools/linux/build.sh`; dependencies from `tools/linux/packages.txt`:
-`build-essential cmake ninja-build pkg-config qt6-base-dev libqt6opengl6-dev libgl1-mesa-dev
+`build-essential cmake ninja-build pkg-config qt6-base-dev libqt6opengl6-dev qt6-multimedia-dev libgl1-mesa-dev
 libavcodec-dev libavformat-dev libavutil-dev libswscale-dev python3 xvfb`. `qt6-multimedia-dev` is
-not needed.
+needed since 0.3.0 (audio output).
 
 | | Version |
 |---|---|

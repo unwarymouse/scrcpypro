@@ -9,6 +9,7 @@ add_library(scrcpy_core STATIC
     include/sp/VideoFrame.h
     include/sp/adb/AdbClient.h
     include/sp/adb/AdbParse.h
+    include/sp/audio/AudioStreamReader.h
     include/sp/input/HidKeyboard.h
     include/sp/net/Socket.h
     include/sp/protocol/Constants.h
@@ -34,6 +35,7 @@ add_library(scrcpy_core STATIC
     src/VideoFrame.cpp
     src/adb/AdbClient.cpp
     src/adb/AdbParse.cpp
+    src/audio/AudioStreamReader.cpp
     src/input/HidKeyboard.cpp
     src/net/Socket.cpp
     src/protocol/Constants.cpp
