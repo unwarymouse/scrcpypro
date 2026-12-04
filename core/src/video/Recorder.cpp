@@ -1,11 +1,13 @@
 #include "sp/video/Recorder.h"
 
 #include "sp/Version.h"
+#include "sp/audio/AudioDecoder.h"
 #include "sp/protocol/Constants.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/mem.h>
@@ -17,6 +19,7 @@ extern "C" {
 #include <QFileInfo>
 
 #include <cstring>
+#include <utility>
 
 namespace sp {
 
@@ -44,7 +47,8 @@ Recorder::~Recorder()
     close(nullptr);
 }
 
-bool Recorder::open(const QString& path, quint32 codecId, QSize initialSize, Container c, QString* error)
+bool Recorder::open(const QString& path, quint32 codecId, QSize initialSize, Container c, QString* error,
+                    bool expectAudio)
 {
     close(nullptr);
     m_path = path;
@@ -56,6 +60,16 @@ bool Recorder::open(const QString& path, quint32 codecId, QSize initialSize, Con
     m_bytes = 0;
     m_packets = 0;
     m_dropped = 0;
+    m_lastAudioPts = AV_NOPTS_VALUE;
+    m_container = c;
+    m_expectAudio = expectAudio;
+    m_audioKnown = !expectAudio;
+    m_audioStream = -1;
+    m_audioCodec = 0;
+    m_audioNote.clear();
+    m_pending.clear();
+    m_pendingBytes = 0;
+    m_audioPackets = 0;
 
     AVCodecID id = AV_CODEC_ID_NONE;
     if (codecId == proto::kCodecH264) {
@@ -117,18 +131,140 @@ bool Recorder::write(const proto::Packet& raw, QString* error)
     m_merger.merge(p);
 
     if (!m_headerWritten) {
-        if (m_extradata.isEmpty() || !p.header.keyFrame) {
+        if (m_extradata.isEmpty() || (!p.header.keyFrame && m_pending.isEmpty())) {
             ++m_dropped;   // undecodable without a config and a key frame first
             return true;
         }
+        if (!m_audioKnown) {   // the header needs the audio parameters: keep the video until then
+            m_pending.append(p);
+            m_pendingBytes += p.data.size();
+            if (m_pendingBytes <= kMaxPendingBytes)
+                return true;
+            m_audioKnown = true;
+            m_audioNote = QStringLiteral("the device's audio did not start in time");
+            return flushPending(error);
+        }
         if (!writeHeader(error)) {
-            release();
-            QFile::remove(m_path);   // like close() with nothing recorded: no unplayable stub
+            fail();
             return false;
         }
         m_ptsOrigin = p.header.ptsUs;
     }
+    return writeVideo(p, error);
+}
 
+// Header, then the video that waited for setAudio().
+bool Recorder::flushPending(QString* error)
+{
+    if (m_pending.isEmpty())
+        return true;
+    if (!writeHeader(error)) {
+        fail();
+        return false;
+    }
+    const QList<proto::Packet> pending = std::exchange(m_pending, {});
+    m_pendingBytes = 0;
+    m_ptsOrigin = pending.first().header.ptsUs;
+    for (const proto::Packet& p : pending)
+        if (!writeVideo(p, error))
+            return false;
+    return true;
+}
+
+void Recorder::fail()
+{
+    const bool stub = !m_headerWritten;
+    release();
+    if (stub)
+        QFile::remove(m_path);   // like close() with nothing recorded: no unplayable stub
+}
+
+bool Recorder::setAudio(quint32 codecId, const QByteArray& extradata, QString* error)
+{
+    if (!m_ctx || m_audioKnown)
+        return true;
+    m_audioKnown = true;
+    AVCodecID id = AV_CODEC_ID_NONE;
+    if (codecId == proto::kCodecOpus) {
+        id = AV_CODEC_ID_OPUS;
+    } else if (codecId == proto::kCodecRaw) {
+        if (m_container == Container::Mkv)
+            id = AV_CODEC_ID_PCM_S16LE;
+        else
+            m_audioNote = QStringLiteral("an .mp4 file cannot hold uncompressed audio (use .mkv)");
+    } else if (codecId != 0) {
+        m_audioNote = QStringLiteral("%1 audio cannot be recorded").arg(proto::codecName(codecId));
+    }
+    if (id != AV_CODEC_ID_NONE) {
+        AVStream* stream = avformat_new_stream(m_ctx, nullptr);
+        uint8_t* extra = extradata.isEmpty() ? nullptr
+                                             : static_cast<uint8_t*>(av_mallocz(size_t(extradata.size()) + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (!stream || (!extradata.isEmpty() && !extra)) {
+            av_free(extra);
+            fail();
+            setError(error, QStringLiteral("out of memory"));
+            return false;
+        }
+        stream->time_base = kMicroseconds;
+        AVCodecParameters* par = stream->codecpar;
+        par->codec_type = AVMEDIA_TYPE_AUDIO;
+        par->codec_id = id;
+        par->sample_rate = 48000;
+        av_channel_layout_default(&par->ch_layout, 2);
+        if (id == AV_CODEC_ID_PCM_S16LE) {
+            par->format = AV_SAMPLE_FMT_S16;
+            par->bits_per_coded_sample = 16;
+            par->block_align = 4;
+            par->bit_rate = 48000 * 4 * 8;
+        }
+        if (extra) {
+            std::memcpy(extra, extradata.constData(), size_t(extradata.size()));
+            par->extradata = extra;
+            par->extradata_size = int(extradata.size());
+        }
+        m_audioStream = stream->index;
+        m_audioCodec = codecId;
+    }
+    return flushPending(error);
+}
+
+bool Recorder::writeAudio(const proto::Packet& raw, QString* error)
+{
+    if (!m_ctx || m_audioStream < 0 || !m_headerWritten || raw.header.config || raw.data.isEmpty())
+        return true;
+    if (raw.header.ptsUs < m_ptsOrigin)
+        return true;   // sound from before the first picture
+    AVPacket* packet = av_packet_alloc();
+    if (!packet || av_new_packet(packet, int(raw.data.size())) < 0) {
+        av_packet_free(&packet);
+        release();
+        setError(error, QStringLiteral("out of memory"));
+        return false;
+    }
+    std::memcpy(packet->data, raw.data.constData(), size_t(raw.data.size()));
+    packet->pts = raw.header.ptsUs - m_ptsOrigin;
+    packet->dts = packet->pts;
+    packet->duration = m_audioCodec == proto::kCodecRaw ? raw.data.size() / 4 * 1000000 / 48000
+                                                        : AudioDecoder::opusPacketDurationUs(raw.data);
+    packet->stream_index = m_audioStream;
+    packet->flags |= AV_PKT_FLAG_KEY;
+    av_packet_rescale_ts(packet, kMicroseconds, m_ctx->streams[m_audioStream]->time_base);
+    if (m_lastAudioPts != AV_NOPTS_VALUE && packet->pts <= m_lastAudioPts)
+        packet->pts = packet->dts = m_lastAudioPts + 1;
+    m_lastAudioPts = packet->pts;
+    const int r = av_interleaved_write_frame(m_ctx, packet);
+    av_packet_free(&packet);
+    if (r < 0) {
+        release();
+        setError(error, avError(QStringLiteral("cannot write to %1").arg(QDir::toNativeSeparators(m_path)), r));
+        return false;
+    }
+    ++m_audioPackets;
+    return true;
+}
+
+bool Recorder::writeVideo(const proto::Packet& p, QString* error)
+{
     AVPacket* next = av_packet_alloc();
     if (!next || av_new_packet(next, int(p.data.size())) < 0) {
         av_packet_free(&next);
@@ -205,6 +341,12 @@ bool Recorder::close(QString* error)
 {
     if (!m_ctx)
         return true;
+    if (!m_headerWritten && !m_pending.isEmpty()) {   // the stream ended before setAudio(): video only
+        m_audioKnown = true;
+        m_audioNote = QStringLiteral("the device's audio did not start in time");
+        if (!flushPending(error))
+            return false;
+    }
     bool ok = true;
     if (m_headerWritten) {
         QString lastError;
@@ -240,6 +382,9 @@ void Recorder::release()
 
 qint64 Recorder::bytesWritten() const { return m_bytes; }
 int Recorder::packetsWritten() const { return m_packets; }
+int Recorder::audioPacketsWritten() const { return m_audioPackets; }
+bool Recorder::hasAudio() const { return m_audioStream >= 0; }
+QString Recorder::audioNote() const { return m_audioNote; }
 int Recorder::droppedPackets() const { return m_dropped; }
 bool Recorder::isOpen() const { return m_ctx != nullptr; }
 QString Recorder::path() const { return m_path; }

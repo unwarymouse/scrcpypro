@@ -100,6 +100,12 @@ if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $builtE
 Write-Host '== windeployqt'
 Invoke-Checked $windeployqt @("--$Config", '--no-translations', '--no-system-d3d-compiler', '--no-compiler-runtime', $exe)
 Copy-Item -LiteralPath $qoffscreen -Destination (Join-Path $stage 'platforms')   # windeployqt only deploys qwindows
+# Qt Multimedia is used for sound output only (QAudioSink), which is inside Qt6Multimedia.dll. Its
+# media plugins (players, cameras) and the FFmpeg build they bring are about 19 MB nobody loads.
+$media = Join-Path $stage 'multimedia'
+if (Test-Path -LiteralPath $media) { Remove-Item -LiteralPath $media -Recurse -Force }
+Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Name -match '^(avcodec|avformat|avutil|swresample|swscale)-\d+\.dll$' } |
+    Remove-Item -Force
 
 Write-Host '== FFmpeg, VC++ runtime, licences'
 Copy-Item -LiteralPath $ffmpegDlls -Destination $stage
@@ -123,6 +129,21 @@ try {
 $reported = (Get-Content -LiteralPath $out -Raw).Trim()
 Remove-Item -LiteralPath $out
 if ($reported -ne $version) { Fail "self-test printed '$reported', expected '$version'" }
+
+# The same for sound: the bundle must open this PC's audio output (a PC without one passes too).
+Write-Host '== audio-test from a minimal PATH'
+try {
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $p = Start-Process -FilePath $exe -ArgumentList '--audio-test' -RedirectStandardOutput $out -NoNewWindow -PassThru
+    $null = $p.Handle
+    if (-not $p.WaitForExit(30000)) { $p.Kill(); Fail 'audio-test did not exit within 30 s' }
+    $audio = (Get-Content -LiteralPath $out -Raw).Trim()
+    if ($p.ExitCode -ne 0) { Fail "audio-test exit code $($p.ExitCode): $audio" }
+} finally {
+    $env:PATH = $savedPath
+}
+Remove-Item -LiteralPath $out
+Write-Host "   $audio"
 
 Write-Host "== zip -> $zip"
 Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal

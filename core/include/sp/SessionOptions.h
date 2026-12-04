@@ -19,7 +19,9 @@ struct SessionOptions {
     bool stayAwake = true, showTouches = true, turnScreenOff = true;   // turnScreenOff is CLIENT-side: SET_DISPLAY_POWER(false) after connect (PROTO §E.11); CLI: --turn-screen-off
     bool viewOnly = false;          // server control=false; CLI --no-control
     bool hwDecode = false;          // CLIENT-side, tabs only: decode on the GPU when possible (Decoder::open)
-    bool audio = false;             // forward the device's audio (Android 11+): server audio_codec=raw instead of audio=false; CLI: no --no-audio
+    bool audio = false;             // forward the device's audio (Android 11+): server audio_codec=opus instead of audio=false; CLI: no --no-audio
+    bool audioRaw = false;          // with `audio`, tabs only: uncompressed sound (server audio_codec=raw). Not saved: the
+                                    // session sets it when this build has no Opus decoder
     Keyboard keyboard = Keyboard::Sdk;   // CLI --keyboard=uhid
     int orientation = -1;           // -1 default; 0/90/180/270 -> server capture_orientation=<n>, CLI --capture-orientation=<n>
     QString crop;                   // "W:H:X:Y" or empty; anything else counts as empty (isValidCrop)
@@ -29,7 +31,7 @@ struct SessionOptions {
     bool recordEnabled = false;
     QString recordPath;             // CLI --record=<path>; native recorder is phase 4
 
-    // Server key=value list in this exact order (PROTO §A.2-A.4): scid, log_level, audio=false (or audio_codec=raw with `audio`), [video_codec], [max_size],
+    // Server key=value list in this exact order (PROTO §A.2-A.4): scid, log_level, audio=false (or audio_codec=opus|raw with `audio`), [video_codec], [max_size],
     // [video_bit_rate], [max_fps], [tunnel_forward=true], [control=false], [show_touches=true], [stay_awake=true],
     // [power_off_on_close=true], [clipboard_autosync=false], [capture_orientation=N], [crop=...]. Keys whose value equals the
     // server default are omitted except audio=false. An invalid crop is omitted; so is (release) / asserts (debug)

@@ -84,7 +84,7 @@ def out(text, code=0, err=False):
     return code
 
 
-def run_server(control=True, audio=False):
+def run_server(control=True, audio=None):
     server = os.path.join(HERE, "fake_scrcpy_server.py")
     if not os.path.exists(server):
         return out("fake_adb: no fake server", 1, err=True)
@@ -92,7 +92,7 @@ def run_server(control=True, audio=False):
     fixture = os.path.join(HERE, "fixtures", "scrcpy-3.3.4-h264-480p.bin")
     sys.argv = [server, port, fixture, "--forward"] + (["--control"] if control else [])
     if audio and "--audio" not in os.environ.get("FAKE_SCRCPY_FLAGS", ""):
-        sys.argv += ["--audio", "raw"]   # the client will connect an audio socket: one must be accepted
+        sys.argv += ["--audio", audio]   # the client will connect an audio socket: one must be accepted
     sys.argv += shlex.split(os.environ.get("FAKE_SCRCPY_FLAGS", ""))
     try:
         runpy.run_path(server, run_name="__main__")
@@ -229,7 +229,8 @@ def main(argv):
     if cmd == "shell" and len(args) >= 3 and args[1].startswith("CLASSPATH=") and args[2] == "app_process":
         if "servercrash" in scenarios:
             return out("[server] ERROR: boom", 1, err=True)
-        return run_server(control="control=false" not in args, audio="audio=false" not in args)
+        audio = None if "audio=false" in args else "raw" if "audio_codec=raw" in args else "opus"
+        return run_server(control="control=false" not in args, audio=audio)
     return out("fake_adb: unhandled", 1, err=True)
 
 
