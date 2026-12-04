@@ -17,11 +17,13 @@ namespace sp {
 class AdbClient;
 struct AdbResult;
 
-// What ServerDeployer hands over: both sockets positioned right after the 64-byte device name
-// (the next bytes on `video` are the 12-byte codec meta). `control` is closed for view-only.
+// What ServerDeployer hands over: the sockets positioned right after the 64-byte device name
+// (the next bytes on `video` are the 12-byte codec meta, on `audio` the 4-byte codec id).
+// `audio` is closed unless options.audio; `control` is closed for view-only.
 struct ServerSockets
 {
     net::Socket video;
+    net::Socket audio;
     net::Socket control;
     QString deviceName;
     quint32 scid = 0;
@@ -33,8 +35,8 @@ struct ServerSockets
 // (FLOW = docs/research/scrcpy-client-flow.md §4-§7, PROTO = scrcpy-protocol-3.3.4.md §A-§B):
 //
 //   push jar -> tunnel (reverse + listen on 27183..27199, else forward) -> `adb shell ...
-//   app_process` -> worker: accept (reverse) / connect + dummy byte (forward) video, then control
-//   -> TCP_NODELAY on control -> remove the tunnel -> read the 64-byte name -> connected().
+//   app_process` -> worker: accept (reverse) / connect + dummy byte (forward) video, then audio (if
+//   asked for), then control -> TCP_NODELAY on control -> remove the tunnel -> read the 64-byte name -> connected().
 //
 // Lives on the GUI thread. Only the blocking socket phase runs on a QtConcurrent worker; its
 // result comes back through a queued call. Exactly one of connected()/failed() per start(),

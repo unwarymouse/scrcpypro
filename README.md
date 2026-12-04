@@ -8,7 +8,7 @@ device. H.264 has been tested on a real phone and H.265 with captured fixtures. 
 external windows and is untested; in-app tabs refuse it. A device can also be opened in an external
 scrcpy window, like the Python launcher this app replaces.
 
-Version 0.2.0 (phases 1–4 of the plan). Windows 10 x64 is the main platform. The Linux build
+Version 0.3.0 (phases 1–4 of the plan, plus the UHID keyboard and audio in tabs). Windows 10 x64 is the main platform. The Linux build
 compiles and passes its tests in WSL (Ubuntu 24.04); see below.
 
 ## Features
@@ -27,7 +27,7 @@ compiles and passes its tests in WSL (Ubuntu 24.04); see below.
   default; if that fails, enter the port from the Wireless debugging screen and press Connect).
   The paired device is remembered. The console shows each command with the code masked.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
-  force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
+  force wireless adb, bitrate, max size, codec, view only, forward audio, UHID keyboard, max fps, rotation, crop,
   auto-reconnect, recording. Fullscreen, always on top and borderless apply to
   external windows only. Force Wireless ADB (on by default) mirrors a USB device over Wi-Fi in tabs
   too: the app reads the phone's Wi-Fi address, runs `adb tcpip 5555` and `adb connect <ip>:5555`,
@@ -87,6 +87,14 @@ including F11 and Ctrl+W. Press Ctrl+Alt+Esc or the *Keys* toggle first, then th
 application shortcuts work again. When you enter full screen with capture on, a hint shows for
 4 s.
 
+## Audio
+
+Tick *Forward Audio* before connecting and the device's sound plays on the PC, in tabs and in
+external windows. It needs Android 11 or newer; on an older device the tab says so and mirrors
+without sound. The device's own speaker is silent while it is mirrored. A tab gets a *Mute* button
+for the PC side. Tabs ask the device for uncompressed sound (48 kHz stereo, about 1.5 Mbit/s on top
+of the video) and keep at most 0.2 s buffered, so sound stays close to the picture.
+
 ## Physical keyboard (UHID)
 
 By default a tab injects Android key events and text, which covers ASCII and little else. With
@@ -145,7 +153,7 @@ and gotchas. In short:
 |---|---|---|
 | Compiler | MSVC (Visual Studio 2026, `vcvars64.bat`) | GCC |
 | Build tools | CMake ≥ 3.21 (bundled with VS), Ninja | CMake ≥ 3.21, Ninja, pkg-config |
-| Qt 6 (Core, Network, Concurrent, Widgets, OpenGLWidgets, Test) | 6.10.3 at `C:\Qt\6.10.3\msvc2022_64` | distro Qt ≥ 6.4 |
+| Qt 6 (Core, Network, Concurrent, Widgets, OpenGLWidgets, Multimedia, Test) | 6.10.3 at `C:\Qt\6.10.3\msvc2022_64` | distro Qt ≥ 6.4 |
 | FFmpeg (avcodec, avformat, avutil, swscale) | n8.1.3 LGPL shared in `third_party/ffmpeg` | distro FFmpeg ≥ 6.1 |
 
 `third_party/` (not in git, see [third_party/README.md](third_party/README.md)) also holds
@@ -193,7 +201,7 @@ version and exits 0. The exe is a GUI-subsystem program, so capture its output e
 
 ```powershell
 $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
-.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.2.0
+.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.3.0
 ```
 
 ## Deploy (Windows)
@@ -231,7 +239,7 @@ there, because building on the Windows drive is slow.
 Ubuntu 24.04 has Qt 6.4.2 and FFmpeg 6.1. That is the API floor the code keeps to. The build
 stages `third_party/platform-tools-linux/adb` and the server next to the binary, and
 `cmake --install` puts the app in `lib/scrcpy_pro/`. The tarball is unsigned and does not contain
-Qt or FFmpeg: install `libqt6widgets6 libqt6openglwidgets6 libqt6network6 libavcodec60
+Qt or FFmpeg: install `libqt6widgets6 libqt6openglwidgets6 libqt6network6 libqt6multimedia6 libavcodec60
 libavformat60 libswscale7`, extract it and start `./run.sh`.
 
 With Qt older than 6.5 the tests cannot run on the `offscreen` platform: a window holding the
@@ -241,7 +249,10 @@ under `xvfb-run`.
 
 ## Known limitations
 
-- No audio (the server runs with `audio=false`).
+- Audio: playback only, on the PC's default output; recordings stay video only. The PC and the
+  device run on separate clocks and nothing corrects the drift, so over a long session a few
+  milliseconds of sound are dropped or missed now and then. Not yet checked by ear on a real
+  device (the tests confirm the Pixel delivers the audio stream at the right rate).
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
 - Pairing works with a pairing code only, not with a QR code.

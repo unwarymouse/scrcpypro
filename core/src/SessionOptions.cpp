@@ -55,7 +55,9 @@ QStringList SessionOptions::toServerArgs(quint32 scid, bool tunnelForward) const
     QStringList args{
         QStringLiteral("scid=%1").arg(scid, 8, 16, QLatin1Char('0')),
         QStringLiteral("log_level=info"),
-        QStringLiteral("audio=false"),   // server default is true; it would wait for an audio socket we never open
+        // The server default is audio=true with opus. Without audio it must be told, or it waits for an audio
+        // socket nobody opens; with audio, raw PCM needs no decoder on our side.
+        audio ? QStringLiteral("audio_codec=raw") : QStringLiteral("audio=false"),
     };
     if (codec != Codec::H264)
         args << QStringLiteral("video_codec=") + codecName(codec);
@@ -105,7 +107,8 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
     else
         args << QStringLiteral("--serial") << serial;
 
-    args << QStringLiteral("--no-audio");
+    if (!audio)
+        args << QStringLiteral("--no-audio");
     if (codec != Codec::H264)
         args << QStringLiteral("--video-codec=") + codecName(codec);
     if (stayAwake)
@@ -153,6 +156,7 @@ QJsonObject SessionOptions::toJson() const
         {QStringLiteral("showTouches"), showTouches},
         {QStringLiteral("turnScreenOff"), turnScreenOff},
         {QStringLiteral("viewOnly"), viewOnly},
+        {QStringLiteral("audio"), audio},
         {QStringLiteral("keyboard"), keyboardName(keyboard)},
         {QStringLiteral("orientation"), orientation},
         {QStringLiteral("crop"), crop},
@@ -189,6 +193,7 @@ SessionOptions SessionOptions::fromJson(const QJsonObject& o, const SessionOptio
     readBool(o, "showTouches", s.showTouches);
     readBool(o, "turnScreenOff", s.turnScreenOff);
     readBool(o, "viewOnly", s.viewOnly);
+    readBool(o, "audio", s.audio);
     readInt(o, "orientation", s.orientation);
     readString(o, "crop", s.crop);
     if (!s.crop.isEmpty() && !isValidCrop(s.crop))

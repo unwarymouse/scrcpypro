@@ -5,6 +5,7 @@
 add_library(scrcpy_ui STATIC
     include/sp/ui/AdbTasks.h
     include/sp/ui/AppController.h
+    include/sp/ui/AudioOutput.h
     include/sp/ui/AppPaths.h
     include/sp/ui/ConsoleWidget.h
     include/sp/ui/DeviceDirectory.h
@@ -32,6 +33,7 @@ add_library(scrcpy_ui STATIC
     resources/ui.qrc
     src/AdbTasks.cpp
     src/AppController.cpp
+    src/AudioOutput.cpp
     src/AppPaths.cpp
     src/ConsoleWidget.cpp
     src/DeviceDirectory.cpp
@@ -58,4 +60,4 @@ add_library(scrcpy_ui STATIC
     src/YuvToRgb.cpp
 )
 target_include_directories(scrcpy_ui PUBLIC include)
-target_link_libraries(scrcpy_ui PUBLIC Qt6::Widgets Qt6::OpenGLWidgets scrcpy_core)
+target_link_libraries(scrcpy_ui PUBLIC Qt6::Widgets Qt6::OpenGLWidgets Qt6::Multimedia scrcpy_core)

@@ -4,6 +4,7 @@
 #include "sp/protocol/ControlMessage.h"
 #include "sp/video/Decoder.h"
 #include "sp/video/Recorder.h"
+#include "sp/ui/AudioOutput.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/HidKeyMap.h"
 #include "sp/ui/StatsOverlay.h"
@@ -208,6 +209,19 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
         if (clipboard->text() != text)   // no echo loop with the device
             clipboard->setText(text);
     });
+    m_muteAction->setVisible(session->options().audio);
+    if (session->options().audio) {
+        m_audio = new AudioOutput(this);
+        connect(m_audio, &AudioOutput::log, this, &SessionTab::log);
+        connect(session, &ScrcpySession::audioStarted, m_audio, &AudioOutput::start);
+        connect(session, &ScrcpySession::audioData, m_audio, &AudioOutput::write);
+        connect(session, &ScrcpySession::audioStopped, m_audio, [this](const QString& reason) {
+            m_audio->stop();
+            if (!reason.isEmpty())
+                Toast::show(QStringLiteral("No audio"), reason, 6000);
+        });
+        connect(m_muteAction, &QAction::toggled, m_audio, &AudioOutput::setMuted);
+    }
     session->attachSurface(m_view);
     updateOverlay();
 }
@@ -272,6 +286,8 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
                                    QStringLiteral("Full screen (F11 or Esc to leave while key capture is off)"));
     m_statsAction = addButton(buttons, "statsButton", QStringLiteral("Stats"),
                               QStringLiteral("Show resolution, fps, bitrate and skipped frames over the video"), true);
+    m_muteAction = addButton(buttons, "muteButton", QStringLiteral("Mute"),
+                             QStringLiteral("Mute this device's sound on the PC"), true);
     for (QToolButton* ext : buttons->findChildren<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"))) {
         ext->setFocusPolicy(Qt::NoFocus);   // the » button: the view keeps the keyboard too
         ext->setIcon(overflowIcon());
@@ -477,6 +493,8 @@ void SessionTab::onStateChanged(ScrcpySession::State state)
         const QSignalBlocker block(m_screenAction);
         m_screenAction->setChecked(m_screenOn);
     }
+    if (m_audio && state != State::Streaming && state != State::Connecting)
+        m_audio->stop();   // the connection is gone: its audioStopped() may never arrive
     m_view->setHidKeyboard(m_session && m_session->usesHidKeyboard());
     m_view->setInputEnabled(state == State::Streaming && m_session && !m_session->options().viewOnly);
     if (state == State::Streaming && m_session && m_session->usesHidKeyboard()) {
@@ -499,6 +517,11 @@ void SessionTab::setShowStats(bool on)
     m_stats->setVisible(on);
     if (on)
         m_stats->raise();
+}
+
+AudioOutput* SessionTab::audioOutput() const
+{
+    return m_audio;
 }
 
 bool SessionTab::showStats() const

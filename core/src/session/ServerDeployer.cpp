@@ -65,6 +65,7 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
     int portFirst = proto::kPortFirst;
     int portLast = proto::kPortLast;
     bool wantControl = true;
+    bool wantAudio = false;
 
     // Set on the GUI thread before the worker starts; read-only for the worker.
     int port = 0;
@@ -78,7 +79,7 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
     bool stopRequested = false;  // guarded
     bool workerDone = true;      // guarded
     ServerDeployer* owner = nullptr;  // guarded
-    net::Socket listener, video, control;
+    net::Socket listener, video, audio, control;
 
     // Worker results, read on the GUI thread under `mutex` after the queued hand-back.
     bool ok = false;
@@ -103,6 +104,7 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
             stopRequested = true;
             listener.shutdown();
             video.shutdown();
+            audio.shutdown();
             control.shutdown();
         }
         cv.notify_all();
@@ -158,7 +160,7 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
         return stopping() ? QStringLiteral("interrupted") : message;
     }
 
-    // FLOW §7a: accept video, then control, under one 15 s deadline.
+    // FLOW §7a: accept video, then audio, then control, under one 15 s deadline.
     bool acceptReverse()
     {
         const QDeadlineTimer deadline(kSocketDeadlineMs);
@@ -183,6 +185,8 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
             return true;
         };
         if (!acceptInto(video, QStringLiteral("video")))
+            return false;
+        if (wantAudio && !acceptInto(audio, QStringLiteral("audio")))
             return false;
         if (wantControl && !acceptInto(control, QStringLiteral("control")))
             return false;
@@ -210,6 +214,16 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
                                       .arg(port)
                                       .arg(video.lastError()));
             return false;
+        }
+        if (wantAudio) {   // no dummy byte: only the first socket gets one
+            if (!fresh(audio)) {
+                error = QStringLiteral("interrupted");
+                return false;
+            }
+            if (!audio.connect(kLocalhost, quint16(port), remainingMs(deadline, kDummyByteMs))) {
+                error = interruptedOr(QStringLiteral("could not connect the audio socket (%1)").arg(audio.lastError()));
+                return false;
+            }
         }
         if (!wantControl)
             return true;
@@ -327,6 +341,7 @@ void ServerDeployer::start(const SessionOptions& options)
     run->portFirst = m_portFirst;
     run->portLast = m_portLast;
     run->wantControl = !options.viewOnly;
+    run->wantAudio = options.audio;
     run->owner = this;
     if (m_adb) {
         run->adbProgram = m_adb->program();
@@ -542,6 +557,7 @@ void ServerDeployer::onSocketPhaseDone(const std::shared_ptr<Run>& run)
         error = run->error;
         if (ok) {
             sockets.video = std::move(run->video);
+            sockets.audio = std::move(run->audio);
             sockets.control = std::move(run->control);
         }
     }

@@ -416,6 +416,64 @@ private slots:
         QVERIFY(h.errors.isEmpty());
     }
 
+    // options.audio: a third socket between video and control, raw PCM handed on in order.
+    void audio_is_forwarded()
+    {
+        SessionOptions options;
+        options.audio = true;
+        Harness h(options, m_port);
+        int started = 0, rate = 0, channels = 0;
+        QByteArray pcm;
+        QStringList stopped;
+        QObject::connect(h.session.get(), &ScrcpySession::audioStarted, h.session.get(), [&](int r, int c) {
+            ++started;
+            rate = r;
+            channels = c;
+        });
+        QObject::connect(h.session.get(), &ScrcpySession::audioData, h.session.get(), [&](const QByteArray& d) { pcm += d; });
+        QObject::connect(h.session.get(), &ScrcpySession::audioStopped, h.session.get(), [&](const QString& r) { stopped << r; });
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.session->state() == State::Streaming, qPrintable(h.trace()), 8000);
+        QVERIFY2(readLines(m_adbLog).join(QLatin1Char(' ')).contains(QStringLiteral("audio_codec=raw")), qPrintable(h.trace()));
+        QTRY_COMPARE_WITH_TIMEOUT(int(pcm.size()), 20 * 960 * 4, 5000);   // the fake's whole audio stream
+        QCOMPARE(started, 1);
+        QCOMPARE(rate, 48000);
+        QCOMPARE(channels, 2);
+        for (int i = 0; i < pcm.size(); i += 997)
+            QCOMPARE(int(uchar(pcm.at(i))), i & 0xFF);
+        QVERIFY2(h.logs.contains(QStringLiteral("audio: 48000 Hz, 2 channels")), qPrintable(h.trace()));
+        QVERIFY(stopped.isEmpty());
+
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+        QVERIFY(h.errors.isEmpty());
+        for (const QString& reason : std::as_const(stopped))
+            QVERIFY2(reason.isEmpty(), qPrintable(reason));   // a user stop is not an audio failure
+    }
+
+    // A device that cannot capture audio (Android 10) says so on the audio socket; the mirror goes on.
+    void audio_disabled_by_device_keeps_the_mirror()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--audio disabled");
+        SessionOptions options;
+        options.audio = true;
+        Harness h(options, m_port);
+        int started = 0;
+        QStringList stopped;
+        QObject::connect(h.session.get(), &ScrcpySession::audioStarted, h.session.get(), [&] { ++started; });
+        QObject::connect(h.session.get(), &ScrcpySession::audioStopped, h.session.get(), [&](const QString& r) { stopped << r; });
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.session->state() == State::Streaming, qPrintable(h.trace()), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(int(stopped.size()), 1, 3000);
+        QVERIFY2(stopped.first().contains(QStringLiteral("Android 11")), qPrintable(stopped.first()));
+        QCOMPARE(started, 0);
+        QTest::qWait(300);
+        QCOMPARE(h.session->state(), State::Streaming);
+        QVERIFY(h.errors.isEmpty());
+        h.session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(h.session->state() == State::Stopped, 3000);
+    }
+
     void clipboard_device_message_emitted()
     {
         const QString dump = m_dir.filePath(QStringLiteral("control-%1.bin").arg(m_counter));

@@ -67,6 +67,7 @@ private:
     QCheckBox* m_alwaysOnTop = nullptr;
     QCheckBox* m_borderless = nullptr;
     QCheckBox* m_viewOnly = nullptr;
+    QCheckBox* m_audio = nullptr;
     QCheckBox* m_uhidKeyboard = nullptr;
     QLineEdit* m_maxFps = nullptr;
     QComboBox* m_orientation = nullptr;

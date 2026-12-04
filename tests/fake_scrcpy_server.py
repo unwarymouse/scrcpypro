@@ -1,7 +1,7 @@
 """Fake scrcpy 3.3.4 server for tests: replays a captured video stream over TCP.
 
   python fake_scrcpy_server.py <port> <fixture> [--forward] [--control] [--rate N]
-         [--send-clipboard TEXT] [--dump-control PATH] [--exit-after N]
+         [--send-clipboard TEXT] [--dump-control PATH] [--exit-after N] [--audio MODE]
 
 Listens on 127.0.0.1:<port> (0 = any free port) and prints "fake_scrcpy_server: listening on
 <port>" with the bound port once ready.
@@ -12,6 +12,9 @@ After the last packet the socket stays open (an idle device) until the peer clos
 --control accepts a second connection, discards what it reads (--dump-control appends the raw
 bytes to PATH), and answers SET_CLIPBOARD (type 9) with seq != 0 with ACK_CLIPBOARD
 (01 <seq u64 BE>); --send-clipboard sends CLIPBOARD (00 <len u32 BE> <utf8>) 500 ms after it.
+--audio raw|disabled|error|opus accepts the audio connection after the video one (before
+control) and sends that codec id; raw is followed by 20 packets of 960 stereo frames whose
+bytes count 0..255 over and over (the whole stream is 76800 bytes), 10 ms apart.
 --exit-after N closes the video socket after N packets (simulates a server death).
 Exits when the video peer closes (exit 1 if no client connects within 30 s). Import-safe:
 fake_adb.py runs it in-process via runpy, so: no os._exit, daemon threads only.
@@ -42,6 +45,7 @@ def parse_args(argv):
     p.add_argument("--send-clipboard", default=None)
     p.add_argument("--dump-control", default=None)
     p.add_argument("--exit-after", type=int, default=0)
+    p.add_argument("--audio", choices=["raw", "disabled", "error", "opus"], default=None)
     return p.parse_args(argv)
 
 
@@ -135,6 +139,26 @@ def start_daemon(target, *args):
     threading.Thread(target=target, args=args, daemon=True).start()
 
 
+AUDIO_CODEC_IDS = {"raw": 0x00726177, "disabled": 0, "error": 1, "opus": 0x6F707573}
+AUDIO_PACKETS, AUDIO_PACKET_BYTES = 20, 960 * 4
+
+
+def send_audio(conn, mode):
+    """Codec id, then (raw only) the counting PCM packets; the socket stays open afterwards."""
+    try:
+        conn.sendall(struct.pack(">I", AUDIO_CODEC_IDS[mode]))
+        if mode != "raw":
+            return
+        counter = 0
+        for i in range(AUDIO_PACKETS):
+            payload = bytes((counter + k) & 0xFF for k in range(AUDIO_PACKET_BYTES))
+            counter += AUDIO_PACKET_BYTES
+            conn.sendall(struct.pack(">QI", i * 20000, len(payload)) + payload)
+            time.sleep(0.01)
+    except OSError:
+        pass
+
+
 def stream(video, data, rate, exit_after):
     """Sends the fixture; returns once exit_after packets went out or the peer is gone."""
     video.sendall(data[:PREFIX_LEN])
@@ -163,9 +187,10 @@ def main(argv):
         # keeps that port in TIME_WAIT without this. (On Windows the option means something else.)
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     control = None
+    audio = None
     try:
         listener.bind(("127.0.0.1", args.port))
-        listener.listen(2)
+        listener.listen(3)
         port = listener.getsockname()[1]  # the real one when <port> is 0
         print("fake_scrcpy_server: listening on %d" % port, flush=True)
         listener.settimeout(30)
@@ -173,6 +198,10 @@ def main(argv):
         video.settimeout(None)
         if args.forward:
             video.sendall(b"\x00")
+        if args.audio:
+            audio, _ = listener.accept()
+            audio.settimeout(None)
+            start_daemon(send_audio, audio, args.audio)
         if args.control:
             conn, _ = listener.accept()
             conn.settimeout(None)
@@ -193,6 +222,8 @@ def main(argv):
         video.close()
         if control is not None:  # a dying server closes both sockets: the control peer sees EOF
             control.close()
+        if audio is not None:
+            audio.close()
     return 0
 
 

@@ -21,6 +21,7 @@ class QToolButton;
 namespace sp::ui {
 
 class Fonts;
+class AudioOutput;
 class StatsOverlay;
 class VideoView;
 
@@ -77,6 +78,8 @@ public:
     // The stats overlay and the toolbar's Stats toggle; no statsToggled() (that is the user's click).
     void setShowStats(bool on);
     bool showStats() const;
+    // The session's sound on this PC (options.audio); null without that option.
+    AudioOutput* audioOutput() const;
 
     // The tab dot while streaming (the session colour).
     void setSessionColor(const QColor& color);
@@ -133,6 +136,8 @@ private:
     QAction* m_captureAction = nullptr;
     QAction* m_fullscreenAction = nullptr;
     QAction* m_statsAction = nullptr;
+    QAction* m_muteAction = nullptr;
+    AudioOutput* m_audio = nullptr;
     QAction* m_recordAction = nullptr;
     QAction* m_detachAction = nullptr;
     QLabel* m_recordLabel = nullptr;
