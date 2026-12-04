@@ -393,9 +393,17 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
             onCodecMeta(gen, size);
         });
         QString error;
-        p->decoderOpen = p->decoder.open(meta.codecId, size, &error);
-        if (!p->decoderOpen)
+        p->decoderOpen = p->decoder.open(meta.codecId, size, &error, m_options.hwDecode);
+        if (!p->decoderOpen) {
             p->post([this, gen, error] { onDecoderFailed(gen, error); });
+        } else if (m_options.hwDecode) {
+            const QString hw = p->decoder.hardwareName();
+            p->post([this, gen, hw] {
+                if (gen == m_generation)
+                    emit log(hw.isEmpty() ? QStringLiteral("decoder: no hardware decoder here, using software")
+                                          : QStringLiteral("decoder: hardware (%1)").arg(hw));
+            });
+        }
     }, Qt::QueuedConnection);
 
     connect(p->reader, &VideoStreamReader::packet, p->decodeContext, [this, p, gen](const proto::Packet& packet) {

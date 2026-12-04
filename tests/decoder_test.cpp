@@ -176,6 +176,59 @@ private slots:
         QCOMPARE(runs.join(u' '), QStringLiteral("216x480*12 480x216*53 216x480*17"));
     }
 
+    // Hardware decoding must give the same pictures as software, whether this machine has a GPU
+    // decoder (frames come from it), has none, or the GPU refuses the stream (software fallback).
+    void hardware_decode_matches_software()
+    {
+        for (const char* name : {"scrcpy-3.3.4-h264-480p.bin", "scrcpy-3.3.4-h265-480p.bin"}) {
+            Capture capture;
+            QList<VideoFrame> software, hardware;
+            QString error;
+            QVERIFY2(loadCapture(name, &capture, &error), qPrintable(error));
+            QVERIFY2(decodeAll(capture, &software, &error), qPrintable(error));
+
+            Decoder decoder;
+            const QSize size(int(capture.meta.width), int(capture.meta.height));
+            QVERIFY2(decoder.open(capture.meta.codecId, size, &error, true), qPrintable(error));
+            proto::PacketMerger merger;
+            for (proto::Packet packet : capture.packets) {
+                if (!merger.merge(packet))
+                    continue;
+                QVERIFY2(decoder.decode(packet, [&](const VideoFrame& f) { hardware.append(f); }, &error), qPrintable(error));
+            }
+            qInfo().noquote() << QStringLiteral("%1: hardware decoder \"%2\", %3 of %4 frames from the GPU")
+                                     .arg(QLatin1String(name), decoder.hardwareName())
+                                     .arg(decoder.hardwareFrames()).arg(hardware.size());
+            QVERIFY(decoder.hardwareFrames() <= quint64(hardware.size()));
+            if (decoder.hardwareName().isEmpty())
+                QCOMPARE(decoder.hardwareFrames(), quint64(0));
+            QCOMPARE(hardware.size(), software.size());
+            for (qsizetype i = 0; i < software.size(); ++i) {
+                const VideoFrame& s = software.at(i);
+                const VideoFrame& h = hardware.at(i);
+                verifyLayout(h);
+                QCOMPARE(h.size(), s.size());
+                QCOMPARE(h.ptsUs, s.ptsUs);
+                QCOMPARE(h.matrix, s.matrix);
+                QCOMPARE(h.fullRange, s.fullRange);
+                // GPU decoders are bit-exact for these codecs in practice; allow a small error.
+                for (int plane = 0; plane < 3; ++plane) {
+                    qint64 diff = 0;
+                    const QByteArray& a = s.planes[size_t(plane)];
+                    const QByteArray& b = h.planes[size_t(plane)];
+                    QCOMPARE(b.size(), a.size());
+                    for (qsizetype k = 0; k < a.size(); ++k)
+                        diff += qAbs(int(uchar(a.at(k))) - int(uchar(b.at(k))));
+                    QVERIFY2(double(diff) / double(a.size()) < 2.0,
+                             qPrintable(QStringLiteral("%1 frame %2 plane %3: mean difference %4")
+                                            .arg(QLatin1String(name)).arg(i).arg(plane).arg(double(diff) / double(a.size()))));
+                }
+                if (QTest::currentTestFailed())
+                    return;
+            }
+        }
+    }
+
     void decode_h265_fixture()
     {
         Capture capture;

@@ -458,6 +458,41 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Stopped, kStopTimeoutMs);
         waitForAdbChildren(5000);
     }
+
+    // Its own session with the hardware decoding option: frames arrive whether this PC decodes
+    // on the GPU or falls back to software; the log says which.
+    void hardware_decoding_streams()
+    {
+        SessionOptions options;
+        options.turnScreenOff = false;
+        options.hwDecode = true;
+        m_session = std::make_unique<ScrcpySession>(m_adb.get(), m_serial, options,
+                                                    thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4"));
+        m_errors.clear();
+        m_logs.clear();
+        connect(m_session.get(), &ScrcpySession::log, this, [this](const QString& l) { m_logs << l; });
+        connect(m_session.get(), &ScrcpySession::errorOccurred, this, [this](const QString& e) { m_errors << e; });
+        m_session->attachSurface(&m_surface);
+        const int framesBefore = m_surface.presented;
+        m_session->start();
+        QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Streaming || m_session->state() == State::Stopped,
+                                 kStreamingTimeoutMs);
+        QVERIFY2(m_session->state() == State::Streaming, qPrintable(m_errors.join(QLatin1String("; "))));
+        // A key frame request makes the device send pictures even when its screen is static.
+        m_session->requestKeyFrame();
+        QTest::qWait(1500);
+        m_session->requestKeyFrame();
+        QTRY_VERIFY2_WITH_TIMEOUT(m_surface.presented - framesBefore >= 3, qPrintable(m_logs.join(QLatin1Char('\n'))), 5000);
+        const QStringList decoderLines = m_logs.filter(QStringLiteral("decoder: "));
+        QVERIFY2(!decoderLines.isEmpty(), qPrintable(m_logs.join(QLatin1Char('\n'))));
+        qInfo().noquote() << decoderLines.first() << QStringLiteral("- %1 frames").arg(m_surface.presented - framesBefore);
+        QVERIFY2(m_errors.isEmpty(), qPrintable(m_errors.join(QLatin1String("; "))));
+        QVERIFY(m_session->state() == State::Streaming);
+
+        m_session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Stopped, kStopTimeoutMs);
+        waitForAdbChildren(5000);
+    }
 };
 
 QTEST_GUILESS_MAIN(DeviceIntegrationTest)

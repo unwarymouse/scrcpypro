@@ -8,7 +8,7 @@ device. H.264 has been tested on a real phone and H.265 with captured fixtures. 
 external windows and is untested; in-app tabs refuse it. A device can also be opened in an external
 scrcpy window, like the Python launcher this app replaces.
 
-Version 0.3.0 (phases 1–4 of the plan, plus the UHID keyboard and audio in tabs). Windows 10 x64 is the main platform. The Linux build
+Version 0.3.0 (phases 1–4 of the plan, plus the UHID keyboard, audio and hardware decoding in tabs). Windows 10 x64 is the main platform. The Linux build
 compiles and passes its tests in WSL (Ubuntu 24.04); see below.
 
 ## Features
@@ -27,7 +27,7 @@ compiles and passes its tests in WSL (Ubuntu 24.04); see below.
   default; if that fails, enter the port from the Wireless debugging screen and press Connect).
   The paired device is remembered. The console shows each command with the code masked.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
-  force wireless adb, bitrate, max size, codec, view only, forward audio, UHID keyboard, max fps, rotation, crop,
+  force wireless adb, bitrate, max size, codec, view only, hardware decoding, forward audio, UHID keyboard, max fps, rotation, crop,
   auto-reconnect, recording. Fullscreen, always on top and borderless apply to
   external windows only. Force Wireless ADB (on by default) mirrors a USB device over Wi-Fi in tabs
   too: the app reads the phone's Wi-Fi address, runs `adb tcpip 5555` and `adb connect <ip>:5555`,
@@ -258,8 +258,11 @@ under `xvfb-run`.
 - Pairing works with a pairing code only, not with a QR code.
 - UHID keyboard: the host's CapsLock/NumLock state is matched at connect on Windows only, and the
   keyboard LEDs do not follow the device. On Windows, AltGr reaches the device as Ctrl + right Alt.
-- Decoding is software only (FFmpeg on the CPU). The console lists the available in-app decoders
-  at startup.
+- Decoding is in software (FFmpeg on the CPU) unless *Hardware Decoding* is ticked. With it the
+  graphics card decodes (D3D11VA or DXVA2 on Windows, VAAPI on Linux) and each picture is copied
+  back to memory for drawing, so the gain is CPU load at high resolutions, not latency. The console
+  says which decoder a tab got; without a usable GPU decoder it is software. VAAPI is untested (WSL
+  has none). The console also lists the available in-app decoders at startup.
 - AV1 is not available in tabs.
 
 ## Layout

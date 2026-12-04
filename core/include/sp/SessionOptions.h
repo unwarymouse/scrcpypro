@@ -18,6 +18,7 @@ struct SessionOptions {
     int maxFps = 0;                 // 0 = unlimited
     bool stayAwake = true, showTouches = true, turnScreenOff = true;   // turnScreenOff is CLIENT-side: SET_DISPLAY_POWER(false) after connect (PROTO §E.11); CLI: --turn-screen-off
     bool viewOnly = false;          // server control=false; CLI --no-control
+    bool hwDecode = false;          // CLIENT-side, tabs only: decode on the GPU when possible (Decoder::open)
     bool audio = false;             // forward the device's audio (Android 11+): server audio_codec=raw instead of audio=false; CLI: no --no-audio
     Keyboard keyboard = Keyboard::Sdk;   // CLI --keyboard=uhid
     int orientation = -1;           // -1 default; 0/90/180/270 -> server capture_orientation=<n>, CLI --capture-orientation=<n>

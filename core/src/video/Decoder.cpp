@@ -6,6 +6,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/pixfmt.h>
 #include <libswscale/swscale.h>
 }
@@ -60,6 +61,43 @@ bool isYuvjFormat(int fmt)
         || fmt == AV_PIX_FMT_YUVJ440P || fmt == AV_PIX_FMT_YUVJ411P;
 }
 
+// GPU decoders to try, in order.
+constexpr AVHWDeviceType kHwTypes[] = {
+#if defined(Q_OS_WIN)
+    AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_DXVA2,
+#elif defined(Q_OS_MACOS)
+    AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+#else
+    AV_HWDEVICE_TYPE_VAAPI,
+#endif
+};
+
+// The codec's GPU pixel format for a device type, AV_PIX_FMT_NONE when it has none.
+AVPixelFormat hwPixelFormat(const AVCodec* codec, AVHWDeviceType type)
+{
+    for (int i = 0;; ++i) {
+        const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
+        if (!config)
+            return AV_PIX_FMT_NONE;
+        if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) && config->device_type == type)
+            return config->pix_fmt;
+    }
+}
+
+// get_format: the GPU format when the codec offers it for this stream, else its first software
+// format (the list is in the codec's order of preference, software ones last).
+AVPixelFormat chooseFormat(AVCodecContext* ctx, const AVPixelFormat* formats)
+{
+    const AVPixelFormat wanted = AVPixelFormat(*static_cast<const int*>(ctx->opaque));
+    AVPixelFormat software = AV_PIX_FMT_NONE;
+    for (const AVPixelFormat* f = formats; *f != AV_PIX_FMT_NONE; ++f) {
+        if (*f == wanted)
+            return *f;
+        software = *f;
+    }
+    return software;
+}
+
 } // namespace
 
 Decoder::FrameColor Decoder::frameColor(int avColorspace, int avColorRange, int avPixFmt, bool convertedToYuv420p)
@@ -94,7 +132,17 @@ Decoder::~Decoder()
     close();
 }
 
-bool Decoder::open(quint32 codecId, QSize initialSize, QString* error)
+QString Decoder::hardwareName() const
+{
+    return m_hwName;
+}
+
+quint64 Decoder::hardwareFrames() const
+{
+    return m_hwFrames;
+}
+
+bool Decoder::open(quint32 codecId, QSize initialSize, QString* error, bool hardware)
 {
     close();
 
@@ -126,7 +174,23 @@ bool Decoder::open(quint32 codecId, QSize initialSize, QString* error)
     m_ctx->width = initialSize.width();        // initial size only; every frame carries its own
     m_ctx->height = initialSize.height();
     m_ctx->pix_fmt = AV_PIX_FMT_YUV420P;
+    if (hardware) {
+        for (const AVHWDeviceType type : kHwTypes) {
+            const AVPixelFormat format = hwPixelFormat(codec, type);
+            AVBufferRef* device = nullptr;
+            if (format == AV_PIX_FMT_NONE || av_hwdevice_ctx_create(&device, type, nullptr, nullptr, 0) < 0)
+                continue;
+            m_ctx->hw_device_ctx = device;   // the context owns the reference
+            m_hwFormat = format;
+            m_ctx->opaque = &m_hwFormat;
+            m_ctx->get_format = chooseFormat;
+            m_hwName = QString::fromLatin1(av_hwdevice_get_type_name(type));
+            break;
+        }
+    }
     const int r = avcodec_open2(m_ctx, codec, nullptr);
+    if (r < 0 && !m_hwName.isEmpty())
+        return open(codecId, initialSize, error, false);   // the GPU decoder would not open: software
     if (r < 0) {
         close();
         setError(error, avError("avcodec_open2", r));
@@ -167,8 +231,29 @@ bool Decoder::decode(const proto::Packet& merged, const std::function<void(const
                 setError(error, avError("avcodec_receive_frame", rr));
                 return false;
             }
-            const bool ok = emitFrame(onFrame, error);
+            const AVFrame* picture = m_frame;
+            if (m_hwFormat != -1 && m_frame->format == m_hwFormat) {   // on the GPU: download it
+                if (!m_downloaded)
+                    m_downloaded = av_frame_alloc();
+                int tr = m_downloaded ? 0 : AVERROR(ENOMEM);
+                if (tr >= 0) {
+                    av_frame_unref(m_downloaded);
+                    tr = av_hwframe_transfer_data(m_downloaded, m_frame, 0);
+                }
+                if (tr >= 0)
+                    tr = av_frame_copy_props(m_downloaded, m_frame);
+                if (tr < 0) {
+                    av_frame_unref(m_frame);
+                    setError(error, avError("av_hwframe_transfer_data", tr));
+                    return false;
+                }
+                picture = m_downloaded;
+                ++m_hwFrames;
+            }
+            const bool ok = emitFrame(picture, onFrame, error);
             av_frame_unref(m_frame);
+            if (m_downloaded)
+                av_frame_unref(m_downloaded);
             if (!ok)
                 return false;
         }
@@ -196,19 +281,43 @@ bool Decoder::decode(const proto::Packet& merged, const std::function<void(const
     return receiveFrames();
 }
 
-bool Decoder::emitFrame(const std::function<void(const VideoFrame&)>& onFrame, QString* error)
+bool Decoder::emitFrame(const AVFrame* frame, const std::function<void(const VideoFrame&)>& onFrame, QString* error)
 {
     // The size can change at any frame after a rotation: always read it from the frame.
-    const int width = m_frame->width, height = m_frame->height;
-    const AVFrame* yuv = m_frame;
-    if (m_frame->format != AV_PIX_FMT_YUV420P) {
+    const int width = frame->width, height = frame->height;
+    if (frame->format == AV_PIX_FMT_NV12) {
+        // What GPU decoders download: Y, then U and V interleaved. Split the chroma by hand
+        // (exact, and no swscale context for the common case).
+        VideoFrame out = allocateFrame(width, height);
+        out.ptsUs = frame->pts == AV_NOPTS_VALUE ? 0 : frame->pts;
+        const FrameColor color = frameColor(frame->colorspace, frame->color_range, frame->format, false);
+        out.matrix = color.matrix;
+        out.fullRange = color.fullRange;
+        for (int y = 0; y < height; ++y)
+            std::memcpy(out.planes[0].data() + qsizetype(y) * out.strides[0], frame->data[0] + qsizetype(y) * frame->linesize[0],
+                        size_t(out.strides[0]));
+        const int chromaWidth = out.strides[1], chromaHeight = (height + 1) / 2;
+        for (int y = 0; y < chromaHeight; ++y) {
+            const uint8_t* uv = frame->data[1] + qsizetype(y) * frame->linesize[1];
+            char* u = out.planes[1].data() + qsizetype(y) * out.strides[1];
+            char* v = out.planes[2].data() + qsizetype(y) * out.strides[2];
+            for (int x = 0; x < chromaWidth; ++x) {
+                u[x] = char(uv[2 * x]);
+                v[x] = char(uv[2 * x + 1]);
+            }
+        }
+        onFrame(out);
+        return true;
+    }
+    const AVFrame* yuv = frame;
+    if (frame->format != AV_PIX_FMT_YUV420P) {
         // swscale may touch bytes past a row end (SIMD), so convert into a padded AVFrame first.
-        m_sws = sws_getCachedContext(m_sws, width, height, AVPixelFormat(m_frame->format), width, height,
+        m_sws = sws_getCachedContext(m_sws, width, height, AVPixelFormat(frame->format), width, height,
                                      AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (!m_converted)
             m_converted = av_frame_alloc();
         if (!m_sws || !m_converted) {
-            setError(error, QStringLiteral("cannot convert pixel format %1 to yuv420p").arg(m_frame->format));
+            setError(error, QStringLiteral("cannot convert pixel format %1 to yuv420p").arg(frame->format));
             return false;
         }
         av_frame_unref(m_converted);
@@ -221,7 +330,7 @@ bool Decoder::emitFrame(const std::function<void(const VideoFrame&)>& onFrame, Q
             return false;
         }
         const int scaled =
-            sws_scale(m_sws, m_frame->data, m_frame->linesize, 0, height, m_converted->data, m_converted->linesize);
+            sws_scale(m_sws, frame->data, frame->linesize, 0, height, m_converted->data, m_converted->linesize);
         if (scaled != height) {
             av_frame_unref(m_converted);
             setError(error, QStringLiteral("sws_scale to yuv420p wrote %1 of %2 rows").arg(scaled).arg(height));
@@ -231,8 +340,8 @@ bool Decoder::emitFrame(const std::function<void(const VideoFrame&)>& onFrame, Q
     }
 
     VideoFrame out = allocateFrame(width, height);
-    out.ptsUs = m_frame->pts == AV_NOPTS_VALUE ? 0 : m_frame->pts;
-    const FrameColor color = frameColor(m_frame->colorspace, m_frame->color_range, m_frame->format, yuv == m_converted);
+    out.ptsUs = frame->pts == AV_NOPTS_VALUE ? 0 : frame->pts;
+    const FrameColor color = frameColor(frame->colorspace, frame->color_range, frame->format, yuv == m_converted);
     out.matrix = color.matrix;
     out.fullRange = color.fullRange;
     const int rows[3] = {height, (height + 1) / 2, (height + 1) / 2};
@@ -260,6 +369,10 @@ void Decoder::close()
     av_packet_free(&m_packet);
     av_frame_free(&m_frame);
     av_frame_free(&m_converted);
+    av_frame_free(&m_downloaded);
+    m_hwFormat = -1;
+    m_hwName.clear();
+    m_hwFrames = 0;
     sws_freeContext(m_sws);
     m_sws = nullptr;
 }
