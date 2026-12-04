@@ -229,11 +229,20 @@ struct ServerDeployer::Run : std::enable_shared_from_this<ServerDeployer::Run>
     {
         if (wantControl)
             control.setNoDelay(true);
-        if (stopping()) {  // releaseRun() removes the tunnel; return without another blocking call
-            error = QStringLiteral("interrupted");
-            return false;
+        // Check and claim in one step under `mutex`: requestStop() sets stopRequested under the same
+        // lock, so either we claim before the stop (and remove the tunnel ourselves), or we see the
+        // stop and leave the tunnel to releaseRun() without another blocking call. Never both, and
+        // never a blocking `adb ... --remove` started after the stop was requested.
+        bool claimed = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (stopRequested) {
+                error = QStringLiteral("interrupted");
+                return false;
+            }
+            claimed = !tunnelClaimed.exchange(true);
         }
-        if (!tunnelClaimed.exchange(true)) {
+        if (claimed) {
             AdbClient adb(adbProgram, adbPrefix);  // this thread's own client: the GUI one may be gone
             const QStringList args = removeTunnelArgs();
             postLog(QStringLiteral("$ ") + adb.displayCommand(args));

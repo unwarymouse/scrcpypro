@@ -8,28 +8,42 @@
 #include "sp/ui/AppController.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
+#include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
+#include "sp/ui/StatsOverlay.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
 #include "sp/ui/VideoView.h"
 
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/log.h>
+}
+
 #include <QApplication>
+#include <QCheckBox>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QImage>
 #include <QLabel>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTcpServer>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QWindow>
 #include <QtEndian>
 #include <QtTest>
 
@@ -38,6 +52,7 @@
 
 using sp::ScrcpySession;
 using sp::ui::AppController;
+using sp::ui::FloatingSessionWindow;
 using sp::ui::SessionTab;
 using State = ScrcpySession::State;
 
@@ -80,6 +95,18 @@ int adbConnectCount(const QString& logPath, const QString& endpoint)
     return int(std::count_if(lines.cbegin(), lines.cend(), [&](const QString& l) { return l.trimmed() == wanted; }));
 }
 
+// Every line of the fake adb's invocation log (the args joined by spaces), in order.
+QStringList adbLogLines(const QString& logPath)
+{
+    QFile f(logPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (QString& l : lines)
+        l = l.trimmed();
+    return lines;
+}
+
 QByteArray readBytes(const QString& path)
 {
     QFile f(path);
@@ -120,7 +147,7 @@ struct TabRig {
     QStringList logs;
 
     TabRig(const sp::SessionOptions& options, quint16 port)
-        : adb(std::make_unique<sp::AdbClient>(QStringLiteral("python"), QStringList{kFakeAdb}))
+        : adb(std::make_unique<sp::AdbClient>(QStringLiteral(TESTS_PYTHON), QStringList{kFakeAdb}))
         , session(std::make_unique<ScrcpySession>(adb.get(), kSerial, options, kJar))
     {
         session->setPortRange(port, port);
@@ -188,7 +215,7 @@ struct AppRig {
         return nullptr;
     }
 
-    sp::AdbClient adb{QStringLiteral("python"), {kFakeAdb}};
+    sp::AdbClient adb{QStringLiteral(TESTS_PYTHON), {kFakeAdb}};
     std::unique_ptr<AppController> controller;
 };
 
@@ -203,6 +230,50 @@ bool toastShown(const QString& text)
                 return true;
     }
     return false;
+}
+
+// The video packets of a recorded file and whether the first one is a key frame; -1 = unreadable.
+int probePackets(const QString& path, bool* firstIsKey)
+{
+    *firstIsKey = false;
+    AVFormatContext* ctx = nullptr;
+    if (avformat_open_input(&ctx, path.toUtf8().constData(), nullptr, nullptr) < 0)
+        return -1;
+    int packets = -1;
+    if (avformat_find_stream_info(ctx, nullptr) >= 0) {
+        packets = 0;
+        AVPacket* pkt = av_packet_alloc();
+        while (av_read_frame(ctx, pkt) >= 0) {
+            if (packets++ == 0)
+                *firstIsKey = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+    }
+    avformat_close_input(&ctx);
+    return packets;
+}
+
+// Share of the pixels that are not near black.
+double litShare(const QImage& source)
+{
+    if (source.isNull())
+        return 0;
+    const QImage img = source.convertToFormat(QImage::Format_RGB32);
+    qint64 lit = 0, total = 0;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x) {
+            const QRgb p = img.pixel(x, y);
+            ++total;
+            if (qRed(p) + qGreen(p) + qBlue(p) > 3 * 24)
+                ++lit;
+        }
+    return total ? double(lit) / double(total) : 0;
+}
+
+FloatingSessionWindow* floatingOf(SessionTab* tab)
+{
+    return qobject_cast<FloatingSessionWindow*>(tab->window());
 }
 
 sp::SessionOptions quietOptions()
@@ -225,6 +296,7 @@ private slots:
     void initTestCase()
     {
         g_prevHandler = qInstallMessageHandler(&filteringHandler);
+        av_log_set_level(AV_LOG_ERROR);   // pristine output from the recordings' muxers
         qApp->setStyleSheet(sp::ui::theme::stylesheet());
     }
     void cleanupTestCase() { qInstallMessageHandler(g_prevHandler); }
@@ -356,6 +428,150 @@ private slots:
         }
     }
 
+    void stats_overlay_format()
+    {
+        using sp::ui::StatsOverlay;
+        ScrcpySession::Stats stats;
+        stats.fps = 29.94;
+        stats.mbps = 1.2149;
+        stats.skippedFrames = 0;
+        stats.size = QSize(488, 1080);
+        QCOMPARE(StatsOverlay::format(stats, 0), QStringLiteral("488x1080 · 29.9 fps · 1.21 Mbps · 0 skipped · attempt 0"));
+        stats.fps = 0;   // a static screen: the encoder legitimately stops
+        stats.mbps = 0;
+        stats.skippedFrames = 7;
+        QCOMPARE(StatsOverlay::format(stats, 2), QStringLiteral("488x1080 · 0.0 fps · 0.00 Mbps · 7 skipped · attempt 2"));
+        QCOMPARE(StatsOverlay::format(ScrcpySession::Stats{}, 0), QStringLiteral("0x0 · 0.0 fps · 0.00 Mbps · 0 skipped · attempt 0"));
+    }
+
+    void stats_overlay_toggle_and_text()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");
+        TabRig rig(quietOptions(), m_port);
+        auto* overlay = child<QLabel>(rig.tab.get(), "statsOverlay");
+        auto* button = child<QToolButton>(rig.tab.get(), "statsButton");
+        QVERIFY(overlay && button);
+        QVERIFY(!overlay->isVisible());   // hidden by default
+        QVERIFY(!button->isChecked());
+        QVERIFY(!rig.tab->showStats());
+        QCOMPARE(overlay->textFormat(), Qt::PlainText);
+        QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QCOMPARE(overlay->focusPolicy(), Qt::NoFocus);
+        QVERIFY(overlay->parentWidget() == rig.tab->view()->parentWidget());   // a sibling, not drawn in GL
+        QVERIFY(!child<QLabel>(rig.tab.get(), "statsLabel"));                   // the toolbar readout is gone
+
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        QSignalSpy toggled(rig.tab.get(), &SessionTab::statsToggled);
+        button->click();
+        QVERIFY(overlay->isVisible());
+        QVERIFY(rig.tab->showStats());
+        QCOMPARE(toggled.count(), 1);
+        QCOMPARE(toggled.first().first().toBool(), true);
+        const QPoint topLeft = overlay->geometry().topLeft() - rig.tab->view()->geometry().topLeft();   // siblings
+        QVERIFY2(topLeft.x() < 20 && topLeft.y() < 20, qPrintable(QStringLiteral("%1,%2").arg(topLeft.x()).arg(topLeft.y())));
+
+        const QRegularExpression re(QStringLiteral("^\\d+x\\d+ · \\d+\\.\\d fps · \\d+\\.\\d+ Mbps · \\d+ skipped · attempt \\d+$"));
+        QTRY_VERIFY2_WITH_TIMEOUT(re.match(overlay->text()).hasMatch() && !overlay->text().startsWith(QStringLiteral("0x0")),
+                                  qPrintable(overlay->text()), 3000);
+        QSignalSpy stats(rig.session.get(), &ScrcpySession::statsChanged);
+        QVERIFY(stats.wait(2000));   // once per second, from statsChanged
+        QCOMPARE(overlay->text(), sp::ui::StatsOverlay::format(rig.session->stats(), rig.session->attempt()));
+        const QSize size = rig.session->stats().size;
+        QVERIFY(overlay->text().startsWith(QStringLiteral("%1x%2 · ").arg(size.width()).arg(size.height())));
+
+        // 0.0 fps is normal (static screen): same look, no alarm colouring.
+        auto* statsOverlay = qobject_cast<sp::ui::StatsOverlay*>(overlay);
+        QVERIFY(statsOverlay);
+        const QString style = overlay->styleSheet();
+        const QPalette palette = overlay->palette();
+        statsOverlay->setStats(ScrcpySession::Stats{0, 0, 0, QSize(488, 1080)}, 0);
+        QCOMPARE(overlay->text(), QStringLiteral("488x1080 · 0.0 fps · 0.00 Mbps · 0 skipped · attempt 0"));
+        QCOMPARE(overlay->styleSheet(), style);
+        QVERIFY(overlay->palette() == palette);
+
+        button->click();
+        QVERIFY(!overlay->isVisible());
+        QVERIFY(!rig.tab->showStats());
+        QCOMPARE(toggled.count(), 2);
+        rig.tab->setShowStats(true);   // programmatic: no statsToggled
+        QVERIFY(overlay->isVisible());
+        QVERIFY(button->isChecked());
+        QCOMPARE(toggled.count(), 2);
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+    }
+
+    void stats_overlay_ignores_mouse()
+    {
+        TabRig rig(quietOptions(), m_port);
+        rig.tab->resize(760, 300);   // the landscape test video fills the height: the overlay lies over video
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        rig.tab->setShowStats(true);
+        auto* overlay = child<QLabel>(rig.tab.get(), "statsOverlay");
+        QVERIFY(overlay && overlay->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!overlay->text().startsWith(QStringLiteral("0x0")), 3000);
+
+        sp::ui::VideoView* view = rig.tab->view();
+        const QRect overlayInView = overlay->geometry().translated(-view->geometry().topLeft());   // siblings
+        const QRect hit = overlayInView & view->displayedVideoRect();   // a press in the black bars is ignored anyway
+        const auto rectText = [](const QRect& r) { return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()); };
+        QVERIFY2(!hit.isEmpty(), qPrintable(QStringLiteral("the overlay (%1) covers no video (%2, view %3)")
+                                                .arg(rectText(overlayInView), rectText(view->displayedVideoRect()), rectText(view->rect()))));
+        const QPoint inView = hit.center();
+        const QPoint inWindow = view->mapTo(rig.tab.get(), inView);
+        QCOMPARE(rig.tab->childAt(inWindow), static_cast<QWidget*>(view));
+
+        QSignalSpy touch(view, &sp::ui::VideoView::touch);
+        QWindow* window = rig.tab->windowHandle();
+        QVERIFY(window);
+        QTest::mousePress(window, Qt::LeftButton, {}, inWindow);   // routed like a real click
+        QTest::mouseRelease(window, Qt::LeftButton, {}, inWindow);
+        QCOMPARE(touch.count(), 2);
+        QCOMPARE(touch.at(0).at(0).value<sp::proto::MotionAction>(), sp::proto::MotionAction::Down);
+        QCOMPARE(touch.at(1).at(0).value<sp::proto::MotionAction>(), sp::proto::MotionAction::Up);
+        QVERIFY(!overlay->hasFocus());
+    }
+
+    void stats_toggle_persists_in_settings()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString settingsPath = QDir(dir.path()).filePath(QStringLiteral("settings.json"));
+        {
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.startAndDetect());
+            QVERIFY(!rig.controller->settings()->showStats);
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QVERIFY(!tab->showStats());
+            child<QToolButton>(tab, "statsButton")->click();
+            QVERIFY(tab->showStats());
+            QVERIFY(rig.controller->settings()->showStats);
+            sp::Settings saved(settingsPath);
+            QVERIFY(saved.load());
+            QVERIFY(saved.showStats);
+        }
+        {   // the next tab (a later run) starts with the overlay shown; turning it off is remembered too
+            AppRig rig(dir.path(), m_port);
+            QVERIFY(rig.controller->settings()->showStats);
+            QVERIFY(rig.startAndDetect());
+            rig.controller->connectTo(kSerial, false);
+            SessionTab* tab = rig.sessionTab(1);
+            QVERIFY(tab);
+            QVERIFY(tab->showStats());
+            QVERIFY(child<QToolButton>(tab, "statsButton")->isChecked());
+            QVERIFY(!child<QLabel>(tab, "statsOverlay")->isHidden());
+            QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            child<QToolButton>(tab, "statsButton")->click();
+            QVERIFY(child<QLabel>(tab, "statsOverlay")->isHidden());
+            sp::Settings saved(settingsPath);
+            QVERIFY(saved.load());
+            QVERIFY(!saved.showStats);
+        }
+    }
+
     void tab_translates_scroll_to_control_bytes()
     {
         const QString dump = m_dir.filePath(QStringLiteral("scroll-%1.bin").arg(m_counter));
@@ -480,7 +696,7 @@ private slots:
         QVERIFY(!toolbar->isVisible());
         auto* hint = child<QLabel>(tab, "fullscreenHint");   // capture is on: how to get out
         QVERIFY(hint && hint->isVisible());
-        QCOMPARE(hint->text(), QStringLiteral("Ctrl+Alt+Esc releases the keyboard; F11 leaves fullscreen"));
+        QCOMPARE(hint->text(), QStringLiteral("Ctrl+Alt+Esc releases the keyboard, then Esc or F11 leaves full screen"));
         QVERIFY(!w->sidebar()->isVisible());
         QVERIFY(!rig.tabs()->tabBar()->isVisible());
         QTest::keyClick(view, Qt::Key_Escape);   // captured: the device gets it
@@ -531,6 +747,326 @@ private slots:
         QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
     }
 
+    void double_click_detaches_and_close_redocks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QPointer<ScrcpySession> session(tab->session());
+        QTRY_VERIFY2_WITH_TIMEOUT(session->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QTabBar* bar = rig.tabs()->tabBar();
+        auto* detach = child<QToolButton>(tab, "detachButton");
+        QVERIFY(detach);
+        QCOMPARE(detach->text(), QStringLiteral("⇱ Detach"));
+        QCOMPARE(detach->focusPolicy(), Qt::NoFocus);
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(0).center());   // the Console: not detachable
+        QTest::qWait(100);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QVERIFY(!floatingOf(tab));
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());
+        QTRY_COMPARE(rig.tabs()->count(), 1);
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QCOMPARE(win->centralWidget(), static_cast<QWidget*>(tab));   // the same widget, reparented
+        QCOMPARE(tab->session(), session.data());                     // the same session
+        QCOMPARE(win->windowTitle(), QStringLiteral("Pixel 8 Pro — scrcpy pro"));
+        QVERIFY(win->isVisible());
+        QVERIFY(tab->isVisible());
+        QCOMPARE(detach->text(), QStringLiteral("⇲ Dock"));
+        QCOMPARE(session->state(), State::Streaming);
+        QVERIFY(c.hasSession(kSerial));
+
+        // Another tab opened meanwhile: the re-docked one goes right after the Console.
+        auto* other = new QWidget;
+        w->addSessionTab(other, QStringLiteral("other"), QColor(Qt::red));
+        QVERIFY(!win->close());   // the close button re-docks instead of stopping
+        QCOMPARE(rig.tabs()->count(), 3);
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(rig.tabs()->widget(2), other);
+        QCOMPARE(rig.tabs()->currentIndex(), 1);
+        QCOMPARE(rig.tabs()->tabText(1), QStringLiteral("Pixel 8 Pro"));
+        QCOMPARE(tab->window(), static_cast<QWidget*>(w));
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(detach->text(), QStringLiteral("⇱ Detach"));
+        QCOMPARE(session->state(), State::Streaming);
+        rig.tabs()->removeTab(2);
+        delete other;
+
+        // The toolbar: Detach, then the same button as Dock.
+        detach->click();
+        QCOMPARE(rig.tabs()->count(), 1);
+        win = floatingOf(tab);
+        QVERIFY(win);
+        QCOMPARE(detach->text(), QStringLiteral("⇲ Dock"));
+        detach->click();
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QTRY_VERIFY(win.isNull());
+        QTest::qWait(300);
+        QCOMPARE(session->state(), State::Streaming);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void floating_window_fullscreen()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        auto* toolbar = child<QWidget>(tab, "sessionToolbar");
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        win->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(win));
+        tab->setCaptureKeyboard(false);   // else F11 goes to the device
+        sp::ui::VideoView* view = tab->view();
+        view->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+
+        child<QToolButton>(tab, "fullscreenButton")->click();   // this window, not the main one
+        QVERIFY(win->isFullScreen());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!toolbar->isVisible());
+        QVERIFY(!w->isFullscreenMode());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(!win->isFullScreen());
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(toolbar->isVisible());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(win->isFullScreen());
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(!w->isFullscreenMode());
+        QTest::keyClick(view, Qt::Key_Escape);   // capture off: Escape leaves too
+        QVERIFY(!win->isFullScreen());
+        QTest::keyClick(view, Qt::Key_F11);
+        QVERIFY(win->isFullScreen());
+
+        // The main window's full screen leaves a floating tab alone.
+        w->setFullscreenMode(true);
+        QVERIFY(tab->isFullscreen());   // still its own window's
+        w->setFullscreenMode(false);
+        QVERIFY(tab->isFullscreen());
+        QVERIFY(win->isFullScreen());
+
+        // Re-docking in full screen: the tab follows the main window (not full screen).
+        QVERIFY(!win->close());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QVERIFY(!tab->isFullscreen());
+        QVERIFY(toolbar->isVisible());
+        QVERIFY(!w->isFullscreenMode());
+        QTRY_VERIFY(win.isNull());
+        QVERIFY(rig.tabs()->tabBar()->isVisible());
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void detach_survives_video_frames()
+    {
+        // 20 fps: the fixture's 85 packets last about 4 s, enough for both halves.
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 20");
+        const auto unsetFlags = qScopeGuard([] { qunsetenv("FAKE_SCRCPY_FLAGS"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        sp::ui::VideoView* view = tab->view();
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming && view->hasFrame(),
+                                  qPrintable(rig.console()), 8000);
+
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        // Still presenting while floating: new frames arrive in the floating window's view.
+        const qint64 floatingPts = view->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != floatingPts, 3000);
+        QVERIFY(view->presentedFrameSize().isValid());
+        // The fixture is a dark home screen (a few light icons): any lit pixel is the picture.
+        QVERIFY2(litShare(view->grab().toImage()) > 0, "the floating view is blank");
+
+        QVERIFY(!win->close());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        // ... and after re-docking, in the docked view.
+        const qint64 dockedPts = view->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(view->lastFrame().ptsUs != dockedPts, 3000);
+        QVERIFY(view->presentedFrameSize().isValid());
+        QVERIFY2(litShare(view->grab().toImage()) > 0, "the re-docked view is blank");
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void toolbar_is_compact_with_overflow()
+    {
+        TabRig rig(quietOptions(), m_port);   // not started: only the layout matters
+        SessionTab* tab = rig.tab.get();
+        // The toolbar does not set the window's minimum width any more.
+        QVERIFY2(tab->minimumSizeHint().width() <= 420, qPrintable(QString::number(tab->minimumSizeHint().width())));
+        tab->resize(360, 640);
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QTRY_VERIFY(ext->isVisible());   // the last buttons are behind »
+        QCOMPARE(ext->focusPolicy(), Qt::NoFocus);
+        QVERIFY(child<QToolButton>(tab, "homeButton")->isVisible());
+        QVERIFY(tab->width() <= 360);
+        tab->resize(2400, 640);   // everything fits: no »
+        QTRY_VERIFY(!ext->isVisible());
+        QVERIFY(child<QToolButton>(tab, "detachButton")->isVisible());
+        QVERIFY(child<QLabel>(tab, "recordLabel")->maximumWidth() <= 220);   // a long file name stays short
+    }
+
+    // Found by review: buttons added with QToolBar::addWidget() never show up in the » menu, so the
+    // ones that did not fit were unreachable. They are actions now: the menu lists and triggers them.
+    void overflow_menu_lists_hidden_buttons()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        win->resize(360, 640);   // a narrow floating window
+        auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
+        QVERIFY(ext);
+        QTRY_VERIFY(ext->isVisible());
+        auto* dock = child<QToolButton>(tab, "detachButton");
+        QVERIFY(dock->isVisible());   // first in the bar: Dock never hides behind »
+        QCOMPARE(dock->text(), QStringLiteral("⇲ Dock"));
+        QVERIFY(!child<QToolButton>(tab, "statsButton")->isVisible());
+        QVERIFY(!tab->showStats());
+        QVERIFY(ext->menu() && !ext->menu()->actions().isEmpty());   // filled by the layout, before it opens
+
+        // Click »: the menu lists the hidden buttons by text; pick Stats from it.
+        QStringList listed;
+        QTimer poll;
+        poll.setInterval(20);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu)
+                return;
+            poll.stop();
+            for (QAction* a : menu->actions())
+                listed << a->text();
+            for (QAction* a : menu->actions())
+                if (a->text() == QStringLiteral("Stats"))
+                    menu->setActiveAction(a);
+            QTest::keyClick(menu, Qt::Key_Return);
+        });
+        poll.start();
+        QTimer::singleShot(3000, &poll, [&] {   // never hang: close whatever is open
+            poll.stop();
+            if (QWidget* popup = QApplication::activePopupWidget())
+                popup->close();
+        });
+        QTest::mouseClick(ext, Qt::LeftButton);
+        QTRY_VERIFY(!listed.isEmpty());
+        QVERIFY2(listed.contains(QStringLiteral("Stats")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(listed.contains(QStringLiteral("Full")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(listed.contains(QStringLiteral("Record")), qPrintable(listed.join(QLatin1Char('|'))));
+        QVERIFY2(!listed.contains(QString()), qPrintable(listed.join(QLatin1Char('|'))));   // no textless entries
+        QVERIFY(!listed.contains(QStringLiteral("⇲ Dock")));
+        QTRY_VERIFY(tab->showStats());   // triggered from the menu
+        QVERIFY(child<QToolButton>(tab, "statsButton")->isChecked());
+        QVERIFY(child<QLabel>(tab, "statsOverlay")->isVisible());
+
+        dock->click();   // Dock, still on the bar
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
+    void floating_window_fits_the_screen()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");   // portrait (216x480) for the first 1.3 s
+        const auto unsetFlags = qScopeGuard([] { qunsetenv("FAKE_SCRCPY_FLAGS"); });
+        TabRig rig(quietOptions(), m_port);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+        rig.tab->resize(1469, 860);   // a docked tab on a 1920 px screen, as in the live run
+        QCoreApplication::processEvents();
+        QCOMPARE(rig.tab->view()->presentedFrameSize(), QSize(216, 480));
+
+        auto* win = new FloatingSessionWindow(rig.tab.get());
+        const auto giveBack = qScopeGuard([&] {   // the rig deletes the tab
+            win->takeTab();
+            delete win;
+        });
+        // A portrait phone gets a narrow window, as tall as the tab was.
+        QVERIFY2(win->width() <= 900, qPrintable(QString::number(win->width())));
+        QVERIFY(win->width() >= 320);
+        QCOMPARE(win->height(), 860);
+
+        // The rest needs exact frame geometry; a real window manager decorates (and may move) the
+        // window after it is shown.
+        if (QGuiApplication::platformName() != QLatin1String("offscreen"))
+            QSKIP("frame geometry depends on the window manager");
+        // A tiny fake screen: the window is shrunk and shifted inside it, frame included.
+        const QRect tiny(0, 0, 640, 480);
+        win->showAt(QPoint(450, 300), tiny);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        QVERIFY2(tiny.contains(win->frameGeometry()), qPrintable(QStringLiteral("%1,%2 %3x%4")
+                                                                 .arg(win->frameGeometry().x()).arg(win->frameGeometry().y())
+                                                                 .arg(win->frameGeometry().width()).arg(win->frameGeometry().height())));
+        QVERIFY(child<QToolButton>(rig.tab.get(), "detachButton")->isVisible());   // Dock is reachable
+        const QRect offset(100, 50, 700, 500);   // up-left of a screen that does not start at 0,0
+        win->showAt(QPoint(-900, -700), offset);
+        QVERIFY(offset.contains(win->frameGeometry()));
+        QVERIFY(win->isVisible());
+    }
+
+    void shutdown_with_floating_window_stops_session()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        c.connectTo(kSerial, false);
+        QPointer<SessionTab> tab(rig.sessionTab(1));
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QPointer<ScrcpySession> session(tab->session());
+        child<QToolButton>(tab, "detachButton")->click();
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QCOMPARE(rig.tabs()->count(), 1);
+
+        QSignalSpy done(&c, &AppController::shutdownFinished);
+        QVERIFY(c.window()->close());
+        QVERIFY(win.isNull() || !win->isVisible());   // closed at once, not re-docked
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(done.wait(4000));
+        QCOMPARE(done.count(), 1);
+        QVERIFY(!c.hasSession(kSerial));
+        QTRY_VERIFY(win.isNull());
+        QVERIFY(tab.isNull());
+        QVERIFY(session.isNull());
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
     void wireless_reconnect_and_retry_run_adb_connect_again()
     {
         const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
@@ -551,6 +1087,17 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(adbConnectCount(adbLog, kSerial) == first + 1, 3000);
             QTRY_COMPARE_WITH_TIMEOUT(rig.console().count(QStringLiteral("adb connect %1 → connected to").arg(kSerial)), 2, 3000);
             QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+            // Ordering: the reconnect's `adb connect` ran before the redeploy's push.
+            const QStringList lines = adbLogLines(adbLog);
+            QList<qsizetype> connects, pushes;
+            for (qsizetype i = 0; i < lines.size(); ++i) {
+                if (lines.at(i).trimmed() == QStringLiteral("connect ") + kSerial)
+                    connects << i;
+                else if (lines.at(i).contains(QStringLiteral(" push ")))
+                    pushes << i;
+            }
+            QVERIFY2(connects.size() == 2 && pushes.size() >= 2, qPrintable(lines.join(QLatin1Char('\n'))));
+            QVERIFY2(connects.at(1) < pushes.at(1), qPrintable(lines.join(QLatin1Char('\n'))));
             qunsetenv("FAKE_SCRCPY_FLAGS");
         }
         QFile::remove(adbLog);
@@ -580,16 +1127,49 @@ private slots:
         }
     }
 
-    void native_recording_warns_and_mirrors_unrecorded()
+    // A failed first deploy ends the connect-time recording; Retry must start it again, not refuse
+    // it because the session is Stopped.
+    void retry_after_failed_deploy_records_again()
     {
+        qputenv("FAKE_ADB_SCENARIO", "pushfail");
+        const auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         AppRig rig(dir.path(), m_port);
         AppController& c = *rig.controller;
-        bool asked = false;
-        c.setRecordPathPicker([&](const QString&) {
-            asked = true;
-            return QString();
+        const QString target = dir.filePath(QStringLiteral("retry.mkv"));
+        c.setRecordPathPicker([&](const QString&) { return target; });
+        QVERIFY(rig.startAndDetect());
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.recordEnabled = true;
+        c.window()->sidebar()->setOptions(options);
+
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+
+        QSignalSpy states(tab->session(), &ScrcpySession::stateChanged);
+        child<QPushButton>(tab, "retryButton")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!states.isEmpty(), 5000);   // after its adb connect
+        QVERIFY2(!rig.console().contains(QStringLiteral("the session is not running")), qPrintable(rig.console()));
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+        QVERIFY2(!rig.console().contains(QStringLiteral("the session is not running")), qPrintable(rig.console()));
+    }
+
+    void native_recording_starts_with_the_mirror()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 60");   // the whole fixture in ~1.4 s
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        c.settings()->recordDir = dir.path();
+        const QString target = dir.filePath(QStringLiteral("native.mkv"));
+        QString suggested;
+        c.setRecordPathPicker([&](const QString& s) {
+            suggested = s;
+            return target;
         });
         QVERIFY(rig.startAndDetect());
         sp::SessionOptions options = c.window()->sidebar()->options();
@@ -597,15 +1177,111 @@ private slots:
         c.window()->sidebar()->setOptions(options);
 
         c.connectTo(kSerial, false);
-        QVERIFY2(rig.console().contains(QStringLiteral(
-                     "WARNING: Recording isn't available in in-app tabs yet — use 'Open in external scrcpy window'")),
+        // The same name as the tab's Record button suggests (the port kept, ':' -> '-').
+        QVERIFY2(QFileInfo(suggested).fileName().startsWith(QStringLiteral("scrcpy-192.168.1.190-5555-")), qPrintable(suggested));
+        QCOMPARE(QDir(QFileInfo(suggested).absolutePath()), QDir(dir.path()));
+        QVERIFY(!rig.console().contains(QStringLiteral("isn't available in in-app tabs")));
+        QVERIFY2(rig.console().contains(QStringLiteral("Recording → %1  (a new file after each reconnect)")
+                                            .arg(QDir::toNativeSeparators(target))),
                  qPrintable(rig.console()));
-        QVERIFY(!asked);   // no file is picked for a recording that will not happen
         QCOMPARE(rig.tabs()->count(), 2);
         SessionTab* tab = rig.sessionTab(1);
         QVERIFY(tab);
-        QVERIFY(!tab->session()->options().recordEnabled);
         QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(tab->session()->isRecording());   // started before the session, while Idle
+        QCOMPARE(tab->session()->recordingPath(), target);
+        QTRY_VERIFY_WITH_TIMEOUT(child<QToolButton>(tab, "recordButton")->isChecked(), 3000);
+        QVERIFY(QFile::exists(target));
+        QTest::qWait(2500);   // the whole fixture has gone by
+
+        // Cancelling the picker aborts the connect, as for an external window.
+        c.disconnectSession(kSerial);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
+        // From packet 0: every one of the fixture's 82 media packets, starting at its first key frame.
+        QVERIFY2(rig.console().contains(QStringLiteral("recording saved → %1 (82 packets").arg(QDir::toNativeSeparators(target))),
+                 qPrintable(rig.console()));
+        bool firstIsKey = false;
+        QCOMPARE(probePackets(target, &firstIsKey), 82);
+        QVERIFY(firstIsKey);
+        qunsetenv("FAKE_SCRCPY_FLAGS");
+        c.setRecordPathPicker([](const QString&) { return QString(); });
+        c.connectTo(kSerial, false);
+        QCOMPARE(rig.tabs()->count(), 1);
+        QVERIFY(rig.console().contains(QStringLiteral("Recording cancelled — connect aborted.")));
+    }
+
+    void record_toggle_starts_and_stops()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 10");   // 8.5 s of fixture: the stream never idles here
+        TabRig rig(quietOptions(), m_port);
+        QTemporaryDir recs;
+        QVERIFY(recs.isValid());
+        rig.tab->setRecordDir(recs.path());
+        QString suggested;
+        QString pick = recs.filePath(QStringLiteral("missing/x.mp4"));   // first: a file that cannot be created
+        rig.tab->setRecordPathPicker([&](const QString& s) {
+            suggested = s;
+            return pick;
+        });
+        QSignalSpy changed(rig.session.get(), &ScrcpySession::recordingChanged);
+        QSignalSpy logSpy(rig.tab.get(), &SessionTab::log);
+        rig.session->start();
+        QVERIFY2(rig.streaming(), qPrintable(rig.trace()));
+
+        auto* button = child<QToolButton>(rig.tab.get(), "recordButton");
+        auto* label = child<QLabel>(rig.tab.get(), "recordLabel");
+        QVERIFY(button && label);
+        QVERIFY(button->isCheckable());
+        QVERIFY(button->focusPolicy() == Qt::NoFocus);
+        QCOMPARE(button->text(), QStringLiteral("Record"));
+        QVERIFY(!button->isChecked());
+        QVERIFY(!label->isVisible());
+
+        // A failure: console ERROR + Toast, the button is not left on.
+        button->click();
+        QCOMPARE(QDir(QFileInfo(suggested).absolutePath()), QDir(recs.path()));
+        QVERIFY2(QFileInfo(suggested).fileName().startsWith(QStringLiteral("scrcpy-192.168.1.190-5555-")), qPrintable(suggested));
+        QVERIFY(suggested.endsWith(QStringLiteral(".mkv")));
+        QTRY_VERIFY_WITH_TIMEOUT(!button->isChecked(), 3000);
+        QVERIFY(!rig.session->isRecording());
+        QVERIFY(std::any_of(logSpy.cbegin(), logSpy.cend(), [](const QList<QVariant>& args) {
+            return args.at(0).toString().startsWith(QStringLiteral("ERROR: recording failed: "));
+        }));
+        QVERIFY(toastShown(QStringLiteral("Recording failed")));
+        QCOMPARE(changed.count(), 1);   // (false, the failed file)
+
+        // Start: the file opens at the next packet; the button and the label say so.
+        pick = recs.filePath(QStringLiteral("tab.mkv"));
+        button->click();
+        QVERIFY(button->isChecked());
+        QVERIFY(rig.session->isRecording());
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 2, 3000);
+        QCOMPARE(changed.last().at(0).toBool(), true);
+        QCOMPARE(changed.last().at(1).toString(), pick);
+        QCOMPARE(button->text(), QStringLiteral("\u23FA REC"));
+        QVERIFY(label->isVisible());
+        QCOMPARE(label->text(), QStringLiteral("REC tab.mkv"));
+        QVERIFY2(rig.tab->statusText().endsWith(QStringLiteral(" · REC tab.mkv")), qPrintable(rig.tab->statusText()));
+
+        QTest::qWait(2500);   // past config 13 + key 14: some frames in the file
+        button->click();      // stop
+        QVERIFY(!rig.session->isRecording());
+        QVERIFY(!button->isChecked());
+        QCOMPARE(button->text(), QStringLiteral("Record"));
+        QVERIFY(!label->isVisible());
+        QCOMPARE(changed.count(), 3);
+        QCOMPARE(changed.last().at(0).toBool(), false);
+        QVERIFY(QFileInfo(pick).size() > 0);
+        QVERIFY2(rig.trace().contains(QStringLiteral("recording saved → %1 (").arg(QDir::toNativeSeparators(pick))),
+                 qPrintable(rig.trace()));
+        QCOMPARE(rig.tab->statusText(), QStringLiteral("connected → %1").arg(kSerial));
+
+        // Cancelling the picker records nothing.
+        rig.tab->setRecordPathPicker([](const QString&) { return QString(); });
+        button->click();
+        QVERIFY(!button->isChecked());
+        QVERIFY(!rig.session->isRecording());
+        QCOMPARE(changed.count(), 3);
     }
 
     void second_connect_same_serial_rejected()
@@ -678,6 +1354,8 @@ private slots:
         r.endpoints = QStringList{kSerial};
         r.model = QStringLiteral("Pixel 8 Pro");
         c.store()->upsert(r);
+        c.settings()->forceWirelessAdb = false;   // else the USB connect switches the device to Wi-Fi first
+        c.window()->sidebar()->setForceWireless(false);
         QVERIFY(rig.startAndDetect());
 
         c.connectTo(kPixelSerial, false);   // online over USB only: keyed by the USB serial
@@ -712,6 +1390,163 @@ private slots:
         emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("disconnect"));
         QTRY_VERIFY_WITH_TIMEOUT(rig.tabs()->count() == 1, 4000);
         QCOMPARE(c.sessionCount(), 0);
+    }
+
+    // Force Wireless (on by default) and a device online over USB only: read its Wi-Fi address,
+    // `adb tcpip 5555`, `adb connect <ip>:5555`, then the tab mirrors over Wi-Fi and the device's
+    // record gains the endpoint.
+    void usb_with_force_wireless_switches_to_wifi()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(c.settings()->forceWirelessAdb);   // the default
+        QVERIFY(c.window()->sidebar()->forceWireless());
+        QVERIFY(rig.startAndDetect());
+        QVERIFY(c.store()->devices().isEmpty());
+        QVERIFY(QFile::remove(adbLog));   // only the connect's commands from here on
+
+        c.connectTo(kPixelSerial, false);
+        QCOMPARE(rig.tabs()->count(), 1);   // no tab while it switches
+        c.connectTo(kPixelSerial, false);   // a second click meanwhile starts no second switch
+        QVERIFY2(rig.console().contains(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(kPixelSerial)),
+                 qPrintable(rig.console()));
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 2, 15000);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kSerial);
+        QVERIFY(c.hasSession(kSerial));
+        QVERIFY(!c.hasSession(kPixelSerial));
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        const QStringList lines = adbLogLines(adbLog);
+        const QString usb = QStringLiteral("-s %1 ").arg(kPixelSerial);
+        const qsizetype addr = lines.indexOf(usb + QStringLiteral("shell ip -f inet addr show wlan0"));
+        const qsizetype tcpip = lines.indexOf(usb + QStringLiteral("tcpip 5555"));
+        const qsizetype connect = lines.indexOf(QStringLiteral("connect ") + kSerial);
+        QVERIFY2(addr >= 0 && tcpip > addr && connect > tcpip, qPrintable(lines.join(QLatin1Char('\n'))));
+        QCOMPARE(lines.count(usb + QStringLiteral("tcpip 5555")), 1);
+        QVERIFY(!lines.contains(usb + QStringLiteral("shell ip route")));   // wlan0 answered
+        // The session itself deploys over Wi-Fi.
+        const QString pushOverWifi = QStringLiteral("-s %1 push ").arg(kSerial);
+        QVERIFY2(std::any_of(lines.cbegin() + connect, lines.cend(),
+                             [&](const QString& l) { return l.startsWith(pushOverWifi); }),
+                 qPrintable(lines.join(QLatin1Char('\n'))));
+
+        const QString console = rig.console();
+        const QStringList steps{
+            QStringLiteral("Force Wireless: adb -s %1 shell ip -f inet addr show wlan0 → 192.168.1.190").arg(kPixelSerial),
+            QStringLiteral("Force Wireless: adb -s %1 tcpip 5555 → restarting in TCP mode port: 5555").arg(kPixelSerial),
+            QStringLiteral("Force Wireless: adb connect %1 → connected to %1").arg(kSerial)};
+        for (const QString& step : steps)
+            QVERIFY2(console.contains(step), qPrintable(step + QStringLiteral("\n---\n") + console));
+        QVERIFY2(!console.contains(QStringLiteral("WARNING")), qPrintable(console));
+
+        // The device (hw serial = the USB serial) is remembered with its new endpoint.
+        const std::optional<sp::DeviceRecord> r = c.store()->byEndpoint(kSerial);
+        QVERIFY(r.has_value());
+        QCOMPARE(r->id, kPixelSerial);
+        QCOMPARE(r->usbSerial, kPixelSerial);
+        QCOMPARE(c.store()->devices().size(), 1);
+        sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
+        QVERIFY(saved.load());
+        QVERIFY(saved.byEndpoint(kSerial).has_value());
+        QTRY_VERIFY(rig.row(kPixelSerial) && rig.row(kPixelSerial)->connected);
+
+        c.connectTo(kPixelSerial, false);   // the USB serial finds the Wi-Fi session
+        QCOMPARE(rig.tabs()->count(), 2);
+        QVERIFY2(rig.console().contains(QStringLiteral("Already connected to %1").arg(kSerial)), qPrintable(rig.console()));
+        QCOMPARE(adbLogLines(adbLog).count(usb + QStringLiteral("tcpip 5555")), 1);
+    }
+
+    // No Wi-Fi address (no wlan0, no wlan route): no `adb tcpip` (adbd is not restarted for nothing),
+    // a WARNING, and the tab mirrors over USB.
+    void force_wireless_falls_back_to_usb_when_no_ip()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb,nowlan");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+
+        c.connectTo(kPixelSerial, false);
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 2, 8000);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kPixelSerial);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        const QStringList lines = adbLogLines(adbLog);
+        const QString usb = QStringLiteral("-s %1 ").arg(kPixelSerial);
+        QVERIFY(lines.contains(usb + QStringLiteral("shell ip -f inet addr show wlan0")));
+        QVERIFY(lines.contains(usb + QStringLiteral("shell ip route")));   // the fallback
+        QVERIFY2(!lines.contains(usb + QStringLiteral("tcpip 5555")), qPrintable(lines.join(QLatin1Char('\n'))));
+        const QString console = rig.console();
+        QVERIFY2(console.contains(QStringLiteral("WARNING: Force Wireless: reading the Wi-Fi address failed — mirroring over USB")),
+                 qPrintable(console));
+        QVERIFY(!c.store()->byEndpoint(kSerial).has_value());
+        QTRY_VERIFY(c.store()->byId(kPixelSerial).has_value());   // remembered once it streamed, as a USB device
+    }
+
+    // `adb tcpip` worked but `adb connect` keeps failing: a WARNING and the tab mirrors over USB.
+    void force_wireless_falls_back_to_usb_when_connect_fails()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb,connectfail");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+
+        c.connectTo(kPixelSerial, false);
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 2, 15000);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kPixelSerial);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(adbLogLines(adbLog).contains(QStringLiteral("-s %1 tcpip 5555").arg(kPixelSerial)));
+        QVERIFY(adbConnectCount(adbLog, kSerial) >= 1);
+        const QString console = rig.console();
+        QVERIFY2(console.contains(QStringLiteral("WARNING: Force Wireless: adb connect %1 failed — mirroring over USB").arg(kSerial)),
+                 qPrintable(console));
+        QVERIFY(!c.store()->byEndpoint(kSerial).has_value());
+    }
+
+    // Force Wireless off: the USB serial at once, no Wi-Fi commands.
+    void force_wireless_off_uses_usb()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+        child<QCheckBox>(c.window()->sidebar(), "forceWireless")->click();   // the user unticks it
+        QVERIFY(!c.settings()->forceWirelessAdb);
+
+        c.connectTo(kPixelSerial, false);
+        QCOMPARE(rig.tabs()->count(), 2);   // at once, like any USB connect
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QCOMPARE(tab->session()->serial(), kPixelSerial);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        const QStringList lines = adbLogLines(adbLog);
+        for (const QString& l : lines)
+            QVERIFY2(!l.contains(QStringLiteral("tcpip")) && !l.contains(QStringLiteral(" ip "))
+                         && !l.startsWith(QStringLiteral("connect ")),
+                     qPrintable(lines.join(QLatin1Char('\n'))));
+        QVERIFY(!rig.console().contains(QStringLiteral("Force Wireless")));
     }
 };
 

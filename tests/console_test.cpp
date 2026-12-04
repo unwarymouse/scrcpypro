@@ -14,6 +14,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSlider>
 #include <QSystemTrayIcon>
@@ -252,6 +253,51 @@ private slots:
         QVERIFY(title.font().bold());
     }
 
+    void fonts_constructor_leaves_app_font_alone()
+    {
+        const QFont before = QApplication::font();
+        QFont marker(QStringLiteral("Courier New"), 21);
+        QApplication::setFont(marker);
+        auto restore = qScopeGuard([&] { QApplication::setFont(before); });
+        {
+            sp::ui::Fonts fonts;   // only apply() may change the application font
+            QCOMPARE(QApplication::font().pointSize(), 21);
+            QTemporaryDir dir;
+            sp::Settings s(dir.filePath("settings.json"));
+            s.uiFontFamily = "Arial";
+            s.uiFontSize = 13;
+            fonts.apply(s);
+            QCOMPARE(QApplication::font().pointSize(), 13);
+            QCOMPARE(QApplication::font().family(), QStringLiteral("Arial"));
+        }
+    }
+
+    void fonts_reg_prunes_dead_and_dedups()
+    {
+        QTemporaryDir dir;
+        sp::Settings s(dir.filePath("settings.json"));
+        sp::ui::Fonts fonts;
+
+        // Device refreshes rebuild rows: registrations of deleted widgets must not pile up.
+        for (int i = 0; i < 50; ++i) {
+            auto* row = new QLabel;
+            fonts.reg(row, "label_sm");
+            delete row;
+        }
+        QLabel keep;
+        fonts.reg(&keep, "label_sm");
+        QCOMPARE(fonts.registeredCount(), qsizetype(1));
+
+        // One widget, one role: registering again replaces the old role instead of adding a second.
+        fonts.reg(&keep, "title");
+        fonts.reg(&keep, "title");
+        QCOMPARE(fonts.registeredCount(), qsizetype(1));
+        s.uiFontSize = 14;
+        fonts.apply(s);
+        QVERIFY(keep.font().bold());   // title, not label_sm
+        QCOMPARE(keep.font().pointSize(), 14);
+    }
+
     // ── console ─────────────────────────────────────────────────────────────
     void detect_tag_cases_data()
     {
@@ -411,6 +457,23 @@ private slots:
 
         QTRY_VERIFY(second.isNull());   // closed and deleted
         QVERIFY2(catcher.messages().isEmpty(), qPrintable(catcher.messages().join('\n')));
+    }
+
+    void toast_deleted_early_leaves_the_stack()
+    {
+        // A toast destroyed by someone else (e.g. qDeleteAll of top-level widgets) must not stay in
+        // the stack as a dangling pointer: the next toast takes slot 0.
+        sp::ui::Toast::show("gone", "deleted early", 60000);
+        QList<sp::ui::Toast*> toasts = visibleToasts();
+        QCOMPARE(toasts.size(), 1);
+        delete toasts.first();
+        sp::ui::Toast::show("next", "takes slot 0", 300);
+        toasts = visibleToasts();
+        QCOMPARE(toasts.size(), 1);
+        const QRect geo = QGuiApplication::primaryScreen()->availableGeometry();
+        QCOMPARE(toasts.first()->y(), geo.bottom() - (84 + 8) - 16);
+        QPointer<sp::ui::Toast> next = toasts.first();
+        QTRY_VERIFY(next.isNull());
     }
 
     // ── tray ────────────────────────────────────────────────────────────────

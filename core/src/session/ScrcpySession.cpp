@@ -12,6 +12,7 @@
 #include "sp/video/VideoStreamReader.h"
 
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QMetaEnum>
 #include <QMutex>
@@ -19,6 +20,7 @@
 #include <QThread>
 
 #include <atomic>
+#include <optional>
 #include <utility>
 
 namespace sp {
@@ -40,6 +42,13 @@ bool isPermanentStreamError(const QString& reason)
 // Join bound once the join timer has expired: the threads are stuck, do not block the GUI again.
 constexpr int kStuckJoinMs = 50;
 constexpr int kDecodeErrorLogIntervalMs = 1000;
+
+QString sizeText(qint64 bytes)
+{
+    if (bytes < 1024 * 1024)
+        return QStringLiteral("%1 KiB").arg(double(bytes) / 1024.0, 0, 'f', 1);
+    return QStringLiteral("%1 MiB").arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+}
 
 } // namespace
 
@@ -89,6 +98,20 @@ struct ScrcpySession::Pipeline
     int statSkipped = 0;
     QElapsedTimer statClock;
 
+    // Recording, all under recordMutex: R writes; the GUI thread queues starts and closes on stop.
+    struct RecordStart {
+        QString path;
+        Recorder::Container container = Recorder::Container::Mkv;
+        QSize size;   // invalid: the codec meta size
+    };
+    QMutex recordMutex;
+    std::optional<RecordStart> recordStart;   // applied by R at the next packet
+    std::unique_ptr<Recorder> recorder;
+    quint32 codecId = 0;           // from R's codecMeta
+    QSize metaSize;
+    proto::Packet lastConfig;      // the latest config packet: a mid-stream file begins with it
+    bool sawMedia = false;         // a non-config packet went by: a later file needs a key frame
+
     QList<QThread*> threads() const
     {
         QList<QThread*> list;
@@ -101,6 +124,7 @@ struct ScrcpySession::Pipeline
     // Only after every thread has been joined. X reads the writer's socket: X goes first.
     ~Pipeline()
     {
+        recorder.reset();   // normally closed by R already (closeRecorderOnReader)
         delete deviceReader;
         delete writer;   // closes the control socket
         delete reader;   // closes the video socket
@@ -194,8 +218,10 @@ void ScrcpySession::stop()
     // Deploying or waiting to reconnect: no threads, only the deployer (synchronous, bounded).
     m_deployer->stop();
     QTimer::singleShot(0, this, [this] {
-        if (m_state == State::Stopping && !m_pipeline)
+        if (m_state == State::Stopping && !m_pipeline) {
+            endRecording();
             setState(State::Stopped);
+        }
     });
 }
 
@@ -211,6 +237,8 @@ QSize ScrcpySession::videoSize() const { return m_videoSize; }
 SessionOptions ScrcpySession::options() const { return m_options; }
 int ScrcpySession::attempt() const { return m_attempt; }
 ScrcpySession::Stats ScrcpySession::stats() const { return m_stats; }
+bool ScrcpySession::isRecording() const { return m_recording; }
+QString ScrcpySession::recordingPath() const { return m_recordPath; }
 VideoFrame ScrcpySession::lastFrame() const { return m_lastFrame; }
 
 void ScrcpySession::attachSurface(IVideoSurface* surface)
@@ -251,7 +279,9 @@ void ScrcpySession::sendControl(const QByteArray& msg, bool droppable, quint64 c
 
 void ScrcpySession::requestKeyFrame()
 {
-    sendControl(proto::resetVideo());
+    // Not input: it goes out even while input is disabled (a recording start depends on it).
+    if (m_pipeline && m_pipeline->writer)
+        m_pipeline->writer->enqueue(proto::resetVideo(), false, 0);
 }
 
 void ScrcpySession::setDisplayPower(bool on)
@@ -307,6 +337,16 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
     connect(p->reader, &VideoStreamReader::finished, p->r, &QThread::quit, Qt::DirectConnection);
     connect(p->reader, &VideoStreamReader::finished, this,
             [this, gen](bool error, const QString& reason) { onStreamEnded(gen, error, reason); }, Qt::QueuedConnection);
+    // Recording runs on R itself (direct connections; R has no event loop while run() reads).
+    connect(p->reader, &VideoStreamReader::codecMeta, p->reader, [p](proto::CodecMeta meta) {
+        QMutexLocker lock(&p->recordMutex);
+        p->codecId = meta.codecId;
+        p->metaSize = QSize(int(meta.width), int(meta.height));
+    }, Qt::DirectConnection);
+    connect(p->reader, &VideoStreamReader::rawPacket, p->reader,
+            [this, p](const proto::Packet& raw) { recordOnReader(this, p, raw); }, Qt::DirectConnection);
+    connect(p->reader, &VideoStreamReader::finished, p->reader, [this, p] { closeRecorderOnReader(this, p); },
+            Qt::DirectConnection);   // before R ends: the file is complete once R is joined
 
     // D: its event loop is the packet queue.
     p->d = new QThread(this);
@@ -421,6 +461,9 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
                 emit clipboardReceived(text);
         }, Qt::QueuedConnection);
     }
+
+    if (m_recording)
+        queueRecordFile(*p, QSize());   // a new connection: base, then -reconnect1, -reconnect2...
 
     const QList<QThread*> threads = p->threads();
     p->threadCount = int(threads.size());
@@ -609,6 +652,7 @@ void ScrcpySession::afterTeardown()
         return;
     }
     m_reconnectAfterTeardown = false;
+    endRecording();
     setState(State::Stopped);
 }
 
@@ -652,6 +696,169 @@ void ScrcpySession::onDecoderFailed(quint64 generation, const QString& reason)
     if (generation != m_generation || m_tearingDown || m_userStopped)
         return;
     endTerminally(QStringLiteral("decoder: %1").arg(reason));
+}
+
+// ── recording ────────────────────────────────────────────────────────────────
+
+void ScrcpySession::startRecording(const QString& path, Recorder::Container c)
+{
+    if (m_state == State::Stopping || m_state == State::Stopped) {
+        const QString reason =
+            QStringLiteral("cannot record to %1: the session is not running").arg(QDir::toNativeSeparators(path));
+        emit log(QStringLiteral("recording failed: %1").arg(reason));
+        emit recordingFailed(reason);
+        return;
+    }
+    if (m_recording)
+        stopRecording();
+    m_recording = true;
+    m_recordBase = path;
+    m_recordPath = path;
+    m_recordContainer = c;
+    m_recordFiles = 0;
+    if (m_pipeline && !m_tearingDown)
+        queueRecordFile(*m_pipeline, m_videoSize);
+    // else the next connection (onConnected) opens it
+}
+
+void ScrcpySession::stopRecording()
+{
+    if (!m_recording)
+        return;
+    m_recording = false;
+    const QString path = m_recordPath;
+    if (m_pipeline) {
+        Pipeline& p = *m_pipeline;
+        std::unique_ptr<Recorder> rec;
+        {
+            QMutexLocker lock(&p.recordMutex);
+            p.recordStart.reset();
+            rec = std::move(p.recorder);
+        }
+        if (rec) {   // closed here, not on R: an idle stream would keep it open until its next packet
+            QString error;
+            const bool ok = rec->close(&error);
+            onRecordClosed(rec->path(), ok, error, rec->packetsWritten(), rec->bytesWritten(), true);
+        }
+    }
+    emit recordingChanged(false, path);
+}
+
+void ScrcpySession::queueRecordFile(Pipeline& p, QSize size)
+{
+    const QString path = Recorder::pathForAttempt(m_recordBase, m_recordFiles++);
+    m_recordPath = path;
+    bool midStream = false;
+    {
+        QMutexLocker lock(&p.recordMutex);
+        p.recordStart = Pipeline::RecordStart{path, m_recordContainer, size};
+        midStream = p.sawMedia;
+    }
+    // Mid-stream the file needs a config + key frame: ask for one now (the server restarts its
+    // encoder), which also wakes an idle stream so that R opens the file at once.
+    if (!midStream)
+        return;
+    if (p.writer) {
+        requestKeyFrame();
+    } else {   // view-only: no control socket to ask on
+        emit log(QStringLiteral("recording: a view-only session cannot request a key frame; %1 starts at the "
+                                "device's next one (change what is on screen if nothing gets recorded)")
+                     .arg(QDir::toNativeSeparators(path)));
+    }
+}
+
+void ScrcpySession::recordOnReader(ScrcpySession* self, Pipeline* p, const proto::Packet& raw)
+{
+    QMutexLocker lock(&p->recordMutex);
+    if (raw.header.config)
+        p->lastConfig = raw;
+    else
+        p->sawMedia = true;
+    if (p->recordStart) {
+        const Pipeline::RecordStart start = *std::exchange(p->recordStart, std::nullopt);
+        auto rec = std::make_unique<Recorder>();
+        QString error;
+        const QSize size = start.size.isValid() ? start.size : p->metaSize;
+        if (!rec->open(start.path, p->codecId, size, start.container, &error)) {
+            p->post([self, path = start.path, error] { self->onRecordFailed(path, error); });
+        } else {
+            if (!raw.header.config && !p->lastConfig.data.isEmpty())
+                rec->write(p->lastConfig, nullptr);   // a config packet is only stored: cannot fail
+            p->recorder = std::move(rec);
+            p->post([self, path = start.path] { self->onRecordOpened(path); });
+        }
+    }
+    if (!p->recorder)
+        return;
+    QString error;
+    if (!p->recorder->write(raw, &error)) {   // the recorder closed itself
+        const QString path = p->recorder->path();
+        p->recorder.reset();
+        p->post([self, path, error] { self->onRecordFailed(path, error); });
+    }
+}
+
+void ScrcpySession::closeRecorderOnReader(ScrcpySession* self, Pipeline* p)
+{
+    std::unique_ptr<Recorder> rec;
+    {
+        QMutexLocker lock(&p->recordMutex);
+        p->recordStart.reset();
+        rec = std::move(p->recorder);
+    }
+    if (!rec)
+        return;
+    QString error;
+    const bool ok = rec->close(&error);
+    p->post([self, path = rec->path(), ok, error, packets = rec->packetsWritten(), bytes = rec->bytesWritten()] {
+        self->onRecordClosed(path, ok, error, packets, bytes, false);
+    });
+}
+
+void ScrcpySession::onRecordOpened(const QString& path)
+{
+    if (!m_recording || path != m_recordPath)
+        return;   // stopped (or restarted) meanwhile: stopRecording() closed that file
+    emit log(QStringLiteral("recording → %1").arg(QDir::toNativeSeparators(path)));
+    emit recordingChanged(true, path);
+}
+
+void ScrcpySession::onRecordFailed(const QString& path, const QString& reason)
+{
+    emit log(QStringLiteral("recording failed: %1").arg(reason));
+    const bool current = m_recording && path == m_recordPath;
+    if (current)
+        m_recording = false;
+    emit recordingFailed(reason);
+    if (current)
+        emit recordingChanged(false, path);
+}
+
+void ScrcpySession::onRecordClosed(const QString& path, bool ok, const QString& error, int packets, qint64 bytes,
+                                   bool user)
+{
+    const QString native = QDir::toNativeSeparators(path);
+    if (!ok) {
+        emit log(QStringLiteral("recording failed: %1").arg(error));
+        emit recordingFailed(error);
+        return;
+    }
+    if (packets == 0) {
+        const QString text = QStringLiteral("nothing was recorded to %1 (no key frame arrived)").arg(native);
+        emit log(QStringLiteral("recording: %1").arg(text));
+        if (user)
+            emit recordingFailed(text);
+        return;
+    }
+    emit log(QStringLiteral("recording saved → %1 (%2 packets, %3)").arg(native).arg(packets).arg(sizeText(bytes)));
+}
+
+void ScrcpySession::endRecording()
+{
+    if (!m_recording)
+        return;
+    m_recording = false;   // the pipeline is gone: R closed the file before it ended
+    emit recordingChanged(false, m_recordPath);
 }
 
 } // namespace sp

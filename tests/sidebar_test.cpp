@@ -11,6 +11,8 @@
 #include <QComboBox>
 #include <QFile>
 #include <QFontComboBox>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,6 +32,25 @@ using sp::ui::Sidebar;
 using sp::ui::SidebarDevice;
 
 namespace {
+
+// A font family the font combo boxes can select that is not the application default: Arial where
+// it is installed (Windows), otherwise the first other installed family.
+QString otherFamily()
+{
+    // Picked once: the tests change the application font, which must not change the answer.
+    static const QString picked = [] {
+        const QStringList families = QFontDatabase::families();
+        if (families.contains(QStringLiteral("Arial")))
+            return QStringLiteral("Arial");
+        const QString current = QFontInfo(QApplication::font()).family();
+        for (const QString& family : families) {
+            if (family != current && !QFontDatabase::isPrivateFamily(family))
+                return family;
+        }
+        return current;
+    }();
+    return picked;
+}
 
 // The offscreen QPA leaves some QPlatformWindow hooks at their defaults ("This plugin does not
 // support raise()" and similar). That is the test platform talking, not the code under test.
@@ -255,6 +276,34 @@ private slots:
         QCOMPARE(s.manualEndpoint(), QStringLiteral("10.0.0.7:4444"));
     }
 
+    void manual_endpoint_rejects_out_of_range_port()
+    {
+        Fonts fonts;
+        Sidebar s(&fonts);
+        QPushButton* button = connectButton(s);
+        QTest::keyClicks(ipEdit(s), QStringLiteral("10.0.0.5"));
+        for (const char* bad : {"0", "65536", "99999", "00000"}) {
+            portEdit(s)->setText(QString::fromLatin1(bad));
+            QVERIFY2(s.manualEndpoint().isEmpty(), bad);
+            QVERIFY2(!button->isEnabled(), bad);
+        }
+        for (const char* good : {"1", "65535", "5555"}) {
+            portEdit(s)->setText(QString::fromLatin1(good));
+            QCOMPARE(s.manualEndpoint(), QStringLiteral("10.0.0.5:") + QString::number(QByteArray(good).toInt()));
+            QVERIFY(button->isEnabled());
+        }
+        // the same check for a whole "ip:port" typed into the IP entry
+        portEdit(s)->clear();
+        for (const char* bad : {"10.0.0.7:0", "10.0.0.7:70000", "10.0.0.7:", "10.0.0.7:x"}) {
+            ipEdit(s)->setText(QString::fromLatin1(bad));
+            QVERIFY2(s.manualEndpoint().isEmpty(), bad);
+            QVERIFY2(!button->isEnabled(), bad);
+        }
+        ipEdit(s)->setText(QStringLiteral("10.0.0.7:65535"));
+        QCOMPARE(s.manualEndpoint(), QStringLiteral("10.0.0.7:65535"));
+        QVERIFY(button->isEnabled());
+    }
+
     void select_row_fills_ip_port()
     {
         Fonts fonts;
@@ -426,12 +475,16 @@ private slots:
     {
         Fonts fonts;
         Sidebar s(&fonts);
-        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless", "uhidKeyboard", "forceWireless"}) {
+        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless", "uhidKeyboard"}) {
             const QString tip = child<QCheckBox>(s, name)->toolTip();
             QVERIFY2(tip.startsWith(QStringLiteral("External scrcpy window only")), qPrintable(QString::fromLatin1(name) + ": " + tip));
         }
         QVERIFY(child<QCheckBox>(s, "uhidKeyboard")->toolTip().contains(QStringLiteral("not implemented")));
-        QVERIFY(child<QCheckBox>(s, "forceWireless")->toolTip().contains(QStringLiteral("current transport")));
+        // Force Wireless works in tabs too (since Phase 4): the tooltip says how.
+        const QString wireless = child<QCheckBox>(s, "forceWireless")->toolTip();
+        QVERIFY2(!wireless.contains(QStringLiteral("External scrcpy window only")), qPrintable(wireless));
+        QVERIFY2(wireless.contains(QStringLiteral("in tabs and external windows")) && wireless.contains(QStringLiteral("adb tcpip 5555")),
+                 qPrintable(wireless));
     }
 
     void set_devices_keeps_selection()
@@ -625,8 +678,8 @@ private slots:
         child<QSlider>(dlg, "logFontSize")->setValue(16);
         QCOMPARE(previews.last().value("logFontSize").toInt(), 16);
         QCOMPARE(fonts.font(QStringLiteral("log")).pointSize(), 16);
-        child<QFontComboBox>(dlg, "logFontFamily")->setCurrentFont(QFont(QStringLiteral("Arial")));
-        QCOMPARE(previews.last().value("logFontFamily").toString(), QStringLiteral("Arial"));
+        child<QFontComboBox>(dlg, "logFontFamily")->setCurrentFont(QFont(otherFamily()));
+        QCOMPARE(previews.last().value("logFontFamily").toString(), otherFamily());
         child<QCheckBox>(dlg, "wordWrap")->click();
         QCOMPARE(previews.last().value("wordWrap").toBool(), false);
         QCOMPARE(previews.size(), 4);
@@ -658,6 +711,38 @@ private slots:
         QCOMPARE(live.toJson(), before);
     }
 
+    void settings_dialog_applies_fonts_only_when_a_font_field_changes()
+    {
+        QTemporaryDir dir;
+        Settings live(dir.filePath(QStringLiteral("settings.json")));
+        Fonts fonts;
+        fonts.apply(live);
+        QLabel probe;
+        fonts.reg(&probe, QStringLiteral("ui"));
+        const QFont marker(QStringLiteral("Courier New"), 19);
+
+        SettingsDialog dlg(&live, &fonts);
+        QList<QJsonObject> previews;
+        connect(&dlg, &SettingsDialog::previewChanged, this,
+                [&](const Settings& c) { previews.append(c.toJson()); });
+
+        // Typing a path or toggling a checkbox previews, but does not re-apply every font.
+        probe.setFont(marker);
+        QTest::keyClicks(child<QLineEdit>(dlg, "adbPathOverride"), QStringLiteral("C:/adb.exe"));
+        child<QCheckBox>(dlg, "wordWrap")->click();
+        QCOMPARE(previews.size(), 11);   // 10 keystrokes + the checkbox
+        QCOMPARE(probe.font().pointSize(), 19);
+
+        // A font field change applies them.
+        child<QSlider>(dlg, "uiFontSize")->setValue(13);
+        QCOMPARE(probe.font().pointSize(), 13);
+
+        // Cancel reverts the fonts once (a font field differs from the original).
+        probe.setFont(marker);
+        child<QPushButton>(dlg, "cancelButton")->click();
+        QCOMPARE(probe.font().pointSize(), 9);
+    }
+
     void settings_dialog_ok_keeps_non_font_fields()
     {
         QTemporaryDir dir;
@@ -685,7 +770,7 @@ private slots:
         live.forceWirelessAdb = false;
 
         child<QSlider>(dlg, "uiFontSize")->setValue(12);
-        child<QFontComboBox>(dlg, "uiFontFamily")->setCurrentFont(QFont(QStringLiteral("Arial")));
+        child<QFontComboBox>(dlg, "uiFontFamily")->setCurrentFont(QFont(otherFamily()));
         child<QCheckBox>(dlg, "wordWrap")->click();
         QTest::keyClicks(child<QLineEdit>(dlg, "adbPathOverride"), QStringLiteral("C:/tools/adb.exe"));
         QCOMPARE(previews.last().value("adbPathOverride").toString(), QStringLiteral("C:/tools/adb.exe"));
@@ -703,7 +788,7 @@ private slots:
         QCOMPARE(changedSpy.size(), 1);
 
         QCOMPARE(live.uiFontSize, 12);
-        QCOMPARE(live.uiFontFamily, QStringLiteral("Arial"));
+        QCOMPARE(live.uiFontFamily, otherFamily());
         QCOMPARE(live.wordWrap, false);
         QCOMPARE(live.adbPathOverride, QStringLiteral("C:/tools/adb.exe"));
         QCOMPARE(live.scrcpyPathOverride, QStringLiteral("C:/tools/scrcpy.exe"));
@@ -722,7 +807,7 @@ private slots:
         Settings reloaded(live.filePath());
         QVERIFY(reloaded.load());
         QCOMPARE(reloaded.toJson(), live.toJson());
-        QCOMPARE(prefsOf(reloaded).value("uiFontFamily").toString(), QStringLiteral("Arial"));
+        QCOMPARE(prefsOf(reloaded).value("uiFontFamily").toString(), otherFamily());
     }
 
     void settings_dialog_reset_restores_defaults()

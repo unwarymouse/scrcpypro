@@ -91,6 +91,8 @@ private:
     void emitFinger(sp::proto::MotionAction action, QPoint framePos);
     void liftFinger();   // Up for an active finger (and virtual finger) at its last position
     void releaseHeldKeys();
+    void emitButtonKey(Qt::MouseButton button, sp::proto::KeyAction action);   // right/middle/X1 -> system key
+    void releaseHeldButtons();   // Up for every right/middle/X1 button whose Down was sent
     void useFallback(const char* reason);
     void checkContextCreation();
     void paintFallback(QPaintDevice* device);   // black + converted frame in the letterbox rect
@@ -108,6 +110,7 @@ private:
     QPoint m_lastFingerPos;
     quint32 m_repeat = 0;
     QHash<quint32, qint32> m_heldKeys;   // scan code (or Qt key) -> keycode whose Down was sent
+    Qt::MouseButtons m_heldButtons;      // right/middle/X1 whose Down was sent
 
     // QPainter fallback. Unsupported = no GL at construction, or no context can be created at all:
     // plain QWidget dispatch and painting. Failed = valid context but no YUV shader (GLES, build

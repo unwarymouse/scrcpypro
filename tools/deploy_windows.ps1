@@ -6,6 +6,7 @@
 # Layout: scrcpy_pro.exe, adb/ and scrcpy-server/ (cmake --install, cmake/BundleTools.cmake), the Qt
 # runtime (windeployqt) plus platforms/qoffscreen.dll for headless runs, the five FFmpeg DLLs, the VC++
 # runtime (release only), LICENSE, THIRD_PARTY_NOTICES.txt and licenses/. Any missing input is fatal.
+#Requires -Version 7
 param(
     [ValidateSet("release", "debug")][string]$Config = "release",
     [string]$OutDir = "dist"
@@ -87,7 +88,8 @@ Write-Host "== cmake --install -> $stage"
 Invoke-Checked $cmake @('--install', $build, '--prefix', $stage)
 # cmake/BundleTools.cmake skips what third_party/ lacks; a bundle without it would not work.
 foreach ($rel in 'scrcpy_pro.exe', 'adb/adb.exe', 'adb/AdbWinApi.dll', 'adb/AdbWinUsbApi.dll', 'adb/NOTICE.txt',
-                 "scrcpy-server/scrcpy-server-v$serverVersion", 'LICENSE', 'THIRD_PARTY_NOTICES.txt') {
+                 "scrcpy-server/scrcpy-server-v$serverVersion", 'LICENSE', 'THIRD_PARTY_NOTICES.txt',
+                 'licenses/LGPL-3.0.txt', 'licenses/GPL-3.0.txt', 'licenses/Apache-2.0.txt') {
     Require (Join-Path $stage $rel) 'installed file (is third_party/ complete? reconfigure after adding it)' | Out-Null
 }
 $exe = Join-Path $stage 'scrcpy_pro.exe'
@@ -102,7 +104,7 @@ Copy-Item -LiteralPath $qoffscreen -Destination (Join-Path $stage 'platforms')  
 Write-Host '== FFmpeg, VC++ runtime, licences'
 Copy-Item -LiteralPath $ffmpegDlls -Destination $stage
 if ($crtDlls.Count -gt 0) { Copy-Item -LiteralPath $crtDlls -Destination $stage }
-$licenses = (New-Item -ItemType Directory (Join-Path $stage 'licenses')).FullName
+$licenses = (New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')).FullName   # cmake --install made it
 Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $licenses 'FFmpeg-LICENSE.txt')
 
 # ── check: the bundle starts with nothing but Windows on PATH ────────────────

@@ -42,19 +42,21 @@ bool PacketMerger::merge(Packet& p)
 {
     if (p.header.config) {
         m_config = p.data; // a newer config replaces an unconsumed one (packet_merger.c:23-33)
+        m_hasConfig = true;
         return false;
     }
-    if (!m_config.isEmpty()) {
+    if (m_hasConfig) {
         p.data.prepend(m_config);
-        p.header.size = quint32(p.data.size());
+        p.header.size = quint32(p.data.size());   // documented in the header: size follows the merged data
         m_config.clear();
+        m_hasConfig = false;
     }
     return true;
 }
 
 bool PacketMerger::hasPendingConfig() const
 {
-    return !m_config.isEmpty();
+    return m_hasConfig;
 }
 
 } // namespace sp::proto

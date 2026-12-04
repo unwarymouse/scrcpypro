@@ -245,13 +245,46 @@ private slots:
         QVERIFY(p.failed());
     }
 
+    void device_msg_declared_len_over_max_fails()
+    {
+        // A 2 GiB clipboard can never fit the 256 KiB buffer: fail at the header, do not stall.
+        DeviceMessageParser p;
+        p.append(hex("00 7fffffff"));
+        QVERIFY(!p.next().has_value());
+        QVERIFY(p.failed());
+
+        DeviceMessageParser justOver;
+        QByteArray header = hex("00");
+        header.append(hex("0003fffc")); // kMaxBuffered - 4: one byte more than fits
+        justOver.append(header);
+        QVERIFY(!justOver.next().has_value());
+        QVERIFY(justOver.failed());
+    }
+
+    void device_msg_largest_clipboard_fits()
+    {
+        DeviceMessageParser p;
+        const qsizetype len = DeviceMessageParser::kMaxBuffered - 5;
+        QByteArray msg = hex("00");
+        msg.append(hex("0003fffb")); // kMaxBuffered - 5
+        QVERIFY(!p.next().has_value());
+        p.append(msg);
+        QVERIFY(!p.next().has_value());
+        QVERIFY(!p.failed());
+        p.append(QByteArray(len, 'x'));
+        const auto out = p.next();
+        QVERIFY(out.has_value());
+        QCOMPARE(out->text.size(), len);
+        QVERIFY(!p.failed());
+    }
+
     void device_msg_overflow_fails()
     {
         DeviceMessageParser p;
-        p.append(hex("00 7fffffff")); // claims a 2 GiB clipboard; can never complete
+        p.append(hex("00 00000010"));
         QVERIFY(!p.next().has_value());
         QVERIFY(!p.failed());
-        p.append(QByteArray(1 << 18, 'x'));
+        p.append(QByteArray(1 << 18, 'x')); // more unconsumed bytes than the cap
         QVERIFY(p.failed());
         QVERIFY(!p.next().has_value());
     }
@@ -335,6 +368,15 @@ private slots:
         Packet key2{FrameHeader{false, true, 3000, quint32(idr.size())}, idr};
         QVERIFY(merger.merge(key2));
         QCOMPARE(key2.data, newSps + idr);
+
+        // The pending flag is explicit, not "config bytes non-empty".
+        Packet empty{FrameHeader{true, false, 0, 0}, QByteArray()};
+        QVERIFY(!merger.merge(empty));
+        QVERIFY(merger.hasPendingConfig());
+        Packet key3{FrameHeader{false, true, 4000, quint32(idr.size())}, idr};
+        QVERIFY(merger.merge(key3));
+        QCOMPARE(key3.data, idr);
+        QVERIFY(!merger.hasPendingConfig());
     }
 
     void socket_name()

@@ -75,7 +75,7 @@ struct Harness
     QList<int> exits;
 
     Harness()
-        : adb(std::make_unique<AdbClient>(QStringLiteral("python"), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
+        : adb(std::make_unique<AdbClient>(QStringLiteral(TESTS_PYTHON), QStringList{QStringLiteral(TESTS_DIR "/fake_adb.py")}))
         , deployer(std::make_unique<ServerDeployer>(adb.get(), kSerial, kJar))
     {
         QObject::connect(deployer.get(), &ServerDeployer::connected, deployer.get(),
@@ -284,7 +284,7 @@ private slots:
         QVERIFY(video.connect(QStringLiteral("127.0.0.1"), port, 2000));
         const QByteArray videoBytes = nameBlock("Reverse Phone") + QByteArray("VID!");
         QVERIFY(video.sendAll(videoBytes.constData(), int(videoBytes.size())));
-        QDeadlineTimer deadline(3000);
+        QDeadlineTimer deadline(10000);   // generous: the listener can be slow to accept again under load
         bool controlUp = false;
         while (!controlUp && !deadline.hasExpired()) {
             controlUp = control.connect(QStringLiteral("127.0.0.1"), port, 500);

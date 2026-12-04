@@ -204,6 +204,43 @@ private slots:
         QVERIFY(yuv420ToImage(truncated).isNull());
     }
 
+    void yuv_to_rgb_honours_matrix_and_range()
+    {
+        const auto frame = [](uchar y, uchar u, uchar v, VideoFrame::ColorMatrix m, bool full) {
+            VideoFrame f = makeFrame(4, 4, y, u, v);
+            f.matrix = m;
+            f.fullRange = full;
+            return f;
+        };
+        using M = VideoFrame::ColorMatrix;
+        // Full range: 0 is black, 255 white, and 235 stays a light grey (limited would clip it to white).
+        QCOMPARE(yuv420ToImage(frame(0, 128, 128, M::Bt709, true)).pixel(1, 1), qRgb(0, 0, 0));
+        QCOMPARE(yuv420ToImage(frame(255, 128, 128, M::Bt709, true)).pixel(1, 1), qRgb(255, 255, 255));
+        QVERIFY(near(yuv420ToImage(frame(235, 128, 128, M::Bt709, true)).pixel(1, 1), 235, 235, 235, 1));
+        // Pure red in each matrix (limited range): BT.601 is Y'CbCr 81/90/240, BT.709 63/102/240.
+        const QRgb red601 = yuv420ToImage(frame(81, 90, 240, M::Bt601, false)).pixel(1, 1);
+        QVERIFY2(near(red601, 255, 0, 0), qPrintable(QString::number(red601, 16)));
+        const QRgb red709as601 = yuv420ToImage(frame(63, 102, 240, M::Bt601, false)).pixel(1, 1);
+        QVERIFY2(!near(red709as601, 255, 0, 0, 8), qPrintable(QString::number(red709as601, 16)));   // the matrix matters
+        // Full-range BT.601 red: 76/85/255.
+        const QRgb redFull = yuv420ToImage(frame(76, 85, 255, M::Bt601, true)).pixel(1, 1);
+        QVERIFY2(near(redFull, 255, 0, 0), qPrintable(QString::number(redFull, 16)));
+
+        // The same table drives the GL shader's uniforms.
+        const YuvCoefficients lim709 = yuvCoefficients(makeFrame(2, 2));
+        QCOMPARE(lim709.yScale, 1.1644f);
+        QCOMPARE(lim709.yOffset, 0.0625f);
+        QCOMPARE(lim709.rv, 1.7927f);
+        QCOMPARE(lim709.gu, 0.2132f);
+        QCOMPARE(lim709.gv, 0.5329f);
+        QCOMPARE(lim709.bu, 2.1124f);
+        const YuvCoefficients full601 = yuvCoefficients(frame(0, 0, 0, M::Bt601, true));
+        QCOMPARE(full601.yScale, 1.0f);
+        QCOMPARE(full601.yOffset, 0.0f);
+        QCOMPARE(full601.rv, 1.402f);
+        QCOMPARE(full601.bu, 1.772f);
+    }
+
     // ---- VideoView (offscreen) ---------------------------------------------------------------
 
     void present_updates_frame_size_and_rect()
@@ -272,8 +309,14 @@ private slots:
         QFile frag(QStringLiteral(":/sp/shaders/yuv.frag"));
         QVERIFY(frag.open(QIODevice::ReadOnly));
         const QByteArray src = frag.readAll();
-        for (const char* k : {"1.1644", "1.7927", "0.2132", "0.5329", "2.1124", "0.0625"})
+        // The coefficients are uniforms now (yuvCoefficients(): BT.601/BT.709, limited/full range).
+        for (const char* k : {"uniform vec2 yuvY", "uniform vec4 yuvC"})
             QVERIFY2(src.contains(k), k);
+        QFile frag120(QStringLiteral(":/sp/shaders/yuv_120.frag"));
+        QVERIFY(frag120.open(QIODevice::ReadOnly));
+        const QByteArray src120 = frag120.readAll();
+        for (const char* k : {"uniform vec2 yuvY", "uniform vec4 yuvC"})
+            QVERIFY2(src120.contains(k), k);
     }
 
     void left_press_emits_touch_down_in_frame_coords()
@@ -480,6 +523,42 @@ private slots:
 
         QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(120, 40));
         QCOMPARE(touch.count(), 4);   // nothing more once disabled
+    }
+
+    void disable_input_releases_held_system_buttons()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy back(m_view.get(), &VideoView::backOrScreenOn);
+        QSignalSpy home(m_view.get(), &VideoView::homeKey);
+        QSignalSpy apps(m_view.get(), &VideoView::appSwitchKey);
+        QTest::mousePress(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mousePress(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mousePress(m_view.get(), Qt::BackButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 1);
+        QCOMPARE(home.count(), 1);
+        QCOMPARE(apps.count(), 1);
+
+        m_view->setInputEnabled(false);
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(back.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(home.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(apps.count(), 2);
+        QCOMPARE(apps.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+
+        // the late physical releases send nothing more, even once input is back on
+        m_view->setInputEnabled(true);
+        QTest::mouseRelease(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mouseRelease(m_view.get(), Qt::BackButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(apps.count(), 2);
+
+        // a second disable with nothing held sends nothing
+        m_view->setInputEnabled(false);
+        QCOMPARE(back.count() + home.count() + apps.count(), 6);
     }
 
     void focus_out_mid_drag_lifts_finger()

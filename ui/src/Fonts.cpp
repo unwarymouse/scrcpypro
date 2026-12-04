@@ -30,12 +30,18 @@ void Fonts::reg(QWidget* widget, const QString& role)
         return;
     const QString r = normalized(role);
     widget->setFont(m_fonts.value(r));
+    // Prune deleted widgets (device refreshes rebuild rows) and drop any earlier registration of
+    // this widget: one widget has one role, and the registry never grows with dead entries.
+    for (auto& widgets : m_widgets)
+        widgets.removeIf([widget](const QPointer<QWidget>& w) { return w.isNull() || w.data() == widget; });
     m_widgets[r].append(QPointer<QWidget>(widget));
 }
 
 void Fonts::apply(const Settings& settings)
 {
     rebuild(settings);
+    if (qobject_cast<QApplication*>(QCoreApplication::instance()))
+        QApplication::setFont(m_fonts.value("ui"));
     for (auto it = m_widgets.begin(); it != m_widgets.end(); ++it) {
         const QFont font = m_fonts.value(it.key());
         auto& widgets = it.value();
@@ -48,6 +54,14 @@ void Fonts::apply(const Settings& settings)
 QFont Fonts::font(const QString& role) const
 {
     return m_fonts.value(normalized(role));
+}
+
+qsizetype Fonts::registeredCount() const
+{
+    qsizetype n = 0;
+    for (const auto& widgets : m_widgets)
+        n += widgets.size();
+    return n;
 }
 
 void Fonts::rebuild(const Settings& settings)
@@ -63,8 +77,6 @@ void Fonts::rebuild(const Settings& settings)
     m_fonts.insert("label_sm", makeFont(fam, size));
     m_fonts.insert("status", makeFont(fam, size));
     m_fonts.insert("log", makeFont(settings.logFontFamily, settings.logFontSize));
-    if (qobject_cast<QApplication*>(QCoreApplication::instance()))
-        QApplication::setFont(m_fonts.value("ui"));
 }
 
 QString Fonts::normalized(const QString& role) const

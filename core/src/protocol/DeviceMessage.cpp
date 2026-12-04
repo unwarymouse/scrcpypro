@@ -38,6 +38,11 @@ std::optional<DeviceMessage> DeviceMessageParser::next()
         if (avail < 5)
             return std::nullopt;
         const quint32 len = qFromBigEndian<quint32>(at(m_buffer, 1));
+        if (quint64(len) > quint64(kMaxBuffered - 5)) {   // can never fit: fail now instead of stalling
+            m_failed = true;
+            m_buffer.clear();
+            return std::nullopt;
+        }
         if (quint64(avail - 5) < len)
             return std::nullopt;
         msg.text = QString::fromUtf8(m_buffer.constData() + 5, qsizetype(len));

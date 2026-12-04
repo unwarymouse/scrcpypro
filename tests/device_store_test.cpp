@@ -2,6 +2,7 @@
 #include "sp/DeviceStore.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -136,6 +137,39 @@ private slots:
         QCOMPARE(merged.optionsOverride, (QJsonObject{{"maxSize", 720}}));
         QVERIFY(merged.autoConnect);   // an existing hw record keeps its own flags
         QVERIFY(!store.byId("ep:10.0.0.3:5555").has_value());
+
+        // where both records have a value, the hw record's wins
+        {
+            sp::DeviceRecord hw = *store.byId("HW999");
+            hw.nickname = "Office";
+            hw.model = "Pixel 9";
+            hw.manufacturer = "Alphabet";
+            hw.android = "16";
+            hw.usbSerial = "USB-HW";
+            hw.optionsOverride = QJsonObject{{"maxFps", 30}};
+            store.upsert(hw);
+        }
+        store.remember("10.0.0.4:5555");
+        {
+            sp::DeviceRecord ep = *store.byId("ep:10.0.0.4:5555");
+            ep.nickname = "Garage";
+            ep.model = "Pixel 6";
+            ep.manufacturer = "Google";
+            ep.android = "13";
+            ep.usbSerial = "USB-EP";
+            ep.optionsOverride = QJsonObject{{"maxSize", 480}};
+            store.upsert(ep);
+        }
+        const sp::DeviceRecord hwWins = store.remember("10.0.0.4:5555", "HW999");
+        QCOMPARE(store.devices().size(), 2);
+        QCOMPARE(hwWins.nickname, QStringLiteral("Office"));
+        QCOMPARE(hwWins.model, QStringLiteral("Pixel 9"));
+        QCOMPARE(hwWins.manufacturer, QStringLiteral("Alphabet"));
+        QCOMPARE(hwWins.android, QStringLiteral("16"));
+        QCOMPARE(hwWins.usbSerial, QStringLiteral("USB-HW"));
+        QCOMPARE(hwWins.optionsOverride, (QJsonObject{{"maxFps", 30}}));
+        QCOMPARE(hwWins.endpoints.first(), QStringLiteral("10.0.0.4:5555"));
+        QVERIFY(!store.byId("ep:10.0.0.4:5555").has_value());
     }
 
     void remember_moves_endpoint_to_front()
@@ -336,12 +370,17 @@ private slots:
         store.remember("10.0.0.2:5555", "HW1");
         QVERIFY(store.save());
         QVERIFY(QFileInfo::exists(path));
-        QVERIFY(!QFileInfo::exists(path + ".tmp"));
+        // nothing but the target is left beside it (QSaveFile's temporary has whatever name it picks)
+        const QDir parent = QFileInfo(path).dir();
+        const auto entries = [&parent] {
+            return parent.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        };
+        QCOMPARE(entries(), QStringList{"devices.json"});
 
         // overwriting an existing file works too
         store.remember("10.0.0.3:5555", "HW2");
         QVERIFY(store.save());
-        QVERIFY(!QFileInfo::exists(path + ".tmp"));
+        QCOMPARE(entries(), QStringList{"devices.json"});
 
         const QJsonDocument doc = QJsonDocument::fromJson(readFile(path));
         QVERIFY(doc.isObject());
@@ -352,22 +391,21 @@ private slots:
         QCOMPARE(reloaded.devices().size(), 2);
     }
 
-    void save_fails_in_unwritable_location_keeps_old_file()
+    void save_fails_onto_existing_directory_keeps_it()
     {
+        // The parent exists (mkpath succeeds) and the target is an existing DIRECTORY: the failure
+        // happens inside QSaveFile itself (open or commit), and the directory is left as it was.
         QTemporaryDir dir;
         const QString path = dir.filePath("devices.json");
-        sp::DeviceStore first(path);
-        first.remember("10.0.0.2:5555", "HW1");
-        QVERIFY(first.save());
-        const QByteArray saved = readFile(path);
-        QVERIFY(!saved.isEmpty());
-
-        // the parent of this path is the regular file saved above, so the save must fail
-        sp::DeviceStore second(path + "/devices.json");
-        second.remember("10.0.0.3:5555", "HW2");
-        QVERIFY(!second.save());
-        QCOMPARE(readFile(path), saved);
-        QVERIFY(QFileInfo(path).isFile());
+        QVERIFY(QDir().mkpath(path));
+        writeFile(path + "/keep.txt", "keep");
+        sp::DeviceStore store(path);
+        store.remember("10.0.0.3:5555", "HW2");
+        QVERIFY(!store.save());
+        QVERIFY(QFileInfo(path).isDir());
+        QCOMPARE(readFile(path + "/keep.txt"), QByteArray("keep"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot),
+                 QStringList{"devices.json"});   // no temporary left beside it
     }
 
     void malformed_file_keeps_store()

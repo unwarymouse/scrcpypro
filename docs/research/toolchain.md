@@ -92,6 +92,9 @@ None are required globally. For command-line work:
 | `PATH` (run from the build tree only) | `C:\Qt\6.10.3\msvc2022_64\bin;Q:\claude_code\scrcpy_pro\third_party\ffmpeg\bin` | Qt + FFmpeg DLLs when running an undeployed exe |
 | `QT_QPA_PLATFORM` | `offscreen` | headless runs/tests (deploy `plugins\platforms\qoffscreen.dll`, see gotchas) |
 | (optional) `FFMPEG_ROOT` CMake cache var | `Q:/claude_code/scrcpy_pro/third_party/ffmpeg` | used by the snippet below |
+| `SCRCPY_PRO_THIRD_PARTY` (worktrees only) | `Q:\claude_code\scrcpy_pro\third_party` | becomes the `SP_THIRD_PARTY_DIR` CMake cache var (see below) |
+
+**Worktrees.** The SDK downloads live once, in the main checkout's `third_party\`. A git worktree has no `third_party\`; point it at the shared folder instead: `$env:SCRCPY_PRO_THIRD_PARTY = 'Q:\claude_code\scrcpy_pro\third_party'` for the session, or `setx SCRCPY_PRO_THIRD_PARTY Q:\claude_code\scrcpy_pro\third_party` once (new shells only). `cmake/FindFFmpeg.cmake` resolves the cache var `SP_THIRD_PARTY_DIR` as `<source>\third_party` when it contains `ffmpeg\`, else `$env:SCRCPY_PRO_THIRD_PARTY`, else stops with a message naming both; `build.ps1` passes the env var through as `-DSP_THIRD_PARTY_DIR` and prints the directory it uses. FFmpeg, the bundled adb and server jar, and the device tests all read from it. **Never junction (or symlink) `third_party\` into a worktree**: `git worktree remove --force` follows the junction and deletes the shared downloads (it happened twice).
 
 The MSVC environment comes from `vcvars64.bat`:
 `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`
@@ -190,6 +193,44 @@ target_link_libraries(app PRIVATE Qt6::Widgets Qt6::Multimedia Qt6::Network Qt6:
 ```
 
 (On Windows, replace the pkg-config block with the `find_library` + `FFMPEG_ROOT` block from section 5; the Linux headers are `<libavcodec/avcodec.h>` in both cases.) The Linux `.deb`/AppImage side will need `scrcpy-server-v3.3.4` and the Linux adb from `third_party\`.
+
+### Measured (2026-12-04, WSL2, Ubuntu 24.04.4)
+
+Built with `tools/linux/build.sh`; dependencies from `tools/linux/packages.txt`:
+`build-essential cmake ninja-build pkg-config qt6-base-dev libqt6opengl6-dev libgl1-mesa-dev
+libavcodec-dev libavformat-dev libavutil-dev libswscale-dev python3 xvfb`. `qt6-multimedia-dev` is
+not needed.
+
+| | Version |
+|---|---|
+| GCC | 13.3.0 |
+| CMake / Ninja | 3.28.3 / 1.11.1 |
+| Qt | 6.4.2 |
+| FFmpeg | 6.1.1 (libavcodec 60.31.102) |
+
+Result: 23/23 test suites pass; `cmake --install` + `scrcpy_pro --self-test` prints the version.
+
+What it took:
+- Source: `MainWindow.cpp` needed `#include <QCoreApplication>` (transitive on Qt 6.10 only); two
+  GCC warnings (`closePreservingError` unused on Linux, a copying range-for in a test).
+- `FindFFmpeg.cmake` takes `third_party/ffmpeg` only on Windows; elsewhere pkg-config.
+- Tests: the fake scrcpy server sets `SO_REUSEADDR` on POSIX (a restarted server rebinds its port);
+  font tests pick an installed family instead of Arial; the smoke test wants `ffmpeg/` in the
+  third-party folder only on Windows.
+- **Qt 6.4 + `offscreen` crashes** in `QPlatformBackingStore::rhiFlush` as soon as a window
+  contains a `QOpenGLWidget` (the platform has no OpenGL, Qt 6.4 still switches the window to the
+  RHI flush path; fixed in later Qt). The suites therefore run on `xcb` when Qt < 6.5
+  (`-DSP_TEST_QPA_PLATFORM=xcb`), on the current display, WSLg's `:0`, or `xvfb-run`. On xcb the
+  video view uses real OpenGL (Mesa), so the GL path is tested on Linux. One test step that needs
+  exact frame geometry is skipped under a window manager.
+- Without sudo: `tools/linux/setup_rootless.sh` downloads the missing .debs with a private apt
+  index and unpacks them into `~/scrcpy_pro-sysroot`; `tools/linux/env.sh` points PATH,
+  `CMAKE_PREFIX_PATH`, pkg-config (`PKG_CONFIG_SYSROOT_DIR`), `CPATH`, `LIBRARY_PATH`,
+  `LD_LIBRARY_PATH` and `QT_PLUGIN_PATH` at it. `-dev` symlinks whose runtime library is already
+  installed system-wide dangle after unpacking (pkg-config then picks the static `.a` and the link
+  fails), so the script repoints them. Xvfb does not work from such a prefix (its xkbcomp path is
+  compiled in); the measured run used WSLg's display.
+- `adb connect` to the phone from WSL was not tried (the phone was offline).
 
 ## 9. Directory layout produced
 

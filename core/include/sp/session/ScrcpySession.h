@@ -2,6 +2,7 @@
 
 #include "sp/SessionOptions.h"
 #include "sp/VideoFrame.h"
+#include "sp/video/Recorder.h"
 
 #include <QMetaType>
 #include <QObject>
@@ -46,6 +47,17 @@ struct ServerSockets;
 // the next attempt). attempt() returns to 0 after kStableStreamMs of uninterrupted streaming.
 // Otherwise the end is terminal: errorOccurred(reason) then Stopped. A failure of the very first
 // deploy is terminal too (the UI offers Retry = start() again).
+//
+// Recording (spec §5): a Recorder fed by R's rawPacket (direct connection, every packet as
+// received). R has no event loop (it blocks in run()), so startRecording() leaves a request in
+// the pipeline that R applies at the next packet: it opens the file there and begins with the last
+// config packet it saw; mid-stream, startRecording() also asks for a key frame (RESET_VIDEO: the
+// server restarts its encoder, so a config + key frame follow at once). stopRecording() closes
+// the file at once on the GUI thread (the pipeline's record mutex serialises it with R), so an
+// idle stream cannot keep a file open. A stream end closes it on R before R finishes (teardown:
+// stop R -> close the recorder -> join). Every new connection while recording opens a new file,
+// Recorder::pathForAttempt(base, n) = "<name>-reconnect<n>.<ext>". A file that cannot be created
+// or written ends the recording with recordingFailed(); mirroring goes on.
 class ScrcpySession : public QObject
 {
     Q_OBJECT
@@ -101,6 +113,18 @@ public:
     // (RENDER §3.5).
     void sendClipboardAndPaste(const QString& text);
 
+    // GUI thread. Starts recording `path` (stopping a current recording first): opened by R at
+    // the next packet of the current connection, or by the next connection while Idle, Deploying
+    // or Reconnecting. Stopping/Stopped: recordingFailed() at once. recordingChanged(true, file)
+    // follows once the file exists.
+    void startRecording(const QString& path, Recorder::Container c);
+    // Closes the file (trailer) now; recordingChanged(false, file). No-op when not recording.
+    // When nothing could be recorded (no key frame arrived) the empty file is removed and
+    // recordingFailed() says so.
+    void stopRecording();
+    bool isRecording() const;       // from startRecording() until stopRecording(), a failure or Stopped
+    QString recordingPath() const;  // the current file (base or -reconnectN); "" before any startRecording()
+
     Stats stats() const;            // the last statsChanged() value (computed over the last second)
     VideoFrame lastFrame() const;   // newest frame taken from the mailbox (invalid before the first)
 
@@ -115,6 +139,10 @@ signals:
     void clipboardReceived(const QString& text);
     void statsChanged(sp::ScrcpySession::Stats stats);
     void errorOccurred(const QString& reason);   // terminal failures (also logged)
+    // true: a recording file was created (again after each reconnect, with the new path);
+    // false: the recording ended (stopRecording(), a failure, the session Stopped).
+    void recordingChanged(bool active, const QString& path);
+    void recordingFailed(const QString& reason);   // also logged; mirroring continues
 
 public slots:
     // GUI thread: takes the pending frame (if any), keeps it as lastFrame() and presents it on the
@@ -149,6 +177,18 @@ private:
     void onStats(quint64 generation, const Stats& stats);
     void onDecoderFailed(quint64 generation, const QString& reason);
 
+    // Recording. queueRecordFile: the next file name + a start request for R (GUI thread).
+    void queueRecordFile(Pipeline& p, QSize size);
+    // R thread. Static: an orphaned pipeline's R may outlive the session; `self` is only used
+    // inside Pipeline::post() (guarded by the outlet).
+    static void recordOnReader(ScrcpySession* self, Pipeline* p, const proto::Packet& raw);   // every raw packet
+    static void closeRecorderOnReader(ScrcpySession* self, Pipeline* p);                     // the stream ended
+    void onRecordOpened(const QString& path);
+    void onRecordFailed(const QString& path, const QString& reason);
+    // A file was closed: logs it; user = stopRecording() (nothing recorded -> recordingFailed()).
+    void onRecordClosed(const QString& path, bool ok, const QString& error, int packets, qint64 bytes, bool user);
+    void endRecording();   // before Stopped: recordingChanged(false) if recording
+
     QString m_serial;
     SessionOptions m_options;
     QString m_jarPath;
@@ -171,6 +211,12 @@ private:
     Stats m_stats;
     VideoFrame m_lastFrame;
     IVideoSurface* m_surface = nullptr;
+
+    bool m_recording = false;
+    QString m_recordBase;          // the startRecording() path
+    QString m_recordPath;          // the current file
+    Recorder::Container m_recordContainer = Recorder::Container::Mkv;
+    int m_recordFiles = 0;         // files handed out for this recording (the next suffix)
 };
 
 } // namespace sp

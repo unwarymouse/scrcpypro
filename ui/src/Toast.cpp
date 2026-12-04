@@ -76,6 +76,12 @@ Toast::Toast(const QString& title, const QString& message)
     inner->addWidget(messageLabel);
 }
 
+Toast::~Toast()
+{
+    if (active().removeAll(this) > 0)
+        restack();
+}
+
 void Toast::restack()
 {
     const QScreen* screen = QGuiApplication::primaryScreen();

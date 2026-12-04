@@ -41,7 +41,9 @@ public:
     // constructor calls it, so callers never need to.
     static bool initialize();
 
-    // Adopts an already-open native descriptor (tests / fake-server plumbing).
+    // Adopts an already-open native descriptor (tests / fake-server plumbing): switches it to
+    // blocking mode and makes it non-inheritable; if either fails the descriptor is closed and the
+    // returned Socket is not open (lastError() says why).
     static Socket fromFd(int fd);
 
     bool connect(const QString& host, quint16 port, int timeoutMs);

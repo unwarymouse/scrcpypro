@@ -14,7 +14,7 @@ namespace {
 
 sp::AdbClient* makeFakeAdb(QObject* parent)
 {
-    return new sp::AdbClient(QStringLiteral("python"), {QStringLiteral(TESTS_DIR "/fake_adb.py")}, parent);
+    return new sp::AdbClient(QStringLiteral(TESTS_PYTHON), {QStringLiteral(TESTS_DIR "/fake_adb.py")}, parent);
 }
 
 // Captures the payload of Discovery::finished (lambda connection: no metatype registration needed).

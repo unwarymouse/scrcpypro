@@ -9,15 +9,19 @@
 #include "sp/ui/Theme.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
-#include <QStandardPaths>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -76,6 +80,26 @@ QByteArray fileBytes(const QString& path)
     return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
 }
 
+void sendMouse(QWidget* w, QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons, QPoint pos)
+{
+    QMouseEvent e(type, QPointF(pos), QPointF(w->mapToGlobal(pos)), button, buttons, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &e);   // through the tab bar's event filters, like a real drag
+}
+
+// Drags tab `from` of `bar` horizontally to x = `toX` in small steps, then releases there.
+void dragTab(QTabBar* bar, int from, int toX)
+{
+    QPoint p = bar->tabRect(from).center();
+    sendMouse(bar, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton, p);
+    const int step = toX < p.x() ? -3 : 3;
+    while ((step < 0 && p.x() > toX) || (step > 0 && p.x() < toX)) {
+        p.rx() += step;
+        sendMouse(bar, QEvent::MouseMove, Qt::NoButton, Qt::LeftButton, p);
+    }
+    sendMouse(bar, QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton, p);
+    QTest::qWait(400);   // the tab's slide-into-place animation
+}
+
 QString consoleText(AppController& c)
 {
     return c.window()->console()->plainText();
@@ -97,7 +121,7 @@ struct Rig {
         return detected.wait(10000);
     }
 
-    sp::AdbClient adb{QStringLiteral("python"), {kFakeAdb}};
+    sp::AdbClient adb{QStringLiteral(TESTS_PYTHON), {kFakeAdb}};
     std::unique_ptr<AppController> controller;
 };
 
@@ -136,8 +160,10 @@ private slots:
 
         QVERIFY(c.window()->isVisible());
         const QString log = consoleText(c);
-        QVERIFY2(log.contains(QStringLiteral("Using adb: python")), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("Using adb: ") + QDir::toNativeSeparators(QStringLiteral(TESTS_PYTHON))),
+                 qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Using scrcpy: ")), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("In-app decoders: h264 available, h265 available")), qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Restarting ADB server")), qPrintable(log));
         QVERIFY2(log.contains(QStringLiteral("Detect finished: 1 online")), qPrintable(log));
 
@@ -207,7 +233,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());
         QVERIFY(c.store()->devices().isEmpty());
@@ -225,7 +251,7 @@ private slots:
         QVERIFY(log.contains(QStringLiteral("scrcpy 3.3.4 (fake)")));
         QVERIFY(log.contains(QStringLiteral("INFO: args: --tcpip=192.168.1.190:5555")));
         // scrcpy uses our adb (env ADB), not whatever is first on PATH: here the fake's interpreter.
-        const QString adbExe = QDir::toNativeSeparators(QStandardPaths::findExecutable(QStringLiteral("python")));
+        const QString adbExe = QDir::toNativeSeparators(QFileInfo(QStringLiteral(TESTS_PYTHON)).absoluteFilePath());
         QVERIFY(!adbExe.isEmpty());
         QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("INFO: ADB=") + adbExe), qPrintable(consoleText(c)), 5000);
         QVERIFY2(log.contains(QStringLiteral("Google · Pixel 8 Pro · Android 16 · \U0001F50B 87%")), qPrintable(log));
@@ -264,7 +290,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.settings()->restartAdbOnLaunch = false;
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());
@@ -300,7 +326,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.settings()->restartAdbOnLaunch = false;
         c.settings()->forceWirelessAdb = false;   // else a USB serial launches as plain --tcpip
         c.window()->sidebar()->setForceWireless(false);
@@ -326,7 +352,7 @@ private slots:
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
         AppController& c = *rig.controller;
-        c.settings()->scrcpyPathOverride = QStringLiteral("python");
+        c.settings()->scrcpyPathOverride = QStringLiteral(TESTS_PYTHON);
         c.settings()->restartAdbOnLaunch = false;
         c.setExternalPrefixArgsForTests({kFakeScrcpy});
         QVERIFY(rig.startAndDetect());
@@ -393,6 +419,29 @@ private slots:
         QCOMPARE(f.readAll(), expected);
     }
 
+    void screencap_in_flight_is_reaped_on_destruction()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "slowscreencap");   // screencap sleeps 10 s
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+
+        c.saveAdbScreenshot(kPixelEndpoint, dir.filePath(QStringLiteral("shot.png")));
+        const auto screencapRunning = [&c] {
+            const QList<QProcess*> procs = c.findChildren<QProcess*>();   // the screencap is a child of the controller's AdbTasks
+            return std::any_of(procs.cbegin(), procs.cend(), [](QProcess* p) { return p->state() == QProcess::Running; });
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(screencapRunning(), 5000);
+        QElapsedTimer t;
+        t.start();
+        rig.controller.reset();   // "Destroyed while process is still running" would fail (failOnWarning)
+        QVERIFY2(t.elapsed() < 3000, qPrintable(QString::number(t.elapsed())));
+    }
+
     void forget_device_saves_store()
     {
         QTemporaryDir dir;
@@ -428,7 +477,7 @@ private slots:
     // An unreadable devices.json / settings.json is moved aside before anything can save over it.
     void unreadable_config_is_backed_up_not_overwritten()
     {
-        for (const QString name : {QStringLiteral("devices.json"), QStringLiteral("settings.json")}) {
+        for (const QString& name : {QStringLiteral("devices.json"), QStringLiteral("settings.json")}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
             const QByteArray garbage("{ not json");
@@ -537,6 +586,124 @@ private slots:
         emit tabs->tabCloseRequested(1);
         QCOMPARE(closeSpy.count(), 1);
         QCOMPARE(closeSpy.at(0).at(0).toInt(), 1);
+    }
+
+    void tabs_are_movable_except_console()
+    {
+        MainWindow w(nullptr, nullptr);
+        QTabWidget* tabs = w.tabs();
+        QTabBar* bar = tabs->tabBar();
+        QWidget* console = w.console();
+        auto* a = new QWidget;
+        auto* b = new QWidget;
+        auto* d = new QWidget;
+        w.addSessionTab(a, QStringLiteral("A"), QColor(Qt::red));
+        w.addSessionTab(b, QStringLiteral("B"), QColor(Qt::green));
+        w.addSessionTab(d, QStringLiteral("D"), QColor(Qt::blue));
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(bar->isMovable());
+
+        bar->moveTab(2, 1);   // session tabs swap
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), b);
+        QCOMPARE(tabs->widget(2), a);
+        QCOMPARE(tabs->widget(3), d);
+        bar->moveTab(1, 0);   // would push the Console to 1: undone
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("Console"));
+        QCOMPARE(tabs->widget(1), b);
+        bar->moveTab(0, 3);   // the Console itself: stays
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), b);
+        QCOMPARE(tabs->widget(2), a);
+        QCOMPARE(tabs->widget(3), d);
+        QCOMPARE(bar->tabButton(0, QTabBar::RightSide), nullptr);   // still not closable
+
+        // A real drag of the last tab all the way left stops right after the Console.
+        dragTab(bar, 3, 2);
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), d);
+        QCOMPARE(tabs->widget(2), b);
+        QCOMPARE(tabs->widget(3), a);
+        // Dragging the Console to the right moves nothing (and selects it).
+        dragTab(bar, 0, bar->width() - 2);
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(1), d);
+        QCOMPARE(tabs->currentIndex(), 0);
+        // A drag between session tabs still works.
+        dragTab(bar, 1, bar->tabRect(3).right() - 2);
+        QCOMPARE(tabs->widget(0), console);
+        QCOMPARE(tabs->widget(3), d);
+    }
+
+    void middle_click_closes_session_tab()
+    {
+        MainWindow w(nullptr, nullptr);
+        QTabBar* bar = w.tabs()->tabBar();
+        w.addSessionTab(new QWidget, QStringLiteral("A"), QColor(Qt::red));
+        w.addSessionTab(new QWidget, QStringLiteral("B"), QColor(Qt::green));
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QSignalSpy closeSpy(&w, &MainWindow::tabCloseRequested);
+
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(2).center());
+        QCOMPARE(closeSpy.count(), 1);
+        QCOMPARE(closeSpy.at(0).at(0).toInt(), 2);
+        QCOMPARE(w.tabs()->count(), 3);   // the receiver stops the session; the window removes nothing
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(0).center());   // the Console
+        QCOMPARE(closeSpy.count(), 1);
+        QTest::mousePress(bar, Qt::MiddleButton, {}, bar->tabRect(1).center());   // pressed on one, released on another
+        QTest::mouseRelease(bar, Qt::MiddleButton, {}, bar->tabRect(2).center());
+        QCOMPARE(closeSpy.count(), 1);
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());   // left: just selects
+        QCOMPARE(closeSpy.count(), 1);
+        QCOMPARE(w.tabs()->currentIndex(), 1);
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(1).center());
+        QCOMPARE(closeSpy.count(), 2);
+        QCOMPARE(closeSpy.at(1).at(0).toInt(), 1);
+    }
+
+    void double_click_session_tab_requests_detach()
+    {
+        MainWindow w(nullptr, nullptr);
+        QTabBar* bar = w.tabs()->tabBar();
+        w.addSessionTab(new QWidget, QStringLiteral("A"), QColor(Qt::red));
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QSignalSpy detachSpy(&w, &MainWindow::detachRequested);
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(0).center());   // the Console: not detachable
+        QTest::qWait(50);
+        QCOMPARE(detachSpy.count(), 0);
+        QCOMPARE(w.tabs()->currentIndex(), 0);
+        // Queued: the receiver takes the page out of the tab bar outside the bar's own mouse handler.
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());
+        QTRY_COMPARE(detachSpy.count(), 1);
+        QCOMPARE(detachSpy.at(0).at(0).toInt(), 1);
+        QCOMPARE(w.tabs()->count(), 2);   // the receiver moves the page
+    }
+
+    void insert_session_tab_after_console()
+    {
+        MainWindow w(nullptr, nullptr);
+        auto* a = new QWidget;
+        auto* b = new QWidget;
+        w.addSessionTab(a, QStringLiteral("A"), QColor(Qt::red));
+        w.tabs()->setCurrentIndex(0);
+        QCOMPARE(w.insertSessionTab(1, b, QStringLiteral("B"), QColor(Qt::green)), 1);
+        QCOMPARE(w.tabs()->widget(1), b);
+        QCOMPARE(w.tabs()->widget(2), a);
+        QCOMPARE(w.tabs()->tabText(1), QStringLiteral("B"));
+        QCOMPARE(w.tabs()->currentIndex(), 1);
+        QVERIFY(w.tabs()->tabBar()->tabButton(1, QTabBar::RightSide) != nullptr);   // closable
+        auto* c = new QWidget;
+        QCOMPARE(w.insertSessionTab(0, c, QStringLiteral("C"), QColor(Qt::blue)), 1);   // never before the Console
+        QCOMPARE(w.tabs()->widget(0), static_cast<QWidget*>(w.console()));
+        QCOMPARE(w.tabs()->widget(1), c);
     }
 
     // Found by the live GUI run on Windows (gui_live_test): the theme had no QTabBar rule, so the

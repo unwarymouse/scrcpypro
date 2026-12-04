@@ -21,6 +21,7 @@ add_library(scrcpy_core STATIC
     include/sp/session/ServerDeployer.h
     include/sp/video/Decoder.h
     include/sp/video/FrameMailbox.h
+    include/sp/video/Recorder.h
     include/sp/video/VideoStreamReader.h
     src/DeviceRecord.cpp
     src/DeviceStore.cpp
@@ -44,6 +45,7 @@ add_library(scrcpy_core STATIC
     src/session/ServerDeployer.cpp
     src/video/Decoder.cpp
     src/video/FrameMailbox.cpp
+    src/video/Recorder.cpp
     src/video/VideoStreamReader.cpp
 )
 target_include_directories(scrcpy_core PUBLIC include)

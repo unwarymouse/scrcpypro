@@ -12,6 +12,8 @@ class Toast : public QWidget {
 public:
     static void show(const QString& title, const QString& message, int ms = 3500);
 
+    ~Toast() override;   // leaves the stack however it dies (dismissed or deleted by someone else)
+
 private:
     Toast(const QString& title, const QString& message);
     static void restack();

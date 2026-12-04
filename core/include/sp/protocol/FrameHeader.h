@@ -22,11 +22,16 @@ struct Packet { FrameHeader header; QByteArray data; };
 // is held back and prepended to the next non-config packet so the decoder sees both at once.
 class PacketMerger {
 public:
-    bool merge(Packet& p);   // config → stored, returns false (do not decode); else prepend stored config (if any), clear it, return true
+    // A config packet is stored and merge() returns false (do not decode it). Any other packet gets
+    // the stored config (if any) prepended, the pending config is cleared and merge() returns true.
+    // NOTE: prepending REWRITES p.header.size to the merged p.data.size(), so the header no longer
+    // matches the bytes read from the socket; a consumer that needs the wire size must copy it first.
+    bool merge(Packet& p);
     bool hasPendingConfig() const;
 
 private:
-    QByteArray m_config;   // empty = none pending (the server never sends an empty packet)
+    QByteArray m_config;
+    bool m_hasConfig = false;   // explicit flag: an empty config payload still counts as pending
 };
 
 } // namespace sp::proto
