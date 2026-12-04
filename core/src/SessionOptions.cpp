@@ -157,6 +157,7 @@ QJsonObject SessionOptions::toJson() const
         {QStringLiteral("turnScreenOff"), turnScreenOff},
         {QStringLiteral("viewOnly"), viewOnly},
         {QStringLiteral("audio"), audio},
+        {QStringLiteral("hwDecode"), hwDecode},
         {QStringLiteral("keyboard"), keyboardName(keyboard)},
         {QStringLiteral("orientation"), orientation},
         {QStringLiteral("crop"), crop},
@@ -194,6 +195,7 @@ SessionOptions SessionOptions::fromJson(const QJsonObject& o, const SessionOptio
     readBool(o, "turnScreenOff", s.turnScreenOff);
     readBool(o, "viewOnly", s.viewOnly);
     readBool(o, "audio", s.audio);
+    readBool(o, "hwDecode", s.hwDecode);
     readInt(o, "orientation", s.orientation);
     readString(o, "crop", s.crop);
     if (!s.crop.isEmpty() && !isValidCrop(s.crop))

@@ -326,7 +326,7 @@ private slots:
         o.codec = SessionOptions::Codec::AV1;
         o.keyboard = SessionOptions::Keyboard::Uhid;
         const QJsonObject j = o.toJson();
-        QCOMPARE(j.size(), 20);   // one key per field
+        QCOMPARE(j.size(), 21);   // one key per field
         QCOMPARE(j.value("codec").toString(), QStringLiteral("av1"));
         QCOMPARE(j.value("keyboard").toString(), QStringLiteral("uhid"));
         QCOMPARE(j.value("bitrateMbps").toInt(), 8);
@@ -382,6 +382,17 @@ private slots:
         QCOMPARE(o.toJson().value(QStringLiteral("audio")).toBool(), true);
         QCOMPARE(SessionOptions::fromJson(o.toJson(), SessionOptions{}), o);
         QVERIFY(!SessionOptions::fromJson(QJsonObject{}, SessionOptions{}).audio);
+    }
+
+    // Client-side only: never a server argument or a scrcpy CLI flag.
+    void hw_decode_option()
+    {
+        SessionOptions o, plain;
+        o.hwDecode = true;
+        QCOMPARE(o.toServerArgs(1, false), plain.toServerArgs(1, false));
+        QCOMPARE(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false), plain.toScrcpyCliArgs(QStringLiteral("ABC123"), false));
+        QCOMPARE(SessionOptions::fromJson(o.toJson(), SessionOptions{}), o);
+        QVERIFY(!SessionOptions::fromJson(QJsonObject{}, SessionOptions{}).hwDecode);
     }
 };
 

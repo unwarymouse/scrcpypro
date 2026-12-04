@@ -133,6 +133,9 @@ void OptionsPanel::build()
     for (QCheckBox* cb : {m_fullscreen, m_alwaysOnTop, m_borderless})
         cb->setToolTip(QStringLiteral("External scrcpy window only"));
     m_viewOnly = addCheck(QStringLiteral("viewOnly"), QStringLiteral("View Only (no control)"));
+    m_hwDecode = addCheck(QStringLiteral("hwDecode"), QStringLiteral("Hardware Decoding"));
+    m_hwDecode->setToolTip(QStringLiteral("In-app tabs: decode the video on the graphics card when it can (less CPU load at "
+                                          "high resolutions); otherwise the tab decodes in software as usual."));
     m_audio = addCheck(QStringLiteral("audio"), QStringLiteral("Forward Audio"));
     m_audio->setToolTip(QStringLiteral("Play the device's sound on this PC (Android 11 or newer). The device itself goes "
                                        "silent while it is mirrored. A tab has a Mute button."));
@@ -232,6 +235,7 @@ SessionOptions OptionsPanel::options() const
     o.borderless = m_borderless->isChecked();
     o.viewOnly = m_viewOnly->isChecked();
     o.audio = m_audio->isChecked();
+    o.hwDecode = m_hwDecode->isChecked();
     o.keyboard = m_uhidKeyboard->isChecked() ? SessionOptions::Keyboard::Uhid : SessionOptions::Keyboard::Sdk;
     bool ok = false;
     const int fps = m_maxFps->text().trimmed().toInt(&ok);
@@ -267,6 +271,7 @@ void OptionsPanel::setOptions(const SessionOptions& o)
     m_borderless->setChecked(o.borderless);
     m_viewOnly->setChecked(o.viewOnly);
     m_audio->setChecked(o.audio);
+    m_hwDecode->setChecked(o.hwDecode);
     m_uhidKeyboard->setChecked(o.keyboard == SessionOptions::Keyboard::Uhid);
     m_maxFps->setText(o.maxFps > 0 ? QString::number(o.maxFps) : QString());
     m_orientation->setCurrentIndex(std::max(0, m_orientation->findData(o.orientation)));

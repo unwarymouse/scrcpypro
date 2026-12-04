@@ -26,7 +26,12 @@ public:
     Decoder& operator=(const Decoder&) = delete;
 
     // h264/h265 only; AV1 -> error "av1 not supported in v1". Reopening closes the previous codec.
-    bool open(quint32 codecId, QSize initialSize, QString* error);
+    // `hardware`: decode on the GPU when this machine can (D3D11VA, then DXVA2, on Windows; VAAPI
+    // on Linux; VideoToolbox on macOS) and copy each picture back to memory; otherwise, or when the
+    // stream turns out not to be supported there, decoding is in software as without it.
+    bool open(quint32 codecId, QSize initialSize, QString* error, bool hardware = false);
+    QString hardwareName() const;       // "d3d11va", ... when open() set up a GPU decoder, else empty
+    quint64 hardwareFrames() const;     // frames that really came from the GPU since open()
 
     // `merged` must already have the config prepended (PacketMerger). Calls onFrame 0..n times.
     // Returns false with the av_strerror text on a decode error (the session decides what to do).
@@ -50,7 +55,7 @@ public:
     static QString capabilities();   // "h264 available, h265 available" ("MISSING" for an absent one)
 
 private:
-    bool emitFrame(const std::function<void(const VideoFrame&)>& onFrame, QString* error);
+    bool emitFrame(const AVFrame* frame, const std::function<void(const VideoFrame&)>& onFrame, QString* error);
 
     AVCodecContext* m_ctx = nullptr;
     AVPacket* m_packet = nullptr;
@@ -58,6 +63,12 @@ private:
     // Conversion state, used only when the decoder outputs something other than YUV420P.
     AVFrame* m_converted = nullptr;
     SwsContext* m_sws = nullptr;
+    // Hardware decoding: the GPU pixel format the codec was told to use (-1 = software) and the
+    // frame each GPU picture is downloaded into.
+    int m_hwFormat = -1;
+    AVFrame* m_downloaded = nullptr;
+    QString m_hwName;
+    quint64 m_hwFrames = 0;
 };
 
 } // namespace sp
