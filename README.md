@@ -8,8 +8,8 @@ device. H.264 has been tested on a real phone and H.265 with captured fixtures. 
 external windows and is untested; in-app tabs refuse it. A device can also be opened in an external
 scrcpy window, like the Python launcher this app replaces.
 
-Version 0.1.0 (phases 1–3 of the plan). Windows 10 x64 is the built and tested platform; the
-Linux build is described below but has not been built or run yet.
+Version 0.2.0 (phases 1–4 of the plan). Windows 10 x64 is the main platform. The Linux build
+compiles and passes its tests in WSL (Ubuntu 24.04); see below.
 
 ## Features
 
@@ -21,6 +21,11 @@ Linux build is described below but has not been built or run yet.
   *Auto-mirror on startup* (an in-app tab opens once the startup Detect finds it online) and, with
   *Use custom options for this device*, its own scrcpy options instead of the sidebar's.
   You can also type an IP and port under *Manual connection*.
+- **Pair new device…:** pairs an Android 11+ phone over Wi-Fi. On the phone open Settings →
+  Developer options → Wireless debugging → *Pair device with pairing code*, then type the shown
+  address and 6-digit code. The app runs `adb pair` and then `adb connect` (connect port 5555 by
+  default; if that fails, enter the port from the Wireless debugging screen and press Connect).
+  The paired device is remembered. The console shows each command with the code masked.
 - **scrcpy options:** stay awake, show touches, turn screen off, clipboard sync, power off on close,
   force wireless adb, bitrate, max size, codec, view only, UHID keyboard, max fps, rotation, crop,
   auto-reconnect, recording. Fullscreen, always on top, borderless and UHID keyboard apply to
@@ -39,6 +44,8 @@ Linux build is described below but has not been built or run yet.
   first); a middle click closes one. *Detach* (or a double click on the tab) moves the device into
   its own window, the session carrying on; that window's close button or *Dock* puts it back as
   the first tab after the Console. F11 in a detached window makes that window full screen.
+  *Stats* shows a one-line overlay in the video's top-left corner, refreshed every second:
+  `488x1080 · 29.9 fps · 1.21 Mbps · 0 skipped · attempt 0`.
 - **Input in the video:**
 
   | Input | Sends |
@@ -175,7 +182,7 @@ version and exits 0. The exe is a GUI-subsystem program, so capture its output e
 
 ```powershell
 $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
-.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.1.0
+.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.2.0
 ```
 
 ## Deploy (Windows)
@@ -191,32 +198,47 @@ The folder holds everything the app needs: the exe, `adb/`, `scrcpy-server/`, th
 zips. It refuses to overwrite a bundle whose adb server is still running. If that happens, run
 `dist\scrcpy_pro-<version>-win64\adb\adb.exe kill-server` first.
 
-## Linux (untested)
+## Linux
 
-Nobody has built or run this yet. These steps come from
-[docs/research/toolchain.md §8](docs/research/toolchain.md) (Ubuntu 24.04):
+Built and tested in WSL on Ubuntu 24.04 (GCC 13.3, Qt 6.4.2, FFmpeg 6.1.1): all 23 test suites
+pass and the installed app answers `--self-test`. The GUI has not been used against a phone on
+Linux yet.
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config \
-  qt6-base-dev \
-  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
-  android-tools-adb
-cmake --preset linux-release && cmake --build build/linux-release && ctest --preset linux-release
+tools/linux/setup_apt.sh          # build dependencies with sudo (list: tools/linux/packages.txt)
+tools/linux/setup_rootless.sh     # or without sudo: unpacks the same .debs into ~/scrcpy_pro-sysroot
+tools/linux/build.sh              # configure + build + all tests + install into build/linux/install
+tools/linux/build.sh --no-test    # or: --filter <ctest regex>
+tools/linux/run.sh                # start the app
+tools/linux/package.sh            # -> dist/scrcpy_pro-<version>-linux-x64.tar.gz
 ```
 
-Ubuntu 24.04 has Qt 6.4.2 and FFmpeg 6.1. That is the API floor the code keeps to. You can also
-install Qt 6.10.3 with aqtinstall and point `CMAKE_PREFIX_PATH` at it. The build stages
-`third_party/platform-tools-linux/adb` and the server next to the binary. There is no Linux package
-or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
+From Windows, `pwsh ./tools/linux/build_wsl.ps1 -Distro <name> [-Setup apt|rootless]` runs the same
+inside WSL. A checkout on a Windows drive (`/mnt/...`) is copied to `~/scrcpy_pro-linux` and built
+there, because building on the Windows drive is slow.
+
+Ubuntu 24.04 has Qt 6.4.2 and FFmpeg 6.1. That is the API floor the code keeps to. The build
+stages `third_party/platform-tools-linux/adb` and the server next to the binary, and
+`cmake --install` puts the app in `lib/scrcpy_pro/`. The tarball is unsigned and does not contain
+Qt or FFmpeg: install `libqt6widgets6 libqt6openglwidgets6 libqt6network6 libavcodec60
+libavformat60 libswscale7`, extract it and start `./run.sh`.
+
+With Qt older than 6.5 the tests cannot run on the `offscreen` platform: a window holding the
+OpenGL video view crashes there (Qt bug, in `QPlatformBackingStore::rhiFlush`). `build.sh`
+therefore runs them on `xcb` when Qt is older than 6.5, on the current display (WSLg's `:0`) or
+under `xvfb-run`.
 
 ## Known limitations
 
 - No audio (the server runs with `audio=false`).
 - A static screen shows 0 fps. Android sends frames only when the screen changes, so the Stats
   counter drops to 0 on an idle screen. That is not an error.
-- No wireless pairing wizard. For Android 11+ pairing, run `adb pair` yourself. There is also no
-  no stats overlay beyond the fps/bitrate label.
-- Decoding is software only (FFmpeg on the CPU).
+- Pairing works with a pairing code only, not with a QR code.
+- The UHID keyboard option applies to external windows only; tabs forward keys as key events and
+  text.
+- Decoding is software only (FFmpeg on the CPU). The console lists the available in-app decoders
+  at startup.
+- AV1 is not available in tabs.
 
 ## Layout
 
@@ -229,7 +251,7 @@ or launcher yet, and `cmake --install` puts the app in `lib/scrcpy_pro/`.
 | `ui/` | lib `scrcpy_ui` (Qt Widgets/OpenGLWidgets): main window, sidebar, console, video view, session tab, app controller; headers in `ui/include/sp/ui/` |
 | `app/` | the `scrcpy_pro` executable |
 | `tests/` | one Qt Test executable per area (`sp_add_test` in `tests/CMakeLists.txt`), fakes (`fake_adb.py`, `fake_scrcpy_server.py`, `fake_scrcpy_bin.py`) and captured fixtures |
-| `tools/` | `deploy_windows.ps1`, fixture capture scripts |
+| `tools/` | `deploy_windows.ps1`, `linux/` (setup, build, run and package scripts), fixture capture scripts |
 | `third_party/` | FFmpeg, platform-tools and scrcpy-server (not in git) |
 | `docs/` | design spec, implementation plan, research notes |
 
