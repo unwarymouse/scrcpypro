@@ -489,6 +489,36 @@ private slots:
         QVERIFY2(rig.console().contains(QStringLiteral("Auto-mirroring Pixel 8 Pro")), qPrintable(rig.console()));
     }
 
+    // Auto-mirror with recording on: no Save dialog at startup, the file gets the suggested name.
+    void auto_mirror_records_without_asking()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        const QString movies = dir.filePath(QStringLiteral("movies"));
+        c.settings()->recordDir = movies;
+        bool asked = false;
+        c.setRecordPathPicker([&](const QString&) {
+            asked = true;
+            return QString();
+        });
+        DeviceRecord pixel = pixelRecord();
+        pixel.autoMirror = true;
+        pixel.optionsOverride = QJsonObject{{QStringLiteral("recordEnabled"), true}};
+        c.store()->upsert(pixel);
+        QVERIFY(rig.startAndDetect());
+
+        QVERIFY(!asked);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY2(tab, qPrintable(rig.console()));
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY2(rig.console().contains(QStringLiteral("Auto-mirror: recording ")), qPrintable(rig.console()));
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->isRecording(), qPrintable(rig.console()), 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(QDir(movies).entryList({QStringLiteral("scrcpy-*.mkv")}, QDir::Files).size(), 1, 4000);
+        QVERIFY(!asked);
+    }
+
     void auto_mirror_not_repeated_on_detect()
     {
         QTemporaryDir dir;

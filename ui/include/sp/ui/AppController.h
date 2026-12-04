@@ -171,6 +171,7 @@ private:
     QString m_serverJarForTests;
     int m_colorIndex = 0;
     bool m_shuttingDown = false;
+    bool m_autoMirroring = false;   // inside autoMirrorOnStartup(): a recording gets its name without a dialog
     bool m_detectAgain = false;      // a pairing landed during a Detect pass: run another when it ends
     bool m_startupDiscovery = false; // set by startup(), consumed by the first Detect pass to end (auto-mirror)
     bool m_shutdownDone = false;

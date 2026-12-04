@@ -1470,6 +1470,31 @@ private slots:
         QCOMPARE(c.sessionCount(), 0);
     }
 
+    // The device menu's "switch to Wi-Fi" runs the same steps as Force Wireless, without a tab.
+    void menu_switch_to_wifi_connects_the_endpoint()
+    {
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,usb");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+        QVERIFY(QFile::remove(adbLog));
+
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("tcpip"));
+        QTRY_VERIFY2_WITH_TIMEOUT(rig.console().contains(QStringLiteral("%1 is now reachable as %2.").arg(kPixelSerial, kSerial)),
+                                  qPrintable(rig.console()), 15000);
+        QCOMPARE(rig.tabs()->count(), 1);   // no session
+        const QStringList lines = adbLogLines(adbLog);
+        const QString usb = QStringLiteral("-s %1 ").arg(kPixelSerial);
+        const qsizetype addr = lines.indexOf(usb + QStringLiteral("shell ip -f inet addr show wlan0"));
+        const qsizetype tcpip = lines.indexOf(usb + QStringLiteral("tcpip 5555"));
+        const qsizetype connect = lines.indexOf(QStringLiteral("connect ") + kSerial);
+        QVERIFY2(addr >= 0 && tcpip > addr && connect > tcpip, qPrintable(lines.join(QLatin1Char(10))));
+    }
+
     // Force Wireless (on by default) and a device online over USB only: read its Wi-Fi address,
     // `adb tcpip 5555`, `adb connect <ip>:5555`, then the tab mirrors over Wi-Fi and the device's
     // record gains the endpoint.

@@ -58,7 +58,8 @@ public:
     // "<dir>/scrcpy-<serial>-<yyyy-MM-dd_HH-mm-ss>.<mkv|mp4>"; characters a file name cannot
     // hold (":" of ip:port, "\\/*?\"<>|") become "-".
     static QString suggestedName(const QString& dir, const QString& serial, Container c);
-    // attempt <= 0: `base`; else "<dir>/<name>-reconnect<attempt>.<ext>".
+    // attempt <= 0: `base`; else "<dir>/<name>-reconnect<attempt>.<ext>", with "-2", "-3", ...
+    // before the extension while a file of that name exists.
     static QString pathForAttempt(const QString& base, int attempt);
     // ".mp4" (any case) -> Mp4, anything else -> Mkv.
     static Container containerForPath(const QString& path);

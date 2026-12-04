@@ -261,7 +261,13 @@ QString Recorder::pathForAttempt(const QString& base, int attempt)
         return base;
     const QFileInfo fi(base);
     const QString suffix = fi.suffix().isEmpty() ? QString() : QLatin1Char('.') + fi.suffix();
-    return QDir(fi.path()).filePath(QStringLiteral("%1-reconnect%2%3").arg(fi.completeBaseName()).arg(attempt).arg(suffix));
+    // Nobody is asked about these names, so never one that exists (e.g. left by an earlier
+    // recording to the same base name): "-reconnect1", then "-reconnect1-2", "-reconnect1-3", ...
+    const QString stem = QStringLiteral("%1-reconnect%2").arg(fi.completeBaseName()).arg(attempt);
+    QString path = QDir(fi.path()).filePath(stem + suffix);
+    for (int n = 2; QFileInfo::exists(path); ++n)
+        path = QDir(fi.path()).filePath(QStringLiteral("%1-%2%3").arg(stem).arg(n).arg(suffix));
+    return path;
 }
 
 Recorder::Container Recorder::containerForPath(const QString& path)

@@ -121,7 +121,8 @@ aborts the connect), or press *Record* in a session tab's toolbar at any time. T
 stream as it arrives, without re-encoding, into `.mkv` (default) or `.mp4`, chosen by the file
 extension. While recording the button reads "⏺ REC" in red and the toolbar shows "REC <file>".
 After each reconnect a new file `<name>-reconnectN.<ext>` is started, in tabs and external windows
-alike. A recording started mid-stream asks the device for a key frame and begins there. Video only
+alike (never over an existing file: `-reconnectN-2` and so on). A device set to auto-mirror with
+recording on records to the suggested name in the record folder, without a dialog at startup. A recording started mid-stream asks the device for a key frame and begins there. Video only
 (no audio). A device rotation mid-recording stays in one file: the new size travels in the stream;
 the file header keeps the first size, and some players show the rotated part scaled to it.
 
