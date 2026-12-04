@@ -229,6 +229,35 @@ private slots:
         QVERIFY(colours.size() > 1);
     }
 
+    void to_image_honours_matrix_and_range()
+    {
+        const auto pixel = [](uchar y, uchar u, uchar v, VideoFrame::ColorMatrix m, bool full) {
+            VideoFrame f;
+            f.width = f.height = 16;
+            f.planes = {QByteArray(16 * 16, char(y)), QByteArray(8 * 8, char(u)), QByteArray(8 * 8, char(v))};
+            f.strides = {16, 8, 8};
+            f.matrix = m;
+            f.fullRange = full;
+            return Decoder::toImage(f).pixel(8, 8);
+        };
+        const auto near = [](QRgb c, int r, int g, int b) {
+            return qAbs(qRed(c) - r) <= 3 && qAbs(qGreen(c) - g) <= 3 && qAbs(qBlue(c) - b) <= 3;
+        };
+        using M = VideoFrame::ColorMatrix;
+        // Y 235 is white in limited range and a light grey in full range.
+        QRgb c = pixel(235, 128, 128, M::Bt709, false);
+        QVERIFY2(near(c, 255, 255, 255), qPrintable(QString::number(c, 16)));
+        c = pixel(235, 128, 128, M::Bt709, true);
+        QVERIFY2(near(c, 235, 235, 235), qPrintable(QString::number(c, 16)));
+        // Pure red, limited range: BT.709 is Y'CbCr 63/102/240, BT.601 81/90/240.
+        c = pixel(63, 102, 240, M::Bt709, false);
+        QVERIFY2(near(c, 255, 0, 0), qPrintable(QString::number(c, 16)));
+        c = pixel(81, 90, 240, M::Bt601, false);
+        QVERIFY2(near(c, 255, 0, 0), qPrintable(QString::number(c, 16)));
+        c = pixel(63, 102, 240, M::Bt601, false);
+        QVERIFY2(!near(c, 255, 0, 0), qPrintable(QString::number(c, 16)));   // the matrix matters
+    }
+
     void frame_colour_from_avframe()
     {
         using M = VideoFrame::ColorMatrix;

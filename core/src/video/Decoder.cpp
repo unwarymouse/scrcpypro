@@ -288,6 +288,10 @@ QImage Decoder::toImage(const VideoFrame& frame)
                                      nullptr, nullptr, nullptr);
     bool ok = src && dst && sws;
     if (ok) {
+        // The frame's own matrix and range (swscale's default is BT.601 limited), full-range RGB out.
+        const int* matrix = sws_getCoefficients(frame.matrix == VideoFrame::ColorMatrix::Bt601 ? SWS_CS_ITU601 : SWS_CS_ITU709);
+        sws_setColorspaceDetails(sws, matrix, frame.fullRange ? 1 : 0, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16,
+                                 1 << 16);
         src->format = AV_PIX_FMT_YUV420P;
         src->width = width;
         src->height = height;
