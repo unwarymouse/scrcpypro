@@ -5,6 +5,7 @@
 #include "sp/video/Decoder.h"
 #include "sp/video/Recorder.h"
 #include "sp/ui/Fonts.h"
+#include "sp/ui/HidKeyMap.h"
 #include "sp/ui/StatsOverlay.h"
 #include "sp/ui/Theme.h"
 #include "sp/ui/Toast.h"
@@ -338,6 +339,10 @@ void SessionTab::wireView()
         if (m_session)
             m_session->sendControl(proto::injectKeycode(action, keycode, repeat, metaState));
     });
+    connect(m_view, &VideoView::hidKey, this, [this](quint8 usage, bool down) {
+        if (m_session)
+            m_session->sendHidKey(usage, down);
+    });
     connect(m_view, &VideoView::text, this, [this](const QString& text) {
         if (m_session)
             m_session->sendControl(proto::injectText(text));
@@ -472,7 +477,15 @@ void SessionTab::onStateChanged(ScrcpySession::State state)
         const QSignalBlocker block(m_screenAction);
         m_screenAction->setChecked(m_screenOn);
     }
+    m_view->setHidKeyboard(m_session && m_session->usesHidKeyboard());
     m_view->setInputEnabled(state == State::Streaming && m_session && !m_session->options().viewOnly);
+    if (state == State::Streaming && m_session && m_session->usesHidKeyboard()) {
+        // The device keyboard is new with every connection and starts with the locks off.
+        for (quint8 usage : hostLockKeysOn()) {
+            m_session->sendHidKey(usage, true);
+            m_session->sendHidKey(usage, false);
+        }
+    }
     updateOverlay();
     emit statusChanged(statusText(), statusColor());
 }

@@ -284,6 +284,26 @@ void ScrcpySession::requestKeyFrame()
         m_pipeline->writer->enqueue(proto::resetVideo(), false, 0);
 }
 
+bool ScrcpySession::usesHidKeyboard() const
+{
+    return m_options.keyboard == SessionOptions::Keyboard::Uhid && !m_options.viewOnly;
+}
+
+void ScrcpySession::sendHidKey(quint8 usage, bool down)
+{
+    if (!usesHidKeyboard() || !m_pipeline || !m_pipeline->writer || !m_pipeline->inputEnabled)
+        return;
+    if (m_hid.set(usage, down))   // a key state must not be lost: not droppable
+        m_pipeline->writer->enqueue(proto::uhidInput(HidKeyboard::kId, m_hid.report()), false, 0);
+}
+
+void ScrcpySession::releaseHidKeys()
+{
+    const bool any = m_hid.releaseAll();
+    if (any && usesHidKeyboard() && m_pipeline && m_pipeline->writer)
+        m_pipeline->writer->enqueue(proto::uhidInput(HidKeyboard::kId, m_hid.report()), false, 0);
+}
+
 void ScrcpySession::setDisplayPower(bool on)
 {
     sendControl(proto::setDisplayPower(on));
@@ -492,6 +512,12 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
         return;
     if (m_options.turnScreenOff)
         setDisplayPower(false);   // PROTO §E.11, client-side --turn-screen-off
+    m_hid = HidKeyboard();
+    if (usesHidKeyboard() && m_pipeline && m_pipeline->writer) {
+        // Vendor/product 0 and no name: the server defaults, as stock scrcpy. Never droppable.
+        m_pipeline->writer->enqueue(proto::uhidCreate(HidKeyboard::kId, 0, 0, {}, HidKeyboard::reportDescriptor()), false, 0);
+        emit log(QStringLiteral("keyboard: UHID (set its layout on the device under Physical keyboard)"));
+    }
 }
 
 void ScrcpySession::onDeployFailed(const QString& reason)

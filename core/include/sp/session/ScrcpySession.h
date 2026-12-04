@@ -2,6 +2,7 @@
 
 #include "sp/SessionOptions.h"
 #include "sp/VideoFrame.h"
+#include "sp/input/HidKeyboard.h"
 #include "sp/video/Recorder.h"
 
 #include <QMetaType>
@@ -113,6 +114,13 @@ public:
     // (RENDER §3.5).
     void sendClipboardAndPaste(const QString& text);
 
+    // The simulated USB keyboard (options.keyboard == Uhid; created on the device at each
+    // connection). `usage` is a USB HID keyboard usage (HidKeyboard.h); each change sends one
+    // UHID_INPUT report. No-ops in SDK keyboard mode, view-only, or while not connected.
+    bool usesHidKeyboard() const;
+    void sendHidKey(quint8 usage, bool down);
+    void releaseHidKeys();
+
     // GUI thread. Starts recording `path` (stopping a current recording first): opened by R at
     // the next packet of the current connection, or by the next connection while Idle, Deploying
     // or Reconnecting. Stopping/Stopped: recordingFailed() at once. recordingChanged(true, file)
@@ -212,6 +220,7 @@ private:
     VideoFrame m_lastFrame;
     IVideoSurface* m_surface = nullptr;
 
+    HidKeyboard m_hid;   // keys held on the UHID keyboard of this connection
     bool m_recording = false;
     QString m_recordBase;          // the startRecording() path
     QString m_recordPath;          // the current file

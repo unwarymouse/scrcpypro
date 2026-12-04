@@ -14,6 +14,7 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/FloatingSessionWindow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
+    include/sp/ui/HidKeyMap.h
     include/sp/ui/KeyMap.h
     include/sp/ui/MainWindow.h
     include/sp/ui/NativeSessionManager.h
@@ -40,6 +41,7 @@ add_library(scrcpy_ui STATIC
     src/FloatingSessionWindow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp
+    src/HidKeyMap.cpp
     src/KeyMap.cpp
     src/MainWindow.cpp
     src/NativeSessionManager.cpp

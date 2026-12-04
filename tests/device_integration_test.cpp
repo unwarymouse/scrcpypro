@@ -369,6 +369,51 @@ private slots:
                                  .arg(toStopped)
                                  .arg(jarName, QStringList(socketNames.values()).join(QLatin1String(", ")));
     }
+
+    // Its own session (after stop_is_clean): with the UHID keyboard option the device gets a new
+    // input device for as long as the session lives. Only left Shift is tapped (no visible effect).
+    void uhid_keyboard_appears_on_device()
+    {
+        // The server names the device "scrcpy"; dumpsys lists input devices as "  <id>: <name>".
+        const auto keyboardListed = [this] {
+            const AdbResult r = adb({QStringLiteral("-s"), m_serial, QStringLiteral("shell"), QStringLiteral("dumpsys"),
+                                     QStringLiteral("input")}, 15000);
+            const QRegularExpression re(QStringLiteral("^\\s+-?\\d+: scrcpy\\s*$"), QRegularExpression::MultilineOption);
+            return r.ok() && re.match(r.stdOut).hasMatch();
+        };
+        QVERIFY2(!keyboardListed(), "an input device named scrcpy exists before the session (another scrcpy running?)");
+
+        SessionOptions options;
+        options.turnScreenOff = false;
+        options.keyboard = SessionOptions::Keyboard::Uhid;
+        m_session = std::make_unique<ScrcpySession>(m_adb.get(), m_serial, options,
+                                                    thirdPartyPath("scrcpy-server/scrcpy-server-v3.3.4"));
+        m_errors.clear();
+        m_logs.clear();
+        connect(m_session.get(), &ScrcpySession::log, this, [this](const QString& l) { m_logs << l; });
+        connect(m_session.get(), &ScrcpySession::errorOccurred, this, [this](const QString& e) { m_errors << e; });
+        m_session->attachSurface(&m_surface);
+        m_session->start();
+        QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Streaming || m_session->state() == State::Stopped,
+                                 kStreamingTimeoutMs);
+        QVERIFY2(m_session->state() == State::Streaming, qPrintable(m_errors.join(QLatin1String("; "))));
+
+        QVERIFY2(QTest::qWaitFor(keyboardListed, 8000), qPrintable(m_logs.join(QLatin1Char('\n'))));
+        qInfo("the device lists the UHID keyboard as input device \"scrcpy\"");
+
+        m_session->sendHidKey(0xE1, true);
+        m_session->sendHidKey(0xE1, false);
+        QTest::qWait(kNoErrorWindowMs);
+        QVERIFY2(m_errors.isEmpty(), qPrintable(m_errors.join(QLatin1String("; "))));
+        QVERIFY(m_session->state() == State::Streaming);
+        QVERIFY2(!m_logs.contains(QLatin1String("control: send failed")), qPrintable(m_logs.join(QLatin1Char('\n'))));
+
+        m_session->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(m_session->state() == State::Stopped, kStopTimeoutMs);
+        waitForAdbChildren(5000);
+        QVERIFY2(QTest::qWaitFor([&] { return !keyboardListed(); }, 8000),
+                 "the UHID keyboard is still listed after the session stopped");
+    }
 };
 
 QTEST_GUILESS_MAIN(DeviceIntegrationTest)

@@ -475,11 +475,14 @@ private slots:
     {
         Fonts fonts;
         Sidebar s(&fonts);
-        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless", "uhidKeyboard"}) {
+        for (const char* name : {"fullscreen", "alwaysOnTop", "borderless"}) {
             const QString tip = child<QCheckBox>(s, name)->toolTip();
             QVERIFY2(tip.startsWith(QStringLiteral("External scrcpy window only")), qPrintable(QString::fromLatin1(name) + ": " + tip));
         }
-        QVERIFY(child<QCheckBox>(s, "uhidKeyboard")->toolTip().contains(QStringLiteral("not implemented")));
+        // The UHID keyboard works in tabs too (since 0.3): the tooltip says where to set the layout.
+        const QString uhid = child<QCheckBox>(s, "uhidKeyboard")->toolTip();
+        QVERIFY2(!uhid.contains(QStringLiteral("External scrcpy window only")) && uhid.contains(QStringLiteral("Physical keyboard")),
+                 qPrintable(uhid));
         // Force Wireless works in tabs too (since Phase 4): the tooltip says how.
         const QString wireless = child<QCheckBox>(s, "forceWireless")->toolTip();
         QVERIFY2(!wireless.contains(QStringLiteral("External scrcpy window only")), qPrintable(wireless));
