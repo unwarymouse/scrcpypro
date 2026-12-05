@@ -52,6 +52,9 @@ public:
     void setStatus(const QString& text, const QColor& dot);   // header dot + label, and the status bar line
     void setTitleForSessions(int n, const QString& singleIp);  // "scrcpy pro", "scrcpy pro — <ip>", "scrcpy pro — N devices"
     void setSessionTabDot(QWidget* page, const QColor& dot);   // the tab's state dot; ignored for unknown pages
+    // The header's "scrcpy pro" label: Settings::uiFontColor (the Python launcher's _apply_ui_color).
+    // Set from `settings` at construction; AppController applies changes and previews.
+    void setTitleColor(const QString& color);
 
     bool isFullscreenMode() const { return m_fullscreen; }
 
@@ -92,6 +95,7 @@ private:
     bool m_fullscreen = false;
     bool m_wasMaximized = false;   // before full screen: restored when it ends
     QLabel* m_statusDot = nullptr;
+    QLabel* m_titleLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
     QLabel* m_barLabel = nullptr;
     int m_middlePressIndex = -1;   // the tab a middle-click started on

@@ -6,6 +6,7 @@
 #include "sp/ui/DeviceDirectory.h"
 #include "sp/ui/DeviceRow.h"
 #include "sp/ui/MainWindow.h"
+#include "sp/ui/SettingsDialog.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
 
@@ -675,6 +676,37 @@ private slots:
         sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
         QVERIFY(saved.load());
         QCOMPARE(saved.byId(kPixelSerial)->nickname, QStringLiteral("Desk phone"));
+    }
+
+    // Settings → UI FONT → Color: as in the Python launcher it colours the header's "scrcpy pro";
+    // from the saved settings, live while the dialog previews, back on Cancel, and after OK.
+    void ui_font_color_colours_the_title()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        {
+            sp::Settings saved(dir.filePath(QStringLiteral("settings.json")));
+            saved.uiFontColor = QStringLiteral("#FF0000");
+            QVERIFY(saved.save());
+        }
+        AppController c(dir.path());
+        auto* title = c.window()->findChild<QLabel*>(QStringLiteral("titleLabel"));
+        QVERIFY(title);
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+
+        emit c.window()->settingsRequested();
+        auto* dlg = c.window()->findChild<sp::ui::SettingsDialog*>();
+        QVERIFY(dlg);
+        sp::Settings candidate{QString()};
+        candidate.applyJson(c.settings()->toJson());
+        candidate.uiFontColor = QStringLiteral("#00FF00");
+        emit dlg->previewChanged(candidate);
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#00FF00"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+        dlg->reject();   // previews the saved settings again
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+
+        c.settings()->applyJson(QJsonObject{{QStringLiteral("uiFontColor"), QStringLiteral("#0000FF")}});   // what OK does
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#0000FF"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
     }
 
     void console_tab_not_closable()

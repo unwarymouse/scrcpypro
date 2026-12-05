@@ -389,7 +389,10 @@ void AppController::openSettings()
     auto* dialog = new SettingsDialog(m_settings.get(), m_fonts.get(), m_window.get());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &SettingsDialog::previewChanged, this,
-            [this](const Settings& candidate) { m_window->console()->applyLogStyle(candidate); });
+            [this](const Settings& candidate) {
+                m_window->console()->applyLogStyle(candidate);
+                m_window->setTitleColor(candidate.uiFontColor);
+            });
     m_settingsDialog = dialog;
     dialog->show();
 }
@@ -398,6 +401,7 @@ void AppController::applySettings()
 {
     m_fonts->apply(*m_settings);
     m_window->console()->applyLogStyle(*m_settings);
+    m_window->setTitleColor(m_settings->uiFontColor);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
     m_native->setScreenshotDir(m_settings->screenshotDir);
     m_native->setRecordDir(recordDir());

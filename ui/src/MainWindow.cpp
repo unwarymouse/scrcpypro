@@ -150,11 +150,13 @@ QWidget* MainWindow::buildHeader(Fonts* fonts)
     m_statusDot->setStyleSheet(dotStyle(QColor(theme::kMuted)));
     h->addWidget(m_statusDot);
 
-    auto* title = new QLabel(kAppTitle, header);
-    title->setObjectName(QStringLiteral("titleLabel"));
+    m_titleLabel = new QLabel(kAppTitle, header);
+    m_titleLabel->setObjectName(QStringLiteral("titleLabel"));
     if (fonts)
-        fonts->reg(title, QStringLiteral("title"));
-    h->addWidget(title);
+        fonts->reg(m_titleLabel, QStringLiteral("title"));
+    if (m_settings)
+        setTitleColor(m_settings->uiFontColor);
+    h->addWidget(m_titleLabel);
     h->addStretch(1);
 
     m_statusLabel = new QLabel(QStringLiteral("idle"), header);
@@ -211,6 +213,11 @@ void MainWindow::setSessionTabDot(QWidget* page, const QColor& dot)
     const int index = m_tabs->indexOf(page);
     if (index > 0)
         m_tabs->setTabIcon(index, dotIcon(dot));
+}
+
+void MainWindow::setTitleColor(const QString& color)
+{
+    m_titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(color));
 }
 
 void MainWindow::setStatus(const QString& text, const QColor& dot)
