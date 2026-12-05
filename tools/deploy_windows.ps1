@@ -46,7 +46,9 @@ $qtRoot = Require (Join-Path (Match-One $cache '^Qt6_DIR:PATH=(.+)$' 'Qt6_DIR') 
 $windeployqt = Require (Join-Path $qtRoot 'bin/windeployqt.exe') 'windeployqt'
 $qoffscreen = Require (Join-Path $qtRoot 'plugins/platforms/qoffscreen.dll') 'Qt offscreen platform plugin'
 
-$ffmpegRoot = Join-Path $root 'third_party/ffmpeg'
+# The FFmpeg the build linked against (cmake/FindFFmpeg.cmake): <source>/third_party/ffmpeg, or the
+# shared $env:SCRCPY_PRO_THIRD_PARTY one in a git worktree, which has no third_party/ of its own.
+$ffmpegRoot = Require (Match-One $cache '^FFMPEG_ROOT:PATH=(.+)$' 'FFMPEG_ROOT') 'FFmpeg root'
 $ffmpegDlls = foreach ($name in 'avcodec-62', 'avformat-62', 'avutil-60', 'swscale-9', 'swresample-6') {
     Require (Join-Path $ffmpegRoot "bin/$name.dll") 'FFmpeg DLL'
 }
