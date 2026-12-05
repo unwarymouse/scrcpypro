@@ -255,8 +255,10 @@ void VideoView::focusInEvent(QFocusEvent* e)
 
 void VideoView::focusOutEvent(QFocusEvent* e)
 {
+    // Their physical releases may go to another window now (Alt+Tab with a button down).
     liftFinger();
     releaseHeldKeys();
+    releaseHeldButtons();
     QOpenGLWidget::focusOutEvent(e);
 }
 

@@ -604,6 +604,31 @@ private slots:
         QCOMPARE(touch.count(), 3);   // the gesture is over
     }
 
+    // Found in the bug sweep: focus loss lifted the finger and the keys but not a held right /
+    // middle / X1 button, so Alt+Tab with the right button down left BACK pressed on the device
+    // (the physical release goes to the other window).
+    void focus_out_releases_held_system_buttons()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy back(m_view.get(), &VideoView::backOrScreenOn);
+        QSignalSpy home(m_view.get(), &VideoView::homeKey);
+        QTest::mousePress(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mousePress(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 1);
+        QCOMPARE(home.count(), 1);
+        QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+        QApplication::sendEvent(m_view.get(), &out);
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(back.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(home.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QTest::mouseRelease(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));   // late: nothing more
+        QTest::mouseRelease(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(home.count(), 2);
+    }
+
     void key_a_emits_keycode_down_up()
     {
         showView();
