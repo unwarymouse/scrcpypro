@@ -8,12 +8,18 @@
 
 class QMainWindow;
 class QMenu;
+class QWidget;
 
 namespace sp::ui {
 
+// Shows a top-level window hidden in the tray or minimised again in the state it had before
+// (maximised or full screen stay so, unlike showNormal()), raised and activated.
+void showRestored(QWidget* window);
+
 // Minimise-to-tray for the main window: when a system tray exists, minimising the window hides it
 // behind a tray icon (Show / Quit menu; a click or double-click restores it). Without a tray every
-// call is a no-op and minimising stays a plain minimise.
+// call is a no-op and minimising stays a plain minimise. The icon goes as soon as the window
+// shows again, however that happens (the icon, its menu, or a re-docked session tab).
 class TrayController : public QObject {
     Q_OBJECT
 public:

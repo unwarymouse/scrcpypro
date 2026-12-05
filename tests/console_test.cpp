@@ -495,6 +495,29 @@ private slots:
         QVERIFY(visibleToasts().isEmpty());
     }
 
+    // Found by review: the tray's Show (and a re-dock) used showNormal(), which un-maximised the
+    // window and dropped full screen.
+    void show_restored_keeps_maximized_and_full_screen()
+    {
+        QMainWindow win;
+        win.showMaximized();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        win.setWindowState(win.windowState() | Qt::WindowMinimized);   // minimised, then hidden in the tray
+        win.hide();
+        sp::ui::showRestored(&win);
+        QVERIFY(win.isVisible());
+        QVERIFY(!win.isMinimized());
+        QVERIFY(win.isMaximized());
+
+        win.showFullScreen();
+        win.setWindowState(win.windowState() | Qt::WindowMinimized);
+        win.hide();
+        sp::ui::showRestored(&win);
+        QVERIFY(win.isVisible());
+        QVERIFY(!win.isMinimized());
+        QVERIFY(win.isFullScreen());
+    }
+
     void tray_minimize_hides_window()
     {
         if (!QSystemTrayIcon::isSystemTrayAvailable())

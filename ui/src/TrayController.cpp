@@ -11,6 +11,17 @@
 
 namespace sp::ui {
 
+void showRestored(QWidget* window)
+{
+    if (!window)
+        return;
+    // Qt keeps the maximised / full-screen bits while a window is minimised (and hidden).
+    window->setWindowState((window->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    window->show();   // unlike showNormal(), keeps that state
+    window->raise();
+    window->activateWindow();
+}
+
 TrayController::TrayController(QMainWindow* win, QObject* parent)
     : QObject(parent)
     , m_win(win)
@@ -49,6 +60,8 @@ bool TrayController::eventFilter(QObject* watched, QEvent* event)
         // Hiding inside the state change confuses the window manager; do it on the next turn.
         QTimer::singleShot(0, this, &TrayController::minimizeToTray);
     }
+    if (watched == m_win && event->type() == QEvent::Show && m_tray)
+        m_tray->hide();   // back on screen by any way (e.g. a re-docked tab): no stale icon
     return QObject::eventFilter(watched, event);
 }
 
@@ -67,11 +80,7 @@ void TrayController::ensureTray()
 
 void TrayController::restore()
 {
-    if (m_win) {
-        m_win->showNormal();
-        m_win->raise();
-        m_win->activateWindow();
-    }
+    showRestored(m_win);   // a maximised or full-screen window comes back as it was
     if (m_tray)
         m_tray->hide();
 }

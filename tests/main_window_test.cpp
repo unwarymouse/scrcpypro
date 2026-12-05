@@ -564,6 +564,27 @@ private slots:
         QVERIFY(!again.isFullScreen());
     }
 
+    // Found by review: leaving full screen always called showNormal(), so a maximised window came
+    // back un-maximised after F11, F11.
+    void fullscreen_round_trip_keeps_maximized()
+    {
+        MainWindow w(nullptr, nullptr);
+        w.showMaximized();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(w.isMaximized());
+        w.setFullscreenMode(true);
+        QVERIFY(w.isFullScreen());
+        w.setFullscreenMode(false);
+        QVERIFY(!w.isFullScreen());
+        QVERIFY(w.isMaximized());
+
+        w.showNormal();   // and a normal window stays normal
+        w.setFullscreenMode(true);
+        w.setFullscreenMode(false);
+        QVERIFY(!w.isMaximized());
+        QVERIFY(!w.isFullScreen());
+    }
+
     void console_tab_not_closable()
     {
         QTemporaryDir dir;
