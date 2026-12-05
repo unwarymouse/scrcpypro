@@ -1119,6 +1119,36 @@ private slots:
         QVERIFY(win->isVisible());
     }
 
+    // Found by review: F11 puts every docked tab into full screen, and each one took the keyboard
+    // focus for its view, so the last tab in serial order, possibly a hidden one, got it: the keys
+    // typed at the visible device went to another device.
+    void fullscreen_of_a_background_tab_keeps_the_focus()
+    {
+        sp::AdbClient adb(QStringLiteral(TESTS_PYTHON), {kFakeAdb});
+        ScrcpySession a(&adb, kSerial, quietOptions(), kJar);
+        ScrcpySession b(&adb, kPixelSerial, quietOptions(), kJar);
+        sp::ui::MainWindow w(nullptr, nullptr);
+        auto* tabA = new SessionTab(&a, nullptr);
+        auto* tabB = new SessionTab(&b, nullptr);
+        w.addSessionTab(tabB, QStringLiteral("B"), QColor(Qt::red));
+        w.addSessionTab(tabA, QStringLiteral("A"), QColor(Qt::blue));   // current
+        w.show();
+        QVERIFY(QTest::qWaitForWindowActive(&w));
+        tabA->view()->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(tabA->view()));
+        QVERIFY(!tabB->isVisible());
+
+        tabA->setFullscreen(true);
+        tabB->setFullscreen(true);   // what NativeSessionManager::syncFullscreen does for every docked tab
+        QVERIFY(tabB->isFullscreen());
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(tabA->view()));
+
+        w.tabs()->setCurrentWidget(tabB);   // switching to it still gives its video the keyboard
+        tabB->setFullscreen(false);
+        tabB->setFullscreen(true);
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(tabB->view()));
+    }
+
     void shutdown_with_floating_window_stops_session()
     {
         QTemporaryDir dir;

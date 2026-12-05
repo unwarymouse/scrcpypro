@@ -401,7 +401,9 @@ void SessionTab::setFullscreen(bool on)
     m_fullscreen = on;
     m_toolbar->setVisible(!on);
     m_escape->setEnabled(on);
-    if (on)
+    // Only a tab on screen takes the keyboard: F11 sets every docked tab, and a hidden one taking
+    // the focus would send what the user types to its device instead of the visible one's.
+    if (on && m_view->isVisible())
         m_view->setFocus(Qt::OtherFocusReason);
     if (on && m_capture) {   // F11 and Escape go to the device now: say how to get out
         m_fullscreenHint->show();
