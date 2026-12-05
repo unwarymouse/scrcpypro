@@ -57,6 +57,7 @@ public:
 
 public slots:
     // Full screen + chrome hidden (see above); emits fullscreenToggled() when it changes. F11 toggles.
+    // Leaving it returns to a maximised window if the window was maximised before.
     void setFullscreenMode(bool on);
 
 signals:
@@ -89,6 +90,7 @@ private:
     QWidget* m_header = nullptr;
     QWidget* m_statusBar = nullptr;
     bool m_fullscreen = false;
+    bool m_wasMaximized = false;   // before full screen: restored when it ends
     QLabel* m_statusDot = nullptr;
     QLabel* m_statusLabel = nullptr;
     QLabel* m_barLabel = nullptr;

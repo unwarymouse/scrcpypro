@@ -7,6 +7,7 @@
 #include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
+#include "sp/ui/TrayController.h"
 #include "sp/ui/VideoView.h"
 #include "sp/ui/WirelessSwitcher.h"
 #include "sp/video/Recorder.h"
@@ -469,7 +470,7 @@ void NativeSessionManager::dock(const QString& serial)
     m_window->insertSessionTab(1, tab, e->title, tab->statusColor());
     tab->setFullscreen(m_window->isFullscreenMode());
     if (!m_window->isVisible() || m_window->isMinimized())
-        m_window->showNormal();   // hidden in the tray or minimised: the mirror must not vanish
+        showRestored(m_window);   // hidden in the tray or minimised: the mirror must not vanish
     m_window->raise();
     m_window->activateWindow();
     tab->view()->setFocus(Qt::OtherFocusReason);
