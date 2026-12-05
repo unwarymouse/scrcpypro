@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -583,6 +584,33 @@ private slots:
         w.setFullscreenMode(false);
         QVERIFY(!w.isMaximized());
         QVERIFY(!w.isFullScreen());
+    }
+
+    // Found by review: a Detect pass that lands while the Rename dialog is open may fold the
+    // endpoint-only record into the device's hardware record; the nickname then went to an id that
+    // no longer existed (lost), while the console said "Renamed".
+    void rename_lands_on_the_merged_record()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppController c(dir.path());
+        const QString epId = c.store()->remember(kPixelEndpoint).id;
+        QVERIFY(epId.startsWith(QLatin1String("ep:")));
+        QTimer::singleShot(0, &c, [&c] {
+            c.store()->remember(kPixelEndpoint, kPixelSerial);   // what Discovery does once it knows the hw serial
+            auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dlg);
+            dlg->setTextValue(QStringLiteral("Desk phone"));
+            dlg->accept();
+        });
+        c.renameDevice(epId);
+        QVERIFY(!c.store()->byId(epId).has_value());
+        const std::optional<sp::DeviceRecord> merged = c.store()->byId(kPixelSerial);
+        QVERIFY(merged.has_value());
+        QCOMPARE(merged->nickname, QStringLiteral("Desk phone"));
+        sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
+        QVERIFY(saved.load());
+        QCOMPARE(saved.byId(kPixelSerial)->nickname, QStringLiteral("Desk phone"));
     }
 
     void console_tab_not_closable()
