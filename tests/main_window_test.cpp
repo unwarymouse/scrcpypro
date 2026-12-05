@@ -470,6 +470,46 @@ private slots:
         QVERIFY(!detected.wait(1500));                           // and only one more
     }
 
+    // The device menu's "Switch USB → Wi-Fi" and a Force Wireless connect both run `adb tcpip` +
+    // `adb connect`: never both at once for one device (the second restart of adbd breaks the
+    // first one's connect).
+    void wifi_switch_runs_once_per_device()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString adbLog = dir.filePath(QStringLiteral("adb.log"));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "usb");
+        auto unset = qScopeGuard([] {
+            qunsetenv("FAKE_ADB_LOG");
+            qunsetenv("FAKE_ADB_SCENARIO");
+        });
+        Rig rig(dir.filePath(QStringLiteral("config")));
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(c.window()->sidebar()->forceWireless());   // the default
+        QVERIFY(rig.startAndDetect());
+        QVERIFY(QFile::remove(adbLog));
+
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("tcpip"));
+        c.connectTo(kPixelSerial, false);   // Force Wireless would switch it a second time
+        QVERIFY2(consoleText(c).contains(QStringLiteral("%1 is switching to Wi-Fi").arg(kPixelSerial)), qPrintable(consoleText(c)));
+        QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("%1 is now reachable as %2.").arg(kPixelSerial, kPixelEndpoint)),
+                                  qPrintable(consoleText(c)), 15000);
+        QCOMPARE(c.sessionCount(), 0);
+        QFile f(adbLog);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString lines = QString::fromUtf8(f.readAll());
+        QCOMPARE(lines.count(QStringLiteral("tcpip 5555")), 1);
+
+        // The other way round: a Force Wireless connect is switching, the menu waits for it.
+        c.connectTo(kPixelSerial, false);
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("tcpip"));
+        QVERIFY2(consoleText(c).contains(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(kPixelSerial)),
+                 qPrintable(consoleText(c)));
+        QCOMPARE(consoleText(c).count(QStringLiteral("Switching %1 to Wi-Fi").arg(kPixelSerial)), 1);
+    }
+
     // One device online over USB and Wi-Fi that nobody remembers yet (e.g. right after the device
     // menu's "Switch USB → Wi-Fi") is one row, like a remembered one, keyed by its Wi-Fi serial.
     void unremembered_device_on_two_transports_is_one_row()

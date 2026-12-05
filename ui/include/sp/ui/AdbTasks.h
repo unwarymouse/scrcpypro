@@ -40,6 +40,7 @@ public:
     // USB -> Wi-Fi with a WirelessSwitcher (`adb tcpip 5555` runs even when the address cannot be
     // read), then detectRequested().
     void switchToTcpip(const QString& usbSerial);
+    bool isSwitching(const QString& usbSerial) const;   // a switchToTcpip() of this device is running
 
 signals:
     void log(const QString& line);

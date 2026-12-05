@@ -165,4 +165,9 @@ void AdbTasks::switchToTcpip(const QString& usbSerial)
     });
 }
 
+bool AdbTasks::isSwitching(const QString& usbSerial) const
+{
+    return m_switcher->isSwitching(usbSerial);
+}
+
 } // namespace sp::ui

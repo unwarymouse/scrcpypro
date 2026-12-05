@@ -653,6 +653,10 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
         log(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(serial));
         return;
     }
+    if (m_adbTasks->isSwitching(serial)) {   // the device menu's "Switch USB → Wi-Fi" is running
+        log(QStringLiteral("%1 is switching to Wi-Fi (adb tcpip); connect once it is done.").arg(serial));
+        return;
+    }
     if (!external) {
         connectNative(idOrEndpoint, serial);
         return;
@@ -915,6 +919,10 @@ void AppController::switchToTcpip(const QString& serial)
         return;
     if (SessionOptions::isWirelessSerial(target)) {
         log(QStringLiteral("%1 is already connected over Wi-Fi.").arg(target));
+        return;
+    }
+    if (m_native->isSwitching(target)) {   // a Force Wireless connect runs the same steps
+        log(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(target));
         return;
     }
     m_adbTasks->switchToTcpip(target);
