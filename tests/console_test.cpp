@@ -502,20 +502,24 @@ private slots:
         QMainWindow win;
         win.showMaximized();
         QVERIFY(QTest::qWaitForWindowExposed(&win));
+        // On X11 the window manager applies the state, later; xvfb without one never maximises.
+        if (!QTest::qWaitFor([&] { return win.isMaximized(); }, 2000))
+            QSKIP("this platform's window manager does not maximise windows");
         win.setWindowState(win.windowState() | Qt::WindowMinimized);   // minimised, then hidden in the tray
         win.hide();
         sp::ui::showRestored(&win);
         QVERIFY(win.isVisible());
-        QVERIFY(!win.isMinimized());
-        QVERIFY(win.isMaximized());
+        QTRY_VERIFY(!win.isMinimized());
+        QTRY_VERIFY(win.isMaximized());
 
         win.showFullScreen();
+        QTRY_VERIFY(win.isFullScreen());
         win.setWindowState(win.windowState() | Qt::WindowMinimized);
         win.hide();
         sp::ui::showRestored(&win);
         QVERIFY(win.isVisible());
-        QVERIFY(!win.isMinimized());
-        QVERIFY(win.isFullScreen());
+        QTRY_VERIFY(!win.isMinimized());
+        QTRY_VERIFY(win.isFullScreen());
     }
 
     void tray_minimize_hides_window()
