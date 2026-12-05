@@ -654,6 +654,12 @@ private slots:
         QCOMPARE(actionSpy.last().at(0).toString(), QStringLiteral("usb"));
         QCOMPARE(actionSpy.last().at(1).toString(), QStringLiteral("tcpip"));
 
+        // The switch runs `adb -s <usb serial> tcpip`: an offline device has no USB transport.
+        s.setDevices({dev("a", "192.168.1.20:5555"), dev("usb", "R5CT1234ABC", false)});
+        std::unique_ptr<QMenu> offlineMenu(s.createDeviceMenu(QStringLiteral("usb")));
+        QVERIFY(!find(offlineMenu.get(), "tcpip")->isEnabled());
+        s.setDevices({dev("a", "192.168.1.20:5555"), dev("usb", "R5CT1234ABC")});
+
         // "Disconnect" is live only while the device has a session.
         QVERIFY(!find(usbMenu.get(), "disconnect")->isEnabled());
         sp::ui::SidebarDevice live = dev("a", "192.168.1.20:5555");

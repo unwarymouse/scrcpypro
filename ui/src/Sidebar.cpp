@@ -368,7 +368,7 @@ QMenu* Sidebar::createDeviceMenu(const QString& id, QWidget* parent)
     menu->addSeparator();
     add(QStringLiteral("Take Screenshot…"), "screenshot");
     add(QStringLiteral("Copy 'adb connect' command"), "copyConnect", wireless);
-    add(QStringLiteral("Switch USB → Wi-Fi (adb tcpip)"), "tcpip", d && !wireless);
+    add(QStringLiteral("Switch USB → Wi-Fi (adb tcpip)"), "tcpip", d && d->online && !wireless);   // needs the USB transport
     menu->addSeparator();
     add(QStringLiteral("Disconnect ADB"), "disconnectAdb");
     add(QStringLiteral("Forget device"), "forget");
