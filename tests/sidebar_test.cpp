@@ -529,6 +529,15 @@ private slots:
         QCOMPARE(ipEdit(s)->text(), QStringLiteral("192.168.1.21"));
         QVERIFY(!child<QLabel>(s, "emptyLabel")->isVisibleTo(&s));
 
+        // The selected device comes back under another id (an "ep:" record merged into its hardware
+        // serial's, or a device remembered on connect): it stays selected, not the first row.
+        clickRow(row(s, "d"));
+        s.setDevices({dev("b", "192.168.1.21:5555"), dev("HW-D", "192.168.1.23:5555")});
+        QCOMPARE(s.selectedId(), QStringLiteral("HW-D"));
+        QVERIFY(row(s, "HW-D")->isSelected());
+        QVERIFY(!row(s, "b")->isSelected());
+        QCOMPARE(ipEdit(s)->text(), QStringLiteral("192.168.1.23"));
+
         // Scanning disables Detect.
         auto* detect = child<QPushButton>(s, "detectButton");
         QVERIFY(detect->isEnabled());
@@ -644,6 +653,12 @@ private slots:
         find(usbMenu.get(), "tcpip")->trigger();
         QCOMPARE(actionSpy.last().at(0).toString(), QStringLiteral("usb"));
         QCOMPARE(actionSpy.last().at(1).toString(), QStringLiteral("tcpip"));
+
+        // The switch runs `adb -s <usb serial> tcpip`: an offline device has no USB transport.
+        s.setDevices({dev("a", "192.168.1.20:5555"), dev("usb", "R5CT1234ABC", false)});
+        std::unique_ptr<QMenu> offlineMenu(s.createDeviceMenu(QStringLiteral("usb")));
+        QVERIFY(!find(offlineMenu.get(), "tcpip")->isEnabled());
+        s.setDevices({dev("a", "192.168.1.20:5555"), dev("usb", "R5CT1234ABC")});
 
         // "Disconnect" is live only while the device has a session.
         QVERIFY(!find(usbMenu.get(), "disconnect")->isEnabled());

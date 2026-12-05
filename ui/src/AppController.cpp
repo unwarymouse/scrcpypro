@@ -93,7 +93,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     m_devices = std::make_unique<DeviceDirectory>(m_store.get());
     m_adbTasks = std::make_unique<AdbTasks>([this] { return adb(); }, this);   // a child too: findChildren reaches its processes
     connect(m_adbTasks.get(), &AdbTasks::log, this, [this](const QString& line) { log(line); });
-    connect(m_adbTasks.get(), &AdbTasks::detectRequested, this, &AppController::detect);
+    connect(m_adbTasks.get(), &AdbTasks::detectRequested, this, &AppController::requestDetect);
     m_external = std::make_unique<ExternalSessionManager>([this] {
         return ExternalSessionManager::Environment{adb(), scrcpyPath(), paths::absoluteProgram(adb()->program()),
                                                    m_settings->forceWirelessAdb};
@@ -389,7 +389,10 @@ void AppController::openSettings()
     auto* dialog = new SettingsDialog(m_settings.get(), m_fonts.get(), m_window.get());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &SettingsDialog::previewChanged, this,
-            [this](const Settings& candidate) { m_window->console()->applyLogStyle(candidate); });
+            [this](const Settings& candidate) {
+                m_window->console()->applyLogStyle(candidate);
+                m_window->setTitleColor(candidate.uiFontColor);
+            });
     m_settingsDialog = dialog;
     dialog->show();
 }
@@ -398,6 +401,7 @@ void AppController::applySettings()
 {
     m_fonts->apply(*m_settings);
     m_window->console()->applyLogStyle(*m_settings);
+    m_window->setTitleColor(m_settings->uiFontColor);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
     m_native->setScreenshotDir(m_settings->screenshotDir);
     m_native->setRecordDir(recordDir());
@@ -437,10 +441,7 @@ void AppController::onPaired(const QString& endpoint)
         log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
     Toast::show(QStringLiteral("Paired"), QStringLiteral("%1 is paired and connected").arg(endpoint));
     rebuildRows();   // the row shows now even if a Detect pass is already running
-    if (discovery()->isRunning())
-        m_detectAgain = true;   // that pass took its endpoint list before this one was remembered
-    else
-        detect();
+    requestDetect();   // a running pass took its endpoint list before this one was remembered
 }
 
 // ── detect / rows ────────────────────────────────────────────────────────────
@@ -453,6 +454,14 @@ void AppController::detect()
     if (sessionCount() == 0)
         m_window->setStatus(QStringLiteral("scanning…"), QColor(theme::kAccent));
     discovery()->run();
+}
+
+void AppController::requestDetect()
+{
+    if (discovery()->isRunning())
+        m_detectAgain = true;   // that pass listed the devices before whatever asked for this one
+    else
+        detect();
 }
 
 void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, const QStringList& unreachable)
@@ -642,6 +651,10 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
     }
     if (m_native->isSwitching(serial)) {   // a Force Wireless switch of this device is running
         log(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(serial));
+        return;
+    }
+    if (m_adbTasks->isSwitching(serial)) {   // the device menu's "Switch USB → Wi-Fi" is running
+        log(QStringLiteral("%1 is switching to Wi-Fi (adb tcpip); connect once it is done.").arg(serial));
         return;
     }
     if (!external) {
@@ -906,6 +919,10 @@ void AppController::switchToTcpip(const QString& serial)
         return;
     if (SessionOptions::isWirelessSerial(target)) {
         log(QStringLiteral("%1 is already connected over Wi-Fi.").arg(target));
+        return;
+    }
+    if (m_native->isSwitching(target)) {   // a Force Wireless connect runs the same steps
+        log(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(target));
         return;
     }
     m_adbTasks->switchToTcpip(target);

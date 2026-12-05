@@ -434,8 +434,12 @@ void NativeSessionManager::detach(const QString& serial)
     if (!e || !e->tab || e->floating)
         return;
     SessionTab* tab = e->tab;
+    // Its own window starts windowed. Floating first: the tab's full screen only mirrors the main
+    // window's (a detach in full screen is of a background tab, from the Console's tab bar), so
+    // the main window and the other tabs stay as they are.
+    tab->setFloating(true);
     if (tab->isFullscreen())
-        tab->setFullscreen(false);   // the main window leaves full screen with it
+        tab->setFullscreen(false);
     const bool shown = tab->isVisible();
     const QPoint at = tab->mapToGlobal(QPoint(0, 0));
     QTabWidget* tabs = m_window->tabs();
@@ -444,7 +448,6 @@ void NativeSessionManager::detach(const QString& serial)
         tabs->removeTab(index);   // the page only; the widget moves on
     auto* window = new FloatingSessionWindow(tab);   // reparents it: same tab, view and session
     e->floating = window;
-    tab->setFloating(true);
     connect(window, &FloatingSessionWindow::dockRequested, this, [this, serial] { dock(serial); });
     // Where the video was, kept on that screen.
     const QPoint topLeft = shown ? at : m_window->frameGeometry().topLeft() + QPoint(40, 40);

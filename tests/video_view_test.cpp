@@ -432,6 +432,31 @@ private slots:
         QCOMPARE(spy.at(0).at(3).toFloat(), 1.0f);
     }
 
+    // Qt's horizontal deltas are positive for a wheel moved to the LEFT (QWheelEvent::inverted()
+    // docs; Windows flips WM_MOUSEHWHEEL, xcb maps button 6 = left to +120), while Android's
+    // AXIS_HSCROLL and scrcpy's hscroll are positive to the right: the sign must flip.
+    void horizontal_wheel_is_positive_to_the_right()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::scroll);
+        const QPointF at(200, 200);
+        const QPointF global(m_view->mapToGlobal(QPoint(200, 200)));
+        QWheelEvent left(at, global, QPoint(), QPoint(120, 0), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(m_view.get(), &left);
+        QWheelEvent right(at, global, QPoint(), QPoint(-120, 0), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(m_view.get(), &right);
+        // A touchpad's pixel deltas follow the same convention.
+        QWheelEvent swipe(at, global, QPoint(-60, 0), QPoint(-120, 0), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                          false);
+        QApplication::sendEvent(m_view.get(), &swipe);
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(spy.at(0).at(2).toFloat(), -1.0f);
+        QCOMPARE(spy.at(0).at(3).toFloat(), 0.0f);
+        QCOMPARE(spy.at(1).at(2).toFloat(), 1.0f);
+        QCOMPARE(spy.at(2).at(2).toFloat(), 1.0f);
+    }
+
     void ctrl_click_adds_virtual_finger()
     {
         showView();
@@ -577,6 +602,31 @@ private slots:
         sendMouse(m_view.get(), QEvent::MouseMove, QPoint(240, 260), Qt::NoButton, Qt::LeftButton);
         QTest::mouseRelease(m_view.get(), Qt::LeftButton, Qt::NoModifier, QPoint(240, 260));
         QCOMPARE(touch.count(), 3);   // the gesture is over
+    }
+
+    // Found in the bug sweep: focus loss lifted the finger and the keys but not a held right /
+    // middle / X1 button, so Alt+Tab with the right button down left BACK pressed on the device
+    // (the physical release goes to the other window).
+    void focus_out_releases_held_system_buttons()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy back(m_view.get(), &VideoView::backOrScreenOn);
+        QSignalSpy home(m_view.get(), &VideoView::homeKey);
+        QTest::mousePress(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));
+        QTest::mousePress(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 1);
+        QCOMPARE(home.count(), 1);
+        QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+        QApplication::sendEvent(m_view.get(), &out);
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(back.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QCOMPARE(home.count(), 2);
+        QCOMPARE(home.at(1).at(0).value<KeyAction>(), KeyAction::Up);
+        QTest::mouseRelease(m_view.get(), Qt::RightButton, Qt::NoModifier, QPoint(200, 200));   // late: nothing more
+        QTest::mouseRelease(m_view.get(), Qt::MiddleButton, Qt::NoModifier, QPoint(200, 200));
+        QCOMPARE(back.count(), 2);
+        QCOMPARE(home.count(), 2);
     }
 
     void key_a_emits_keycode_down_up()

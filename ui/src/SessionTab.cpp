@@ -147,6 +147,10 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
     m_retryButton->setObjectName(QStringLiteral("retryButton"));
     m_closeButton = new QPushButton(QStringLiteral("Close"), m_overlay);
     m_closeButton->setObjectName(QStringLiteral("overlayCloseButton"));
+    // Like the toolbar's: the view keeps the keyboard. A focused Retry would lose the focus to
+    // the next widget of the window when the overlay hides, away from the restarted mirror.
+    m_retryButton->setFocusPolicy(Qt::NoFocus);
+    m_closeButton->setFocusPolicy(Qt::NoFocus);
     buttons->addWidget(m_retryButton);
     buttons->addWidget(m_closeButton);
     buttons->addStretch(1);

@@ -261,6 +261,23 @@ private slots:
         QCOMPARE(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false), expected);
     }
 
+    // scrcpy refuses to start (cli.c: "Cannot request to ... if control is disabled") when --no-control
+    // comes with --turn-screen-off, --stay-awake, --show-touches or --power-off-on-close.
+    void cli_view_only_drops_control_dependent_flags()
+    {
+        SessionOptions o;   // defaults: stayAwake, showTouches, turnScreenOff on
+        o.viewOnly = true;
+        o.powerOffOnClose = true;
+        const QStringList args = o.toScrcpyCliArgs(QStringLiteral("ABC123"), false);
+        QVERIFY(args.contains(QStringLiteral("--no-control")));
+        for (const char* flag : {"--turn-screen-off", "--stay-awake", "--show-touches", "--power-off-on-close"})
+            QVERIFY2(!args.contains(QLatin1String(flag)), flag);
+        o.viewOnly = false;
+        const QStringList controlled = o.toScrcpyCliArgs(QStringLiteral("ABC123"), false);
+        for (const char* flag : {"--turn-screen-off", "--stay-awake", "--show-touches", "--power-off-on-close"})
+            QVERIFY2(controlled.contains(QLatin1String(flag)), flag);
+    }
+
     void cli_video_codec()
     {
         SessionOptions o;
