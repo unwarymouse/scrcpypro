@@ -1,12 +1,15 @@
 #include "sp/net/Socket.h"
 #include "sp/protocol/Constants.h"
 #include "sp/protocol/ControlMessage.h"
+#include "sp/protocol/DeviceMessage.h"
 #include "sp/protocol/FrameHeader.h"
+#include "sp/session/DeviceMessageReader.h"
 #include "sp/video/VideoStreamReader.h"
 
 #include <QDeadlineTimer>
 #include <QFile>
 #include <QProcess>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtEndian>
@@ -14,6 +17,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <thread>
 
 using namespace sp;
 
@@ -179,6 +184,7 @@ private slots:
     void invalid_packet_size_data();
     void invalid_packet_size();
     void fake_server_control_channel();
+    void device_reader_largest_clipboard_then_more();
 };
 
 void StreamReaderTest::streams_fixture_then_stop()
@@ -386,6 +392,62 @@ void StreamReaderTest::fake_server_control_channel()
     video.close();  // the server exits once the video peer is gone, control still open
     QVERIFY(server.exitsCleanly(5000));
     QCOMPARE(control.recvSome(&extra, 1, 2000), 0);  // ...and closes the control socket too: EOF
+}
+
+// The largest clipboard the protocol allows (256 KiB with its header) followed at once by more
+// messages: the stock client never reads past its 256 KiB buffer, so neither may the X reader.
+// Reading a whole 64 KiB chunk there overflowed the parser and ended device messages for good.
+void StreamReaderTest::device_reader_largest_clipboard_then_more()
+{
+    QTcpServer probe;
+    QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+    const quint16 port = probe.serverPort();
+    probe.close();
+    net::Socket listener;
+    QVERIFY(listener.listen(QStringLiteral("127.0.0.1"), port, 1));
+    net::Socket client;
+    QVERIFY(client.connect(QStringLiteral("127.0.0.1"), port, 2000));
+    std::optional<net::Socket> device = listener.accept(2000);
+    QVERIFY(device.has_value());
+
+    const QByteArray ack1 = QByteArray::fromHex("010000000000000001");
+    const qsizetype textLen = proto::DeviceMessageParser::kMaxBuffered - 5;
+    QByteArray clip(5, Qt::Uninitialized);
+    clip[0] = char(proto::DeviceMsgType::Clipboard);
+    qToBigEndian(quint32(textLen), reinterpret_cast<uchar*>(clip.data()) + 1);
+    clip += QByteArray(textLen, 'x');
+    const QByteArray ack2 = QByteArray::fromHex("010000000000000002");
+    const QByteArray stream = ack1 + clip + ack2;
+    std::thread sender([&] { device->sendAll(stream.constData(), int(stream.size())); });
+
+    QThread thread;
+    auto* reader = new DeviceMessageReader(&client);
+    reader->moveToThread(&thread);
+    QObject context;
+    QList<quint64> acks;
+    qsizetype clipLen = -1;
+    bool done = false, error = false;
+    QObject::connect(&thread, &QThread::started, reader, &DeviceMessageReader::run);
+    QObject::connect(reader, &DeviceMessageReader::finished, &thread, &QThread::quit);
+    QObject::connect(reader, &DeviceMessageReader::ackClipboard, &context, [&](quint64 seq) { acks.append(seq); });
+    QObject::connect(reader, &DeviceMessageReader::clipboard, &context, [&](const QString& text) { clipLen = text.size(); });
+    QObject::connect(reader, &DeviceMessageReader::finished, &context, [&](bool e) {
+        done = true;
+        error = e;
+    });
+    thread.start();
+
+    sender.join();
+    QTRY_COMPARE_WITH_TIMEOUT(acks.size(), 2, 5000);
+    QCOMPARE(acks, (QList<quint64>{1, 2}));
+    QCOMPARE(clipLen, textLen);
+    QVERIFY(!done);   // still reading: the stream was valid
+
+    device->close();   // EOF from the device: an ordinary end
+    QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+    QCOMPARE(error, false);
+    QVERIFY(thread.wait(2000));
+    delete reader;
 }
 
 QTEST_GUILESS_MAIN(StreamReaderTest)

@@ -81,4 +81,9 @@ bool DeviceMessageParser::failed() const
     return m_failed;
 }
 
+qsizetype DeviceMessageParser::buffered() const
+{
+    return m_buffer.size();
+}
+
 } // namespace sp::proto
