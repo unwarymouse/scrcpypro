@@ -957,6 +957,45 @@ private slots:
         QCOMPARE(tab->session()->state(), State::Streaming);
     }
 
+    // Found in the bug sweep: in full screen the tab bar shows only on the Console, so a detach
+    // there is always of a background tab. Its full screen (that of every docked tab) ending took
+    // the main window, and every other docked tab, out of full screen with it.
+    void detach_keeps_the_main_window_full_screen()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+
+        w->setFullscreenMode(true);
+        QVERIFY(tab->isFullscreen());
+        rig.tabs()->setCurrentIndex(0);   // the Console: the tab bar is back
+        QTabBar* bar = rig.tabs()->tabBar();
+        QVERIFY(bar->isVisible());
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, bar->tabRect(1).center());
+        QTRY_COMPARE(rig.tabs()->count(), 1);
+        QPointer<FloatingSessionWindow> win(floatingOf(tab));
+        QVERIFY(win);
+        QVERIFY(w->isFullscreenMode());
+        QVERIFY(w->isFullScreen());
+        QVERIFY(!tab->isFullscreen());   // its own window is not in full screen
+        QVERIFY(!win->isFullScreen());
+        QVERIFY(child<QWidget>(tab, "sessionToolbar")->isVisible());
+
+        QVERIFY(!win->close());   // back into the full-screen main window: full screen again
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(tab));
+        QVERIFY(w->isFullscreenMode());
+        QVERIFY(tab->isFullscreen());
+        QTRY_VERIFY(win.isNull());
+        QCOMPARE(tab->session()->state(), State::Streaming);
+    }
+
     void detach_survives_video_frames()
     {
         // 20 fps: the fixture's 85 packets last about 4 s, enough for both halves.
