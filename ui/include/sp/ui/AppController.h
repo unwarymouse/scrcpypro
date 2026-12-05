@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace sp {
 class AdbClient;
@@ -123,6 +124,9 @@ private:
     void openSettings();
     void onPaired(const QString& endpoint);
     void applyDeviceOptions(const QString& id, const DeviceRecord& edited);
+    // A remembered device as it is now (by id, else by one of its endpoints): a Detect pass may have
+    // merged it into its hardware-serial record while a dialog was open. nullopt = forgotten.
+    std::optional<DeviceRecord> currentRecord(const QString& id, const QStringList& endpoints) const;
     void autoMirrorOnStartup();
     void applySettings();
 

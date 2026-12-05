@@ -112,6 +112,7 @@ signals:
     void statsToggled(bool on);   // the user clicked the Stats toggle (the app remembers it)
     void detachRequested();       // the Detach button while docked
     void dockRequested();         // the same button while floating
+    void recordingStoppedByUser();   // the Record button stopped a recording (not a failure or session end)
 
 private:
     QWidget* buildToolbar(Fonts* fonts);

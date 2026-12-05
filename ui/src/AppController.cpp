@@ -586,11 +586,17 @@ void AppController::openDeviceOptions(const QString& id)
 
 // The dialog's fields go onto the record as it is now: a Detect pass may have refreshed it (endpoints,
 // last seen) or merged it into its hardware-serial record while the dialog was open.
-void AppController::applyDeviceOptions(const QString& id, const DeviceRecord& edited)
+std::optional<DeviceRecord> AppController::currentRecord(const QString& id, const QStringList& endpoints) const
 {
     std::optional<DeviceRecord> current = m_store->byId(id);
-    for (qsizetype i = 0; !current && i < edited.endpoints.size(); ++i)
-        current = m_store->byEndpoint(edited.endpoints.at(i));
+    for (qsizetype i = 0; !current && i < endpoints.size(); ++i)
+        current = m_store->byEndpoint(endpoints.at(i));
+    return current;
+}
+
+void AppController::applyDeviceOptions(const QString& id, const DeviceRecord& edited)
+{
+    std::optional<DeviceRecord> current = currentRecord(id, edited.endpoints);
     if (!current) {
         log(QStringLiteral("%1 was forgotten while its options were open; nothing saved.").arg(edited.displayName()));
         return;
@@ -623,6 +629,11 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
     if (!external && m_native->has(existing) && m_native->session(existing)->state() == ScrcpySession::State::Stopped) {
         log(QStringLiteral("Retrying %1…").arg(existing));   // its tab shows an error: start it again
         m_native->retry(existing);
+        return;
+    }
+    if (external && m_native->has(existing) && m_native->session(existing)->state() == ScrcpySession::State::Stopped) {
+        log(QStringLiteral("%1 still has an ended in-app tab; close that tab first to open an external window.")
+                .arg(existing));
         return;
     }
     if (!existing.isEmpty()) {
@@ -863,10 +874,16 @@ void AppController::renameDevice(const QString& id)
                                                r->nickname, &ok).trimmed();
     if (!ok)
         return;
-    m_store->rename(r->id, name);
+    // The record as it is now: a Detect pass may have merged it while the dialog was open.
+    const std::optional<DeviceRecord> current = currentRecord(r->id, r->endpoints);
+    if (!current) {
+        log(QStringLiteral("%1 was forgotten while the Rename dialog was open; nothing saved.").arg(r->displayName()));
+        return;
+    }
+    m_store->rename(current->id, name);
     m_store->save();
-    log(name.isEmpty() ? QStringLiteral("Cleared the nickname of %1.").arg(r->id)
-                       : QStringLiteral("Renamed %1 → %2").arg(r->displayName(), name));
+    log(name.isEmpty() ? QStringLiteral("Cleared the nickname of %1.").arg(current->id)
+                       : QStringLiteral("Renamed %1 → %2").arg(current->displayName(), name));
     rebuildRows();
 }
 

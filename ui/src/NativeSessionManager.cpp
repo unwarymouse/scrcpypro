@@ -7,6 +7,7 @@
 #include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
+#include "sp/ui/TrayController.h"
 #include "sp/ui/VideoView.h"
 #include "sp/ui/WirelessSwitcher.h"
 #include "sp/video/Recorder.h"
@@ -220,6 +221,10 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
             m_window->setFullscreenMode(on);
     });
     connect(tab, &SessionTab::detachRequested, this, [this, serial] { detach(serial); });
+    connect(tab, &SessionTab::recordingStoppedByUser, this, [this, serial] {
+        if (Entry* e = entry(serial))
+            e->recordPending = false;   // a Retry after a failed first deploy must not start it again
+    });
     connect(tab, &SessionTab::statusChanged, this, [this, tab](const QString& text, const QColor& dot) {
         m_window->setSessionTabDot(tab, dot);
         if (m_window->tabs()->currentWidget() == tab)   // the status bar shows the current tab only
@@ -469,7 +474,7 @@ void NativeSessionManager::dock(const QString& serial)
     m_window->insertSessionTab(1, tab, e->title, tab->statusColor());
     tab->setFullscreen(m_window->isFullscreenMode());
     if (!m_window->isVisible() || m_window->isMinimized())
-        m_window->showNormal();   // hidden in the tray or minimised: the mirror must not vanish
+        showRestored(m_window);   // hidden in the tray or minimised: the mirror must not vanish
     m_window->raise();
     m_window->activateWindow();
     tab->view()->setFocus(Qt::OtherFocusReason);

@@ -657,6 +657,33 @@ private slots:
             QVERIFY(t.isNull());
     }
 
+    // The destructor wakes the audio thread too: a server that keeps the audio socket open after
+    // the video one closed (until it is killed) must not stall the join or leak the pipeline.
+    void destroy_with_audio_joins_the_audio_thread()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--audio raw --audio-linger 8");
+        SessionOptions options;
+        options.audio = true;
+        options.audioRaw = true;
+        Harness h(options, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QList<QPointer<QThread>> watched;
+        for (QThread* t : h.threads())
+            watched << QPointer<QThread>(t);
+        QCOMPARE(h.threadNames(), (QStringList{QStringLiteral("A"), QStringLiteral("C"), QStringLiteral("D"),
+                                               QStringLiteral("R"), QStringLiteral("X")}));
+        QElapsedTimer timer;
+        timer.start();
+        h.session.reset();
+        const qint64 elapsed = timer.elapsed();
+        QVERIFY2(!h.trace().contains(QStringLiteral("stuck")), qPrintable(h.trace()));
+        // Joining is immediate; the rest is the deployer giving the server its 1 s grace period.
+        QVERIFY2(elapsed < ScrcpySession::kJoinTimeoutMs, qPrintable(QString::number(elapsed)));
+        for (const QPointer<QThread>& t : watched)
+            QVERIFY(t.isNull());   // joined and deleted, not leaked
+    }
+
     // A stateChanged() receiver that calls stop() synchronously must still end in Stopped with
     // every thread joined (re-entrancy in deploy/onConnected/scheduleReconnect/onFrameWake).
     void stop_from_state_change_receiver_data()

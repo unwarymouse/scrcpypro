@@ -126,8 +126,8 @@ try {
 } finally {
     $env:PATH = $savedPath
 }
-$reported = (Get-Content -LiteralPath $out -Raw).Trim()
-Remove-Item -LiteralPath $out
+$reported = "$(Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue)".Trim()   # empty output: no exception
+Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
 if ($reported -ne $version) { Fail "self-test printed '$reported', expected '$version'" }
 
 # The same for sound: the bundle must open this PC's audio output (a PC without one passes too).
@@ -137,12 +137,12 @@ try {
     $p = Start-Process -FilePath $exe -ArgumentList '--audio-test' -RedirectStandardOutput $out -NoNewWindow -PassThru
     $null = $p.Handle
     if (-not $p.WaitForExit(30000)) { $p.Kill(); Fail 'audio-test did not exit within 30 s' }
-    $audio = (Get-Content -LiteralPath $out -Raw).Trim()
+    $audio = "$(Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue)".Trim()   # a crash may print nothing
     if ($p.ExitCode -ne 0) { Fail "audio-test exit code $($p.ExitCode): $audio" }
 } finally {
     $env:PATH = $savedPath
 }
-Remove-Item -LiteralPath $out
+Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
 Write-Host "   $audio"
 
 Write-Host "== zip -> $zip"

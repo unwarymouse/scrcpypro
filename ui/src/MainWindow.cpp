@@ -250,10 +250,14 @@ void MainWindow::setFullscreenMode(bool on)
     if (on == m_fullscreen)
         return;
     m_fullscreen = on;
-    if (on)
+    if (on) {
+        m_wasMaximized = isMaximized();   // showFullScreen() drops the maximised state
         showFullScreen();
-    else
+    } else if (m_wasMaximized) {
+        showMaximized();
+    } else {
         showNormal();
+    }
     updateChrome();
     emit fullscreenToggled();
 }
