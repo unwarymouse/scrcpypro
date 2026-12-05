@@ -1330,6 +1330,37 @@ private slots:
         }
     }
 
+    // Found in the bug sweep: Retry took the keyboard focus from the video; once the session
+    // streamed again its overlay hid, Qt moved the focus on to the next widget of the window (out
+    // of the tab), and what the user typed next went there instead of to the device.
+    void retry_leaves_the_keyboard_with_the_video()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "pushfail");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        QVERIFY(rig.startAndDetect());
+        sp::ui::MainWindow* w = rig.controller->window();
+        rig.controller->connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        sp::ui::VideoView* view = tab->view();
+        view->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+
+        qputenv("FAKE_ADB_SCENARIO", "noreverse");   // the next deploy works
+        auto* retry = child<QPushButton>(tab, "retryButton");
+        QVERIFY(retry && retry->isVisible());
+        QTest::mouseClick(retry, Qt::LeftButton);
+        QTRY_VERIFY2_WITH_TIMEOUT(tab->session()->state() == State::Streaming, qPrintable(rig.console()), 8000);
+        QVERIFY(!retry->isVisible());
+        // The window's focus widget: the offscreen QPA activates the "Connected" Toast meanwhile.
+        QCOMPARE(w->focusWidget(), static_cast<QWidget*>(view));
+    }
+
     // A failed first deploy ends the connect-time recording; Retry must start it again, not refuse
     // it because the session is Stopped.
     void retry_after_failed_deploy_records_again()
