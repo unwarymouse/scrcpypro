@@ -3,6 +3,7 @@
 #include "sp/adb/AdbClient.h"
 #include "sp/ui/AppController.h"
 #include "sp/ui/ConsoleWidget.h"
+#include "sp/ui/DeviceDirectory.h"
 #include "sp/ui/DeviceRow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/Sidebar.h"
@@ -466,6 +467,44 @@ private slots:
         QCOMPARE(detected.size(), 0);   // the pass is still running
         QTRY_COMPARE_WITH_TIMEOUT(detected.size(), 2, 20000);   // that pass, then the requested one
         QVERIFY(!detected.wait(1500));                           // and only one more
+    }
+
+    // One device online over USB and Wi-Fi that nobody remembers yet (e.g. right after the device
+    // menu's "Switch USB → Wi-Fi") is one row, like a remembered one, keyed by its Wi-Fi serial.
+    void unremembered_device_on_two_transports_is_one_row()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        sp::ui::DeviceDirectory directory(&store);
+        const auto online = [](const QString& serial, const QString& hw, const QString& model) {
+            sp::DiscoveredDevice d;
+            d.entry.serial = serial;
+            d.entry.state = QStringLiteral("device");
+            d.hwSerial = hw;
+            d.model = model;
+            return d;
+        };
+        directory.setOnline({online(kPixelSerial, kPixelSerial, QStringLiteral("Pixel 8 Pro")),
+                             online(QStringLiteral("37011FDJH000A7"), QStringLiteral("37011FDJH000A7"), QStringLiteral("Pixel 7")),
+                             online(kPixelEndpoint, kPixelSerial, QStringLiteral("Pixel 8 Pro"))},
+                            {});
+        QStringList looked;
+        const QList<sp::ui::SidebarDevice> rows = directory.rows([&looked](const QString& serial, bool* connected, QColor*) {
+            looked << serial;
+            if (serial != kPixelSerial)
+                return false;
+            *connected = true;   // a session runs over USB
+            return true;
+        });
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).id, kPixelEndpoint);
+        QCOMPARE(rows.at(0).serialOrEndpoint, kPixelEndpoint);
+        QCOMPARE(rows.at(0).title, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(rows.at(0).subtitle.startsWith(kPixelEndpoint));
+        QVERIFY2(rows.at(0).connected, qPrintable(looked.join(QLatin1Char(' '))));   // its USB session counts
+        QCOMPARE(rows.at(1).id, QStringLiteral("37011FDJH000A7"));
+        QVERIFY(!rows.at(1).connected);
     }
 
     void forget_device_saves_store()

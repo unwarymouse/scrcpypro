@@ -204,7 +204,22 @@ QList<SidebarDevice> DeviceDirectory::rows(const SessionLookup& sessionOf) const
     for (qsizetype i = 0; i < m_online.size(); ++i) {
         if (claimed.at(i))
             continue;
-        const DiscoveredDevice& o = m_online.at(i);
+        // Not remembered, but online over USB and Wi-Fi: still one row (Wi-Fi preferred, as above),
+        // and a session under either serial marks it.
+        qsizetype pick = i;
+        QStringList serials{m_online.at(i).entry.serial};
+        const QString hw = m_online.at(i).hwSerial;
+        for (qsizetype j = i + 1; !hw.isEmpty() && j < m_online.size(); ++j) {
+            if (claimed.at(j) || m_online.at(j).hwSerial != hw)
+                continue;
+            claimed[j] = true;
+            serials << m_online.at(j).entry.serial;
+            if (m_online.at(j).entry.isWireless() && !m_online.at(pick).entry.isWireless())
+                pick = j;
+        }
+        const DiscoveredDevice& o = m_online.at(pick);
+        serials.removeOne(o.entry.serial);
+        serials.prepend(o.entry.serial);
         SidebarDevice d;
         d.id = o.entry.serial;
         d.title = o.model.isEmpty() ? o.entry.serial : o.model;
@@ -214,7 +229,7 @@ QList<SidebarDevice> DeviceDirectory::rows(const SessionLookup& sessionOf) const
             ? o.entry.serial
             : QStringLiteral("USB %1").arg(o.entry.serial);
         d.subtitle = (QStringList{where} + detailParts(o)).join(QStringLiteral(" · "));
-        markSession(d, {o.entry.serial});
+        markSession(d, serials);
         rows << d;
     }
     return rows;
