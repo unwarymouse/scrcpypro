@@ -93,7 +93,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     m_devices = std::make_unique<DeviceDirectory>(m_store.get());
     m_adbTasks = std::make_unique<AdbTasks>([this] { return adb(); }, this);   // a child too: findChildren reaches its processes
     connect(m_adbTasks.get(), &AdbTasks::log, this, [this](const QString& line) { log(line); });
-    connect(m_adbTasks.get(), &AdbTasks::detectRequested, this, &AppController::detect);
+    connect(m_adbTasks.get(), &AdbTasks::detectRequested, this, &AppController::requestDetect);
     m_external = std::make_unique<ExternalSessionManager>([this] {
         return ExternalSessionManager::Environment{adb(), scrcpyPath(), paths::absoluteProgram(adb()->program()),
                                                    m_settings->forceWirelessAdb};
@@ -437,10 +437,7 @@ void AppController::onPaired(const QString& endpoint)
         log(QStringLiteral("ERROR: could not save %1").arg(native(m_store->filePath())));
     Toast::show(QStringLiteral("Paired"), QStringLiteral("%1 is paired and connected").arg(endpoint));
     rebuildRows();   // the row shows now even if a Detect pass is already running
-    if (discovery()->isRunning())
-        m_detectAgain = true;   // that pass took its endpoint list before this one was remembered
-    else
-        detect();
+    requestDetect();   // a running pass took its endpoint list before this one was remembered
 }
 
 // ── detect / rows ────────────────────────────────────────────────────────────
@@ -453,6 +450,14 @@ void AppController::detect()
     if (sessionCount() == 0)
         m_window->setStatus(QStringLiteral("scanning…"), QColor(theme::kAccent));
     discovery()->run();
+}
+
+void AppController::requestDetect()
+{
+    if (discovery()->isRunning())
+        m_detectAgain = true;   // that pass listed the devices before whatever asked for this one
+    else
+        detect();
 }
 
 void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, const QStringList& unreachable)

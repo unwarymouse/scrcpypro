@@ -443,6 +443,31 @@ private slots:
         QVERIFY2(t.elapsed() < 3000, qPrintable(QString::number(t.elapsed())));
     }
 
+    // "Disconnect ADB" / "Switch USB → Wi-Fi" ask for a Detect once adb is done. A pass that is
+    // already running listed the devices before that: the request runs another pass after it.
+    void detect_requested_during_a_pass_runs_after_it()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+
+        // An auto-connect endpoint that never answers keeps the next pass busy for its connect timeout.
+        c.store()->remember(QStringLiteral("10.0.0.7:5555"));
+        qputenv("FAKE_ADB_SCENARIO", "offline");
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QSignalSpy detected(&c, &AppController::detectFinished);
+        c.detect();
+        emit c.window()->sidebar()->deviceAction(kPixelEndpoint, QStringLiteral("disconnectAdb"));
+        QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("→ disconnected ") + kPixelEndpoint),
+                                  qPrintable(consoleText(c)), 5000);
+        QCOMPARE(detected.size(), 0);   // the pass is still running
+        QTRY_COMPARE_WITH_TIMEOUT(detected.size(), 2, 20000);   // that pass, then the requested one
+        QVERIFY(!detected.wait(1500));                           // and only one more
+    }
+
     void forget_device_saves_store()
     {
         QTemporaryDir dir;
