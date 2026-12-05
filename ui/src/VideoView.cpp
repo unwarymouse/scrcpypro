@@ -341,7 +341,9 @@ void VideoView::wheelEvent(QWheelEvent* e)
     }
     const QPointF notches = e->pixelDelta().isNull() ? QPointF(e->angleDelta()) / kAngleDeltaPerNotch
                                                      : QPointF(e->pixelDelta()) / kPixelDeltaPerNotch;
-    emit scroll(*p, presentedFrameSize(), float(notches.x()), float(notches.y()));
+    // Qt's horizontal delta is positive to the LEFT (QWheelEvent::inverted()); hscroll is positive
+    // to the right (Android AXIS_HSCROLL, scrcpy's SDL x). Vertical: both away from the user.
+    emit scroll(*p, presentedFrameSize(), float(-notches.x()), float(notches.y()));
     e->accept();
 }
 

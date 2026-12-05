@@ -432,6 +432,31 @@ private slots:
         QCOMPARE(spy.at(0).at(3).toFloat(), 1.0f);
     }
 
+    // Qt's horizontal deltas are positive for a wheel moved to the LEFT (QWheelEvent::inverted()
+    // docs; Windows flips WM_MOUSEHWHEEL, xcb maps button 6 = left to +120), while Android's
+    // AXIS_HSCROLL and scrcpy's hscroll are positive to the right: the sign must flip.
+    void horizontal_wheel_is_positive_to_the_right()
+    {
+        showView();
+        m_view->present(makeFrame(100, 200));
+        QSignalSpy spy(m_view.get(), &VideoView::scroll);
+        const QPointF at(200, 200);
+        const QPointF global(m_view->mapToGlobal(QPoint(200, 200)));
+        QWheelEvent left(at, global, QPoint(), QPoint(120, 0), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(m_view.get(), &left);
+        QWheelEvent right(at, global, QPoint(), QPoint(-120, 0), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(m_view.get(), &right);
+        // A touchpad's pixel deltas follow the same convention.
+        QWheelEvent swipe(at, global, QPoint(-60, 0), QPoint(-120, 0), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                          false);
+        QApplication::sendEvent(m_view.get(), &swipe);
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(spy.at(0).at(2).toFloat(), -1.0f);
+        QCOMPARE(spy.at(0).at(3).toFloat(), 0.0f);
+        QCOMPARE(spy.at(1).at(2).toFloat(), 1.0f);
+        QCOMPARE(spy.at(2).at(2).toFloat(), 1.0f);
+    }
+
     void ctrl_click_adds_virtual_finger()
     {
         showView();
