@@ -631,6 +631,11 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
         m_native->retry(existing);
         return;
     }
+    if (external && m_native->has(existing) && m_native->session(existing)->state() == ScrcpySession::State::Stopped) {
+        log(QStringLiteral("%1 still has an ended in-app tab; close that tab first to open an external window.")
+                .arg(existing));
+        return;
+    }
     if (!existing.isEmpty()) {
         log(QStringLiteral("Already connected to %1.").arg(existing));
         return;

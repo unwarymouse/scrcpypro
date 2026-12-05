@@ -37,8 +37,8 @@ struct SessionOptions {
     // server default are omitted except audio=false. An invalid crop is omitted; so is (release) / asserts (debug)
     // any value that is not isShellSafe().
     QStringList toServerArgs(quint32 scid, bool tunnelForward) const;
-    // scrcpy CLI (mirrors the Python _build_scrcpy_cmd): "--tcpip=<serial>" for ip:port serials, "--tcpip" for USB serial +
-    // forceWireless, else "--serial <serial>"; then --no-audio (unless `audio`) --video-codec=<h265|av1> --stay-awake --show-touches
+    // scrcpy CLI (mirrors the Python _build_scrcpy_cmd): "--tcpip=<serial>" for ip:port serials, "--serial <serial> --tcpip" for a
+    // USB serial + forceWireless, else "--serial <serial>"; then --no-audio (unless `audio`) --video-codec=<h265|av1> --stay-awake --show-touches
     // --turn-screen-off --video-bit-rate <N>M --max-size <n> --fullscreen --always-on-top --window-borderless --no-control
     // --keyboard=uhid --power-off-on-close --no-clipboard-autosync --max-fps=<n> --capture-orientation=<n> --crop=<c>
     // --record=<path>

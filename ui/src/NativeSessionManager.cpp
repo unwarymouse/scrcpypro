@@ -221,6 +221,10 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
             m_window->setFullscreenMode(on);
     });
     connect(tab, &SessionTab::detachRequested, this, [this, serial] { detach(serial); });
+    connect(tab, &SessionTab::recordingStoppedByUser, this, [this, serial] {
+        if (Entry* e = entry(serial))
+            e->recordPending = false;   // a Retry after a failed first deploy must not start it again
+    });
     connect(tab, &SessionTab::statusChanged, this, [this, tab](const QString& text, const QColor& dot) {
         m_window->setSessionTabDot(tab, dot);
         if (m_window->tabs()->currentWidget() == tab)   // the status bar shows the current tab only

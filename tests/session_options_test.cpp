@@ -226,8 +226,9 @@ private slots:
     void cli_usb_force_wireless()
     {
         const QStringList args = SessionOptions().toScrcpyCliArgs(QStringLiteral("ABC123"), true);
-        QCOMPARE(args.value(0), QStringLiteral("--tcpip"));
-        QVERIFY(!args.contains(QStringLiteral("--serial")));
+        // The serial selects the USB device to switch: with a second device attached, a bare --tcpip
+        // fails ("multiple devices") or switches the wrong one.
+        QCOMPARE(args.mid(0, 3), (QStringList{QStringLiteral("--serial"), QStringLiteral("ABC123"), QStringLiteral("--tcpip")}));
     }
 
     void cli_usb_plain()

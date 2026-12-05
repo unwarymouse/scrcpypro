@@ -602,6 +602,7 @@ void SessionTab::toggleRecording()
     if (m_session->isRecording()) {
         m_session->stopRecording();   // recordingChanged(false) updates the button
         updateRecordUi();
+        emit recordingStoppedByUser();
         return;
     }
     const QString dir = m_recordDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : m_recordDir;
@@ -632,10 +633,11 @@ void SessionTab::saveScreenshot()
     const QString dir = m_screenshotDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
                                                   : m_screenshotDir;
     const QString suggested = QDir(dir).filePath(name);
+    const QPointer<SessionTab> self(this);   // the tab can be closed while the dialog is open
     const QString path = m_screenshotPicker
         ? m_screenshotPicker(suggested)
         : QFileDialog::getSaveFileName(this, QStringLiteral("Save screenshot to…"), suggested, QStringLiteral("PNG image (*.png)"));
-    if (path.isEmpty())
+    if (!self || path.isEmpty())
         return;
     const QImage image = Decoder::toImage(frame);
     if (image.isNull() || !image.save(path, "PNG")) {

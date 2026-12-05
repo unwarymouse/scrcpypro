@@ -1321,6 +1321,59 @@ private slots:
         QVERIFY2(!rig.console().contains(QStringLiteral("the session is not running")), qPrintable(rig.console()));
     }
 
+    // The user stopped the connect-time recording before the first deploy failed: Retry must not
+    // start it again.
+    void retry_after_a_user_stop_does_not_record()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "pushfail");
+        const auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        const QString target = dir.filePath(QStringLiteral("retry.mkv"));
+        c.setRecordPathPicker([&](const QString&) { return target; });
+        QVERIFY(rig.startAndDetect());
+        sp::SessionOptions options = c.window()->sidebar()->options();
+        options.recordEnabled = true;
+        c.window()->sidebar()->setOptions(options);
+
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+        emit tab->recordingStoppedByUser();   // what the Record button sends when it stops a recording
+
+        QSignalSpy states(tab->session(), &ScrcpySession::stateChanged);
+        QSignalSpy recording(tab->session(), &ScrcpySession::recordingChanged);
+        child<QPushButton>(tab, "retryButton")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!states.isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+        // startRecording() emits nothing; the session's end then reports the recording as stopped.
+        QVERIFY2(recording.isEmpty(), "Retry started the recording the user had stopped");
+    }
+
+    // An external window for a device whose tab has ended says so, not "Already connected".
+    void external_window_over_an_ended_tab_says_why()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "pushfail");
+        const auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppRig rig(dir.path(), m_port);
+        AppController& c = *rig.controller;
+        QVERIFY(rig.startAndDetect());
+        c.connectTo(kSerial, false);
+        SessionTab* tab = rig.sessionTab(1);
+        QVERIFY(tab);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->session()->state() == State::Stopped, 5000);
+
+        c.connectTo(kSerial, true);
+        QVERIFY2(rig.console().contains(QStringLiteral("still has an ended in-app tab; close that tab first")),
+                 qPrintable(rig.console()));
+        QVERIFY(!rig.console().contains(QStringLiteral("Already connected")));
+    }
+
     void native_recording_starts_with_the_mirror()
     {
         qputenv("FAKE_SCRCPY_FLAGS", "--rate 60");   // the whole fixture in ~1.4 s

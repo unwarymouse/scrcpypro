@@ -103,8 +103,8 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
     QStringList args;
     if (isWirelessSerial(serial))
         args << QStringLiteral("--tcpip=") + serial;
-    else if (forceWireless)
-        args << QStringLiteral("--tcpip");
+    else if (forceWireless)   // the serial picks the USB device to switch; without it scrcpy refuses two devices
+        args << QStringLiteral("--serial") << serial << QStringLiteral("--tcpip");
     else
         args << QStringLiteral("--serial") << serial;
 
