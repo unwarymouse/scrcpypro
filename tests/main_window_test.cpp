@@ -3,8 +3,10 @@
 #include "sp/adb/AdbClient.h"
 #include "sp/ui/AppController.h"
 #include "sp/ui/ConsoleWidget.h"
+#include "sp/ui/DeviceDirectory.h"
 #include "sp/ui/DeviceRow.h"
 #include "sp/ui/MainWindow.h"
+#include "sp/ui/SettingsDialog.h"
 #include "sp/ui/Sidebar.h"
 #include "sp/ui/Theme.h"
 
@@ -443,6 +445,109 @@ private slots:
         QVERIFY2(t.elapsed() < 3000, qPrintable(QString::number(t.elapsed())));
     }
 
+    // "Disconnect ADB" / "Switch USB → Wi-Fi" ask for a Detect once adb is done. A pass that is
+    // already running listed the devices before that: the request runs another pass after it.
+    void detect_requested_during_a_pass_runs_after_it()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+
+        // An auto-connect endpoint that never answers keeps the next pass busy for its connect timeout.
+        c.store()->remember(QStringLiteral("10.0.0.7:5555"));
+        qputenv("FAKE_ADB_SCENARIO", "offline");
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QSignalSpy detected(&c, &AppController::detectFinished);
+        c.detect();
+        emit c.window()->sidebar()->deviceAction(kPixelEndpoint, QStringLiteral("disconnectAdb"));
+        QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("→ disconnected ") + kPixelEndpoint),
+                                  qPrintable(consoleText(c)), 5000);
+        QCOMPARE(detected.size(), 0);   // the pass is still running
+        QTRY_COMPARE_WITH_TIMEOUT(detected.size(), 2, 20000);   // that pass, then the requested one
+        QVERIFY(!detected.wait(1500));                           // and only one more
+    }
+
+    // The device menu's "Switch USB → Wi-Fi" and a Force Wireless connect both run `adb tcpip` +
+    // `adb connect`: never both at once for one device (the second restart of adbd breaks the
+    // first one's connect).
+    void wifi_switch_runs_once_per_device()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString adbLog = dir.filePath(QStringLiteral("adb.log"));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_SCENARIO", "usb");
+        auto unset = qScopeGuard([] {
+            qunsetenv("FAKE_ADB_LOG");
+            qunsetenv("FAKE_ADB_SCENARIO");
+        });
+        Rig rig(dir.filePath(QStringLiteral("config")));
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(c.window()->sidebar()->forceWireless());   // the default
+        QVERIFY(rig.startAndDetect());
+        QVERIFY(QFile::remove(adbLog));
+
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("tcpip"));
+        c.connectTo(kPixelSerial, false);   // Force Wireless would switch it a second time
+        QVERIFY2(consoleText(c).contains(QStringLiteral("%1 is switching to Wi-Fi").arg(kPixelSerial)), qPrintable(consoleText(c)));
+        QTRY_VERIFY2_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("%1 is now reachable as %2.").arg(kPixelSerial, kPixelEndpoint)),
+                                  qPrintable(consoleText(c)), 15000);
+        QCOMPARE(c.sessionCount(), 0);
+        QFile f(adbLog);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString lines = QString::fromUtf8(f.readAll());
+        QCOMPARE(lines.count(QStringLiteral("tcpip 5555")), 1);
+
+        // The other way round: a Force Wireless connect is switching, the menu waits for it.
+        c.connectTo(kPixelSerial, false);
+        emit c.window()->sidebar()->deviceAction(kPixelSerial, QStringLiteral("tcpip"));
+        QVERIFY2(consoleText(c).contains(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(kPixelSerial)),
+                 qPrintable(consoleText(c)));
+        QCOMPARE(consoleText(c).count(QStringLiteral("Switching %1 to Wi-Fi").arg(kPixelSerial)), 1);
+    }
+
+    // One device online over USB and Wi-Fi that nobody remembers yet (e.g. right after the device
+    // menu's "Switch USB → Wi-Fi") is one row, like a remembered one, keyed by its Wi-Fi serial.
+    void unremembered_device_on_two_transports_is_one_row()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        sp::ui::DeviceDirectory directory(&store);
+        const auto online = [](const QString& serial, const QString& hw, const QString& model) {
+            sp::DiscoveredDevice d;
+            d.entry.serial = serial;
+            d.entry.state = QStringLiteral("device");
+            d.hwSerial = hw;
+            d.model = model;
+            return d;
+        };
+        directory.setOnline({online(kPixelSerial, kPixelSerial, QStringLiteral("Pixel 8 Pro")),
+                             online(QStringLiteral("37011FDJH000A7"), QStringLiteral("37011FDJH000A7"), QStringLiteral("Pixel 7")),
+                             online(kPixelEndpoint, kPixelSerial, QStringLiteral("Pixel 8 Pro"))},
+                            {});
+        QStringList looked;
+        const QList<sp::ui::SidebarDevice> rows = directory.rows([&looked](const QString& serial, bool* connected, QColor*) {
+            looked << serial;
+            if (serial != kPixelSerial)
+                return false;
+            *connected = true;   // a session runs over USB
+            return true;
+        });
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).id, kPixelEndpoint);
+        QCOMPARE(rows.at(0).serialOrEndpoint, kPixelEndpoint);
+        QCOMPARE(rows.at(0).title, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(rows.at(0).subtitle.startsWith(kPixelEndpoint));
+        QVERIFY2(rows.at(0).connected, qPrintable(looked.join(QLatin1Char(' '))));   // its USB session counts
+        QCOMPARE(rows.at(1).id, QStringLiteral("37011FDJH000A7"));
+        QVERIFY(!rows.at(1).connected);
+    }
+
     void forget_device_saves_store()
     {
         QTemporaryDir dir;
@@ -611,6 +716,37 @@ private slots:
         sp::DeviceStore saved(dir.filePath(QStringLiteral("devices.json")));
         QVERIFY(saved.load());
         QCOMPARE(saved.byId(kPixelSerial)->nickname, QStringLiteral("Desk phone"));
+    }
+
+    // Settings → UI FONT → Color: as in the Python launcher it colours the header's "scrcpy pro";
+    // from the saved settings, live while the dialog previews, back on Cancel, and after OK.
+    void ui_font_color_colours_the_title()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        {
+            sp::Settings saved(dir.filePath(QStringLiteral("settings.json")));
+            saved.uiFontColor = QStringLiteral("#FF0000");
+            QVERIFY(saved.save());
+        }
+        AppController c(dir.path());
+        auto* title = c.window()->findChild<QLabel*>(QStringLiteral("titleLabel"));
+        QVERIFY(title);
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+
+        emit c.window()->settingsRequested();
+        auto* dlg = c.window()->findChild<sp::ui::SettingsDialog*>();
+        QVERIFY(dlg);
+        sp::Settings candidate{QString()};
+        candidate.applyJson(c.settings()->toJson());
+        candidate.uiFontColor = QStringLiteral("#00FF00");
+        emit dlg->previewChanged(candidate);
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#00FF00"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+        dlg->reject();   // previews the saved settings again
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+
+        c.settings()->applyJson(QJsonObject{{QStringLiteral("uiFontColor"), QStringLiteral("#0000FF")}});   // what OK does
+        QVERIFY2(title->styleSheet().contains(QStringLiteral("#0000FF"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
     }
 
     void console_tab_not_closable()

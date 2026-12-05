@@ -10,4 +10,17 @@ if not defined APP (
     echo   pwsh ./tools/deploy_windows.ps1
     exit /b 1
 )
+rem The checks print to stdout and answer with the exit code; scrcpy_pro.exe is a GUI program, so
+rem its output only shows when redirected, and "start" would drop both.
+if /i "%~1"=="--self-test" goto check
+if /i "%~1"=="--audio-test" goto check
 start "" "%APP%\scrcpy_pro.exe" %*
+exit /b 0
+
+:check
+set "OUT=%TEMP%\scrcpy_pro-check-%RANDOM%.txt"
+"%APP%\scrcpy_pro.exe" %* > "%OUT%"
+set "RC=%ERRORLEVEL%"
+type "%OUT%"
+del "%OUT%" 2>nul
+exit /b %RC%

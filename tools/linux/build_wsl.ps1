@@ -17,12 +17,14 @@ $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $drive = $root.Substring(0, 1).ToLower()
 $linux = "/mnt/$drive" + $root.Substring(2).Replace('\', '/') + '/tools/linux'
 
+# --exec: the arguments reach bash as they are. With `--` they went through the distro's shell
+# first, so a filter such as 'session|video' became a pipe (and `$`, quotes, spaces were re-parsed).
 if ($Setup -ne 'none') {
-    wsl.exe -d $Distro -- bash "$linux/setup_$Setup.sh"
+    wsl.exe -d $Distro --exec bash "$linux/setup_$Setup.sh"
     if ($LASTEXITCODE -ne 0) { throw "setup_$Setup.sh failed ($LASTEXITCODE)" }
 }
 $buildArgs = @()
 if ($NoTest) { $buildArgs += '--no-test' }
 if ($TestFilter) { $buildArgs += '--filter', $TestFilter }
-wsl.exe -d $Distro -- bash "$linux/build.sh" @buildArgs
+wsl.exe -d $Distro --exec bash "$linux/build.sh" @buildArgs
 exit $LASTEXITCODE

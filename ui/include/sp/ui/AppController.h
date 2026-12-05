@@ -118,6 +118,9 @@ private:
     void importLegacyDevices();
     void restartAdbServer();
     void enableTcpipForLastDevice();
+    // Detect now, or once the running pass ends (adb changed the device list after it started:
+    // a pairing, `adb disconnect`, a switch to Wi-Fi).
+    void requestDetect();
     void onDiscoveryFinished(const QList<DiscoveredDevice>& online, const QStringList& unreachable);
     void rebuildRows();
     void onDeviceAction(const QString& id, const QString& action);
@@ -176,7 +179,7 @@ private:
     int m_colorIndex = 0;
     bool m_shuttingDown = false;
     bool m_autoMirroring = false;   // inside autoMirrorOnStartup(): a recording gets its name without a dialog
-    bool m_detectAgain = false;      // a pairing landed during a Detect pass: run another when it ends
+    bool m_detectAgain = false;      // requestDetect() during a Detect pass: run another when it ends
     bool m_startupDiscovery = false; // set by startup(), consumed by the first Detect pass to end (auto-mirror)
     bool m_shutdownDone = false;
 };

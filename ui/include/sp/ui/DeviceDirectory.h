@@ -52,7 +52,8 @@ public:
     QString infoLine(const QString& serial) const;
 
     // The sidebar rows: every remembered device (offline ones muted, unreachable endpoints marked)
-    // merged with the online devices; online devices nobody remembers (USB) come last.
+    // merged with the online devices; online devices nobody remembers (USB) come last, one row per
+    // hardware serial (Wi-Fi preferred, like a remembered device).
     // `sessionOf` reports the session running under a serial: false = none, else whether the
     // device counts as connected and the session colour.
     using SessionLookup = std::function<bool(const QString& serial, bool* connected, QColor* color)>;

@@ -256,7 +256,19 @@ void Sidebar::setDevices(const QList<SidebarDevice>& devices)
         r->deleteLater();
     }
     m_rows.clear();
+    // The selected device may come back under another id: an "ep:" record merged into its hardware
+    // serial's, or a listed device remembered on connect. It is still the row on the same serial.
+    const SidebarDevice* was = device(m_selectedId);
+    const QString wasSerial = was ? was->serialOrEndpoint : QString();
     m_devices = devices;
+    if (!device(m_selectedId) && !wasSerial.isEmpty()) {
+        for (const SidebarDevice& d : devices) {
+            if (d.serialOrEndpoint == wasSerial) {
+                m_selectedId = d.id;
+                break;
+            }
+        }
+    }
 
     QWidget* card = m_deviceLayout->parentWidget();
     for (const SidebarDevice& d : devices) {
@@ -356,7 +368,7 @@ QMenu* Sidebar::createDeviceMenu(const QString& id, QWidget* parent)
     menu->addSeparator();
     add(QStringLiteral("Take Screenshot…"), "screenshot");
     add(QStringLiteral("Copy 'adb connect' command"), "copyConnect", wireless);
-    add(QStringLiteral("Switch USB → Wi-Fi (adb tcpip)"), "tcpip", d && !wireless);
+    add(QStringLiteral("Switch USB → Wi-Fi (adb tcpip)"), "tcpip", d && d->online && !wireless);   // needs the USB transport
     menu->addSeparator();
     add(QStringLiteral("Disconnect ADB"), "disconnectAdb");
     add(QStringLiteral("Forget device"), "forget");

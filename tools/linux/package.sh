@@ -9,6 +9,22 @@ tree="$src"
 install="$tree/build/linux/install"
 [ -x "$install/lib/scrcpy_pro/scrcpy_pro" ] || { echo "run tools/linux/build.sh first" >&2; exit 1; }
 version="$(sed -n 's/.*kAppVersion = "\([0-9.]*\)".*/\1/p' "$src/core/include/sp/Version.h")"
+server="$(sed -n 's/.*kServerVersion = "\([0-9.]*\)".*/\1/p' "$src/core/include/sp/Version.h")"
+[ -n "$version" ] && [ -n "$server" ] || { echo "no kAppVersion / kServerVersion in core/include/sp/Version.h" >&2; exit 1; }
+# cmake/BundleTools.cmake skips what third_party/ lacks (only a configure-time STATUS line): a bundle
+# without its adb or server would still pack, so check like tools/deploy_windows.ps1 does.
+missing=()
+for rel in lib/scrcpy_pro/adb/adb lib/scrcpy_pro/adb/NOTICE.txt "lib/scrcpy_pro/scrcpy-server/scrcpy-server-v$server" \
+           share/doc/scrcpy_pro/LICENSE share/doc/scrcpy_pro/THIRD_PARTY_NOTICES.txt \
+           share/doc/scrcpy_pro/licenses/LGPL-3.0.txt share/doc/scrcpy_pro/licenses/GPL-3.0.txt \
+           share/doc/scrcpy_pro/licenses/Apache-2.0.txt; do
+    [ -f "$install/$rel" ] || missing+=("$rel")
+done
+if [ ${#missing[@]} -gt 0 ]; then
+    printf 'missing in %s (is third_party/ complete? platform-tools-linux/, scrcpy-server/; then rerun build.sh):\n' "$install" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    exit 1
+fi
 name="scrcpy_pro-$version-linux-x64"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
