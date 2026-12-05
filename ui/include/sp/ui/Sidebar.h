@@ -39,7 +39,8 @@ class Sidebar : public QFrame {
 public:
     explicit Sidebar(Fonts* fonts, QWidget* parent = nullptr);
 
-    // Rebuilds the rows; keeps the selection if its id still exists, else selects the first row
+    // Rebuilds the rows; keeps the selection if its id still exists (or another row has its
+    // serialOrEndpoint: the same device under a new id, e.g. after a store merge), else selects the first row
     // (or nothing, showing "No devices found"). A changed selection refills the ip/port entries.
     // Exception: with nothing selected and an address typed (typing a different address than the
     // selected row's drops the selection), nothing is auto-selected, so a refresh never undoes it.

@@ -529,6 +529,15 @@ private slots:
         QCOMPARE(ipEdit(s)->text(), QStringLiteral("192.168.1.21"));
         QVERIFY(!child<QLabel>(s, "emptyLabel")->isVisibleTo(&s));
 
+        // The selected device comes back under another id (an "ep:" record merged into its hardware
+        // serial's, or a device remembered on connect): it stays selected, not the first row.
+        clickRow(row(s, "d"));
+        s.setDevices({dev("b", "192.168.1.21:5555"), dev("HW-D", "192.168.1.23:5555")});
+        QCOMPARE(s.selectedId(), QStringLiteral("HW-D"));
+        QVERIFY(row(s, "HW-D")->isSelected());
+        QVERIFY(!row(s, "b")->isSelected());
+        QCOMPARE(ipEdit(s)->text(), QStringLiteral("192.168.1.23"));
+
         // Scanning disables Detect.
         auto* detect = child<QPushButton>(s, "detectButton");
         QVERIFY(detect->isEnabled());
