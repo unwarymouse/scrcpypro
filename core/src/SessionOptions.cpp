@@ -112,11 +112,14 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
         args << QStringLiteral("--no-audio");
     if (codec != Codec::H264)
         args << QStringLiteral("--video-codec=") + codecName(codec);
-    if (stayAwake)
+    // scrcpy refuses to start when --no-control comes with any of these four (cli.c: "Cannot request
+    // to ... if control is disabled"): they all act through the control channel.
+    const bool control = !viewOnly;
+    if (control && stayAwake)
         args << QStringLiteral("--stay-awake");
-    if (showTouches)
+    if (control && showTouches)
         args << QStringLiteral("--show-touches");
-    if (turnScreenOff)
+    if (control && turnScreenOff)
         args << QStringLiteral("--turn-screen-off");
     args << QStringLiteral("--video-bit-rate") << QStringLiteral("%1M").arg(bitrateMbps);
     if (maxSize != 0)
@@ -131,7 +134,7 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
         args << QStringLiteral("--no-control");
     if (keyboard == Keyboard::Uhid)
         args << QStringLiteral("--keyboard=uhid");
-    if (powerOffOnClose)
+    if (control && powerOffOnClose)
         args << QStringLiteral("--power-off-on-close");
     if (!clipboardAutosync)
         args << QStringLiteral("--no-clipboard-autosync");

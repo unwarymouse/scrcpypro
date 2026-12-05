@@ -41,7 +41,8 @@ struct SessionOptions {
     // USB serial + forceWireless, else "--serial <serial>"; then --no-audio (unless `audio`) --video-codec=<h265|av1> --stay-awake --show-touches
     // --turn-screen-off --video-bit-rate <N>M --max-size <n> --fullscreen --always-on-top --window-borderless --no-control
     // --keyboard=uhid --power-off-on-close --no-clipboard-autosync --max-fps=<n> --capture-orientation=<n> --crop=<c>
-    // --record=<path>
+    // --record=<path>. With viewOnly the four control-dependent flags (--stay-awake, --show-touches, --turn-screen-off,
+    // --power-off-on-close) are left out: scrcpy refuses to start when --no-control comes with any of them.
     QStringList toScrcpyCliArgs(const QString& serial, bool forceWireless) const;
     QJsonObject toJson() const;                                   // every field, stable key names (camelCase as above)
     static SessionOptions fromJson(const QJsonObject& o, const SessionOptions& base);   // sparse: missing keys keep `base`
