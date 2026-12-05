@@ -24,6 +24,9 @@ public:
     void append(const QByteArray& bytes);          // accumulate (max 256 KiB; beyond → failed)
     std::optional<DeviceMessage> next();           // one complete message or nullopt (need more bytes)
     bool failed() const;                           // unknown type / oversized → unrecoverable
+    // Unconsumed bytes. A reader must append at most kMaxBuffered - buffered() at a time (as the stock
+    // client reads into its fixed buffer): a valid stream then never trips the cap.
+    qsizetype buffered() const;
 
 private:
     QByteArray m_buffer;

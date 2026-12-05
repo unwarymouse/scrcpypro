@@ -407,17 +407,20 @@ void ScrcpySession::onConnected(ServerSockets& sockets)
     connect(p->d, &QThread::finished, p->decodeContext, &QObject::deleteLater);
     connect(p->reader, &VideoStreamReader::finished, p->d, &QThread::quit, Qt::DirectConnection);
 
-    connect(p->reader, &VideoStreamReader::codecMeta, p->decodeContext, [this, p, gen](proto::CodecMeta meta) {
+    // D touches the session only through p->post(): an orphaned pipeline's D (stuck, e.g. in a GPU
+    // driver while opening the decoder) may outlive the session, so copy what it needs.
+    const bool hwDecode = m_options.hwDecode;
+    connect(p->reader, &VideoStreamReader::codecMeta, p->decodeContext, [this, p, gen, hwDecode](proto::CodecMeta meta) {
         const QSize size(int(meta.width), int(meta.height));
         p->post([this, gen, size, codec = meta.codecId] {
             emit log(QStringLiteral("video: %1 %2x%3").arg(proto::codecName(codec)).arg(size.width()).arg(size.height()));
             onCodecMeta(gen, size);
         });
         QString error;
-        p->decoderOpen = p->decoder.open(meta.codecId, size, &error, m_options.hwDecode);
+        p->decoderOpen = p->decoder.open(meta.codecId, size, &error, hwDecode);
         if (!p->decoderOpen) {
             p->post([this, gen, error] { onDecoderFailed(gen, error); });
-        } else if (m_options.hwDecode) {
+        } else if (hwDecode) {
             const QString hw = p->decoder.hardwareName();
             p->post([this, gen, hw] {
                 if (gen == m_generation)
