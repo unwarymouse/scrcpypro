@@ -9,6 +9,7 @@
 #include <QDeadlineTimer>
 #include <QFile>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
@@ -418,11 +419,20 @@ void StreamReaderTest::device_reader_largest_clipboard_then_more()
     clip += QByteArray(textLen, 'x');
     const QByteArray ack2 = QByteArray::fromHex("010000000000000002");
     const QByteArray stream = ack1 + clip + ack2;
-    std::thread sender([&] { device->sendAll(stream.constData(), int(stream.size())); });
 
     QThread thread;
     auto* reader = new DeviceMessageReader(&client);
     reader->moveToThread(&thread);
+    std::thread sender([&] { device->sendAll(stream.constData(), int(stream.size())); });
+    // Also on a failed check: wake both blocked sides, then join them.
+    const auto cleanup = qScopeGuard([&] {
+        reader->stop();
+        device->shutdown();
+        sender.join();
+        thread.quit();
+        thread.wait(5000);
+        delete reader;
+    });
     QObject context;
     QList<quint64> acks;
     qsizetype clipLen = -1;
@@ -437,17 +447,15 @@ void StreamReaderTest::device_reader_largest_clipboard_then_more()
     });
     thread.start();
 
-    sender.join();
     QTRY_COMPARE_WITH_TIMEOUT(acks.size(), 2, 5000);
     QCOMPARE(acks, (QList<quint64>{1, 2}));
     QCOMPARE(clipLen, textLen);
     QVERIFY(!done);   // still reading: the stream was valid
 
-    device->close();   // EOF from the device: an ordinary end
+    device->shutdown();   // the device goes away: an ordinary end
     QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
     QCOMPARE(error, false);
     QVERIFY(thread.wait(2000));
-    delete reader;
 }
 
 QTEST_GUILESS_MAIN(StreamReaderTest)
