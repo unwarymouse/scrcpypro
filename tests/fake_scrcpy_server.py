@@ -18,6 +18,8 @@ bytes count 0..255 over and over (the whole stream is 76800 bytes), 10 ms apart;
 fixtures/scrcpy-audio-opus.bin (OpusHead, then 51 frames of 20 ms: a 440 Hz tone left, 660 Hz
 right), 10 ms apart. Audio timestamps start at the first video packet's and advance 20 ms a packet.
 --exit-after N closes the video socket after N packets (simulates a server death).
+--audio-linger S keeps the audio socket open S seconds after the video one ended (a real server
+only notices a closed video socket at its next write, and is killed by the client after that).
 Exits when the video peer closes (exit 1 if no client connects within 30 s). Import-safe:
 fake_adb.py runs it in-process via runpy, so: no os._exit, daemon threads only.
 """
@@ -48,6 +50,7 @@ def parse_args(argv):
     p.add_argument("--dump-control", default=None)
     p.add_argument("--exit-after", type=int, default=0)
     p.add_argument("--audio", choices=["raw", "disabled", "error", "opus", "aac"], default=None)
+    p.add_argument("--audio-linger", type=float, default=0.0)
     return p.parse_args(argv)
 
 
@@ -255,6 +258,8 @@ def main(argv):
         if control is not None:  # a dying server closes both sockets: the control peer sees EOF
             control.close()
         if audio is not None:
+            if args.audio_linger > 0:
+                time.sleep(args.audio_linger)
             audio.close()
     return 0
 

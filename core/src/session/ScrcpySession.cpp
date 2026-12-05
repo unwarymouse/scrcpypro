@@ -203,6 +203,8 @@ ScrcpySession::~ScrcpySession()
             p.deviceReader->stop();   // X first: its stop flag is set before the shared socket closes
         if (p.writer)
             p.writer->stop();
+        if (p.audioReader)
+            p.audioReader->stop();   // the server keeps its audio socket open until it is killed below
         p.reader->stop();
         p.d->quit();
         releasePipeline(kJoinTimeoutMs);
@@ -732,7 +734,7 @@ void ScrcpySession::releasePipeline(int joinMs)
         QMutexLocker lock(&p->outletMutex);
         p->outlet = nullptr;
     }
-    for (QObject* o : std::initializer_list<QObject*>{p->reader, p->writer, p->deviceReader})
+    for (QObject* o : std::initializer_list<QObject*>{p->reader, p->writer, p->deviceReader, p->audioReader})
         if (o)
             disconnect(o, nullptr, this, nullptr);
     for (QThread* t : p->threads()) {

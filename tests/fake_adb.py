@@ -91,9 +91,10 @@ def run_server(control=True, audio=None):
     port = os.environ.get("FAKE_SCRCPY_PORT", "27183")
     fixture = os.path.join(HERE, "fixtures", "scrcpy-3.3.4-h264-480p.bin")
     sys.argv = [server, port, fixture, "--forward"] + (["--control"] if control else [])
-    if audio and "--audio" not in os.environ.get("FAKE_SCRCPY_FLAGS", ""):
+    flags = shlex.split(os.environ.get("FAKE_SCRCPY_FLAGS", ""))
+    if audio and "--audio" not in flags:   # a whole token: "--audio-linger" is another flag
         sys.argv += ["--audio", audio]   # the client will connect an audio socket: one must be accepted
-    sys.argv += shlex.split(os.environ.get("FAKE_SCRCPY_FLAGS", ""))
+    sys.argv += flags
     try:
         runpy.run_path(server, run_name="__main__")
     except SystemExit as e:
