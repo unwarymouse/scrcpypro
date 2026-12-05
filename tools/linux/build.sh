@@ -26,7 +26,7 @@ if [[ "$src" == /mnt/* ]]; then
     tree="${SP_LINUX_TREE:-$HOME/scrcpy_pro-linux}"
     mkdir -p "$tree"
     rsync -a --delete --exclude '/build*/' --exclude '/third_party/' --exclude '/reference/' \
-        --exclude '/dist/' --exclude '/.git/' --exclude '/.superpowers/' "$src/" "$tree/"
+        --exclude '/dist/' --exclude '/.git/' --exclude '/.superpowers/' --exclude '/.claude/' "$src/" "$tree/"
     # Only what the Linux bundle stages: the server and the Linux adb (FFmpeg and Qt are system packages).
     third_party="$tree/third_party"
     mkdir -p "$third_party"

@@ -9,6 +9,8 @@ CMakeUserPresets.json
 reference/
 third_party/
 !third_party/README.md
+# Claude Code agent worktrees
+.claude/
 # scratch
 _verify/
 *.log
