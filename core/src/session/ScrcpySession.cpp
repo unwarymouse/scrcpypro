@@ -43,6 +43,8 @@ bool isPermanentStreamError(const QString& reason)
 
 // Join bound once the join timer has expired: the threads are stuck, do not block the GUI again.
 constexpr int kStuckJoinMs = 50;
+// How long a server exit waits for the video reader's own end-of-stream report (onServerExited).
+constexpr int kServerExitGraceMs = 250;
 constexpr int kDecodeErrorLogIntervalMs = 1000;
 
 QString sizeText(qint64 bytes)
@@ -612,7 +614,13 @@ void ScrcpySession::onDeployFailed(const QString& reason)
 void ScrcpySession::onServerExited(int exitCode)
 {
     emit log(QStringLiteral("server exited with code %1").arg(exitCode));
-    onStreamEnded(m_generation, true, QStringLiteral("server exited with code %1").arg(exitCode));
+    // R reports why the stream ended ("video disabled by device", ...) through a queued signal that can
+    // land after this one. Give it a moment: a permanent error must not be taken for a reconnectable
+    // exit. Whichever arrives first wins; the later report finds the teardown running and returns.
+    const quint64 gen = m_generation;
+    QTimer::singleShot(kServerExitGraceMs, this, [this, gen, exitCode] {
+        onStreamEnded(gen, true, QStringLiteral("server exited with code %1").arg(exitCode));
+    });
 }
 
 void ScrcpySession::onStreamEnded(quint64 generation, bool error, const QString& reason)
