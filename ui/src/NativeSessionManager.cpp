@@ -285,6 +285,14 @@ void NativeSessionManager::switchToWireless(AdbClient* adb, const QString& usbSe
 {
     if (!adb || isSwitching(usbSerial))
         return;
+    if (adbparse::DeviceEntry{usbSerial}.isWireless()) {
+        // ip:port or an mDNS serial: already on Wi-Fi. `adb tcpip` would restart its adbd and drop
+        // the very connection the mirror is about to use.
+        emit log(QStringLiteral("Force Wireless: %1 is already connected over Wi-Fi.").arg(usbSerial), usbSerial, color);
+        if (done)
+            done(QString());
+        return;
+    }
     emit log(QStringLiteral("Force Wireless: switching %1 from USB to Wi-Fi (adb tcpip %2)…").arg(usbSerial).arg(WirelessSwitcher::kPort),
              usbSerial, color);
     m_switcher->start(adb, usbSerial, color,

@@ -16,8 +16,9 @@ struct KeyMapping {
 // with printable text) is typing, so it is text. Unmapped -> {0, false}.
 KeyMapping mapKey(int qtKey, Qt::KeyboardModifiers mods, const QString& text);
 
-// Android meta state: generic bits plus the Left variants (Qt does not tell left from right);
-// no lock-key bits (Qt has no lock state in modifiers()).
-qint32 metaState(Qt::KeyboardModifiers mods);
+// Android meta state: generic bits plus the Left variants (Qt does not tell left from right),
+// and CAPS_LOCK_ON when `capsLock` (Qt has no lock state in modifiers(): see hostCapsLockOn()).
+// The device types a raw letter from it, so a host CapsLock must reach it to give capitals.
+qint32 metaState(Qt::KeyboardModifiers mods, bool capsLock = false);
 
 } // namespace sp::ui

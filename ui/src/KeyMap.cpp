@@ -95,9 +95,9 @@ KeyMapping mapKey(int qtKey, Qt::KeyboardModifiers mods, const QString& text)
     return {};
 }
 
-qint32 metaState(Qt::KeyboardModifiers mods)
+qint32 metaState(Qt::KeyboardModifiers mods, bool capsLock)
 {
-    qint32 m = 0;
+    qint32 m = capsLock ? ameta::CapsLockOn : 0;
     if (mods & Qt::ShiftModifier)
         m |= ameta::ShiftOn | ameta::ShiftLeftOn;
     if (mods & Qt::ControlModifier)
