@@ -160,6 +160,8 @@ def main(argv):
     if len(args) >= 2 and args[0] == "-s":
         serial = args[1]
         args = args[2:]
+    elif args[:1] == ["-d"]:   # the one USB device
+        args = args[1:]
     if not args:
         return out("fake_adb: unhandled", 1, err=True)
     cmd = args[0]

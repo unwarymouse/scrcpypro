@@ -470,6 +470,34 @@ private slots:
         QVERIFY(!detected.wait(1500));                           // and only one more
     }
 
+    // Startup with Force Wireless and "restart adb": `adb tcpip <port>` is for the USB-attached
+    // phone only (-d). Without it adb picks whatever single device is attached, which may be a
+    // paired phone it auto-connected over Wi-Fi, whose wireless-debugging link the restart drops.
+    void startup_tcpip_targets_the_usb_device_only()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString config = dir.filePath(QStringLiteral("config"));
+        {
+            sp::DeviceStore store(QDir(config).filePath(QStringLiteral("devices.json")));
+            store.remember(kPixelEndpoint, kPixelSerial);
+            QVERIFY(store.save());
+        }
+        const QString adbLog = dir.filePath(QStringLiteral("adb.log"));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_LOG"); });
+        Rig rig(config);
+        QVERIFY(rig.controller->settings()->restartAdbOnLaunch);   // the defaults
+        QVERIFY(rig.controller->settings()->forceWirelessAdb);
+        QVERIFY(rig.startAndDetect());
+
+        QFile f(adbLog);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+        const QStringList tcpip = lines.filter(QStringLiteral("tcpip"));
+        QCOMPARE(tcpip, QStringList{QStringLiteral("-d tcpip 5555")});
+    }
+
     // The device menu's "Switch USB → Wi-Fi" and a Force Wireless connect both run `adb tcpip` +
     // `adb connect`: never both at once for one device (the second restart of adbd breaks the
     // first one's connect).
