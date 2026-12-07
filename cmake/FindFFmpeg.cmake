@@ -41,7 +41,7 @@ elseif(WIN32 AND NOT FFMPEG_ROOT)
         "Third-party SDKs not found. Either download them into ${CMAKE_SOURCE_DIR}/third_party "
         "(see docs/research/toolchain.md), or, in a git worktree, set the environment variable "
         "SCRCPY_PRO_THIRD_PARTY to the main checkout's third_party folder (for example "
-        "$env:SCRCPY_PRO_THIRD_PARTY = 'Q:\\claude_code\\scrcpy_pro\\third_party') or pass "
+        "$env:SCRCPY_PRO_THIRD_PARTY = 'C:\\src\\scrcpy_pro\\third_party') or pass "
         "-DSP_THIRD_PARTY_DIR=<dir>. Never junction third_party/ into a worktree.")
 endif()
 
