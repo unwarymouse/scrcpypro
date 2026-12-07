@@ -18,8 +18,9 @@ prints "Failed: Wrong password or connection was dropped." and exits 1 (like the
 
 Env FAKE_ADB_LOG=<file>: append one line per invocation (the args joined by spaces); the append is
 locked, so concurrent fake adbs never lose each other's lines.
-Env FAKE_ADB_DEVICES=usb|both|two: `devices -l` lists the Pixel over USB only, over Wi-Fi and USB,
-or the Pixel and a second phone (a Pixel 7, hw serial 37011FDJH000A7) both over Wi-Fi; `-s <serial>
+Env FAKE_ADB_DEVICES=usb|both|two|mdns: `devices -l` lists the Pixel over USB only, over Wi-Fi and USB,
+or the Pixel and a second phone (a Pixel 7, hw serial 37011FDJH000A7) both over Wi-Fi, or the Pixel
+under the mDNS serial adb gives a paired phone it connected by itself; `-s <serial>
 shell getprop ...` answers for the device the serial names.
 Env FAKE_ADB_FORWARD_BUSY=<port>: `forward --no-rebind tcp:<port> ...` fails (adb already forwards that port).
 Env FAKE_SCRCPY_PORT / FAKE_SCRCPY_FLAGS: port and extra flags for fake_scrcpy_server.py, which the
@@ -46,6 +47,8 @@ DEVICES_USB = "2B141FDH2004G3         device usb:1-1 product:husky model:Pixel_8
 DEVICES_WIFI = "192.168.1.190:5555      device product:husky model:Pixel_8_Pro device:husky transport_id:3\n"
 SECOND_WIFI = "192.168.1.191:5555"
 DEVICES_SECOND = SECOND_WIFI + "      device product:panther model:Pixel_7 device:panther transport_id:4\n"
+MDNS_SERIAL = "adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp"
+DEVICES_MDNS = MDNS_SERIAL + " device product:husky model:Pixel_8_Pro device:husky transport_id:6\n"
 MDNS = (
     "List of discovered mdns services\n"
     "adb-2B141FDH2004G3-AbCdEf\t_adb-tls-connect._tcp\t192.168.1.190:41234\n"
@@ -169,6 +172,8 @@ def main(argv):
             return out("List of devices attached\n" + DEVICES_WIFI + DEVICES_USB)
         if devices == "two":
             return out("List of devices attached\n" + DEVICES_WIFI + DEVICES_SECOND)
+        if devices == "mdns":
+            return out("List of devices attached\n" + DEVICES_MDNS)
         return out(DEVICES_L)
     if cmd == "connect" and len(args) == 2:
         if "offline" in scenarios:

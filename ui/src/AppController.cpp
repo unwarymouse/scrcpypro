@@ -3,6 +3,7 @@
 #include "sp/DeviceStore.h"
 #include "sp/Settings.h"
 #include "sp/adb/AdbClient.h"
+#include "sp/adb/AdbParse.h"
 #include "sp/session/ScrcpySession.h"
 #include "sp/ui/AdbTasks.h"
 #include "sp/ui/AppPaths.h"
@@ -47,6 +48,16 @@ using paths::native;
 namespace {
 
 constexpr int kShutdownGraceMs = 4000;   // ExternalSession::stop() kills after 3 s
+
+// An adb serial that is a Wi-Fi transport: ip:port, or the mDNS serial adb gives a paired phone it
+// connected by itself ("adb-<serial>-<id>._adb-tls-connect._tcp"). `adb tcpip` on one of those
+// would restart adbd in plain TCP mode and drop the connection it runs over.
+bool onWifi(const QString& serial)
+{
+    adbparse::DeviceEntry entry;
+    entry.serial = serial;
+    return SessionOptions::isWirelessSerial(serial) || entry.isWireless();
+}
 
 } // namespace
 
@@ -735,7 +746,7 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
 
     // Force Wireless: a USB serial goes over Wi-Fi (the device's own Wi-Fi transport if it is online,
     // else adb tcpip + connect first), so the cable is free; any failure mirrors over USB.
-    if (m_settings->forceWirelessAdb && !SessionOptions::isWirelessSerial(serial)) {
+    if (m_settings->forceWirelessAdb && !onWifi(serial)) {
         if (const QString wireless = m_devices->onlineWirelessSerial(serial); !wireless.isEmpty()) {
             log(QStringLiteral("Force Wireless: %1 is online over Wi-Fi as %2.").arg(serial, wireless), serial, color);
             if (openNative(idOrEndpoint, wireless, serial, options, recordPath, color))
@@ -917,7 +928,7 @@ void AppController::switchToTcpip(const QString& serial)
     const QString target = m_devices->serialFor(serial);
     if (target.isEmpty())
         return;
-    if (SessionOptions::isWirelessSerial(target)) {
+    if (onWifi(target)) {
         log(QStringLiteral("%1 is already connected over Wi-Fi.").arg(target));
         return;
     }

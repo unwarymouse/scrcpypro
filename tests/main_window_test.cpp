@@ -510,6 +510,41 @@ private slots:
         QCOMPARE(consoleText(c).count(QStringLiteral("Switching %1 to Wi-Fi").arg(kPixelSerial)), 1);
     }
 
+    // A paired phone that adb connected by itself over mDNS ("adb-<serial>-<id>._adb-tls-connect._tcp")
+    // is on Wi-Fi already: neither the menu's switch nor Force Wireless may run `adb tcpip` on it
+    // (that restarts adbd in plain TCP mode and drops the wireless-debugging connection).
+    void mdns_device_is_never_switched_to_wifi()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString adbLog = dir.filePath(QStringLiteral("adb.log"));
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_DEVICES", "mdns");
+        auto unset = qScopeGuard([] {
+            qunsetenv("FAKE_ADB_LOG");
+            qunsetenv("FAKE_ADB_DEVICES");
+        });
+        Rig rig(dir.filePath(QStringLiteral("config")));
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(c.window()->sidebar()->forceWireless());   // the default
+        QVERIFY(rig.startAndDetect());
+        QVERIFY2(consoleText(c).contains(QStringLiteral("Found: ") + mdns), qPrintable(consoleText(c)));
+
+        emit c.window()->sidebar()->deviceAction(mdns, QStringLiteral("tcpip"));
+        QVERIFY2(consoleText(c).contains(QStringLiteral("%1 is already connected over Wi-Fi.").arg(mdns)),
+                 qPrintable(consoleText(c)));
+        c.connectTo(mdns, false);   // no server jar here: the tab does not open, which is fine
+        QTest::qWait(500);
+        QVERIFY2(!consoleText(c).contains(QStringLiteral("Switching")), qPrintable(consoleText(c)));
+        QFile f(adbLog);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString lines = QString::fromUtf8(f.readAll());
+        QVERIFY2(!lines.contains(QStringLiteral("tcpip")), qPrintable(lines));
+        QVERIFY2(!lines.contains(QStringLiteral("wlan0")), qPrintable(lines));
+    }
+
     // One device online over USB and Wi-Fi that nobody remembers yet (e.g. right after the device
     // menu's "Switch USB → Wi-Fi") is one row, like a remembered one, keyed by its Wi-Fi serial.
     void unremembered_device_on_two_transports_is_one_row()
