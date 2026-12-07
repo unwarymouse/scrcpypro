@@ -175,7 +175,12 @@ pwsh ./build.ps1                        # configure + build + run all tests (rel
 pwsh ./build.ps1 -Config debug          # same with the debug preset
 pwsh ./build.ps1 -NoTest                # configure + build only
 pwsh ./build.ps1 -TestFilter smoke      # run only the tests matching a regex (ctest -R)
+pwsh ./build.ps1 -QtDir C:\Qt\6.9.1\msvc2022_64   # another Qt (or $env:SCRCPY_PRO_QT_DIR / $env:QTDIR)
 ```
+
+`build.ps1` finds Visual Studio (any edition, or the Build Tools, with the C++ x64 tools) with
+`vswhere`, and uses the CMake bundled with it, else the one on `PATH`. Without `-QtDir` it takes
+`C:\Qt\6.10.3\msvc2022_64`, else the newest `C:\Qt\6.*\msvc*_64`.
 
 Build trees go to `build/win-release` and `build/win-debug`. The app is
 `build/win-release/app/scrcpy_pro.exe`, with `adb/` and `scrcpy-server/` beside it. Tests run
