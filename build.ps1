@@ -43,7 +43,10 @@ $preset = "win-msvc-$Config"
 $build = "build/win-$Config"
 
 # Qt: CMakePresets.json names C:/Qt/6.10.3/msvc2022_64; a Qt found here is passed as -D and wins.
-if (-not $QtDir) { $QtDir = if ($env:SCRCPY_PRO_QT_DIR) { $env:SCRCPY_PRO_QT_DIR } else { "$env:QTDIR" } }
+if (-not $QtDir) { $QtDir = "$env:SCRCPY_PRO_QT_DIR" }
+if (-not $QtDir -and $env:QTDIR -and (Test-Path -LiteralPath (Join-Path $env:QTDIR 'lib/cmake/Qt6'))) {
+    $QtDir = $env:QTDIR   # only a Qt 6: QTDIR often still names an old Qt 5
+}
 if (-not $QtDir -and -not (Test-Path -LiteralPath 'C:/Qt/6.10.3/msvc2022_64/lib/cmake/Qt6')) {
     $QtDir = Get-ChildItem -Path 'C:/Qt/6.*/msvc*_64' -Directory -ErrorAction SilentlyContinue |
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'lib/cmake/Qt6') } |
