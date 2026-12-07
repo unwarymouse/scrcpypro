@@ -9,9 +9,12 @@
 #include "sp/ui/AudioOutput.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
+#include "sp/ui/ExternalSessionManager.h"
 #include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/HidKeyMap.h"
 #include "sp/ui/MainWindow.h"
+#include "sp/ui/NativeSessionManager.h"
+#include "sp/ui/Fonts.h"
 #include "sp/ui/SessionTab.h"
 #include "sp/ui/StatsOverlay.h"
 #include "sp/ui/Sidebar.h"
@@ -1773,6 +1776,48 @@ private slots:
         QCOMPARE(rig.tabs()->count(), 2);
         QVERIFY2(rig.console().contains(QStringLiteral("Already connected to %1").arg(kSerial)), qPrintable(rig.console()));
         QCOMPARE(adbLogLines(adbLog).count(usb + QStringLiteral("tcpip 5555")), 1);
+    }
+
+    // An mDNS serial (adb's auto-connect over Wi-Fi) is no USB device: Force Wireless leaves it
+    // alone instead of `adb tcpip`, which would restart its adbd and drop the connection.
+    void force_wireless_skips_an_mdns_serial()
+    {
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        const QString adbLog = m_dir.filePath(QStringLiteral("adb-%1.log").arg(m_counter));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        sp::AdbClient adb(QStringLiteral(TESTS_PYTHON), {kFakeAdb});
+        sp::Settings settings(m_dir.filePath(QStringLiteral("mdns-settings-%1.json").arg(m_counter)));
+        sp::ui::Fonts fonts;
+        sp::ui::MainWindow window(&settings, &fonts);
+        sp::ui::NativeSessionManager native(&window, &fonts);
+        QStringList endpoints;
+        int calls = 0;
+        native.switchToWireless(&adb, mdns, QColor(Qt::red), [&](const QString& endpoint) {
+            ++calls;
+            endpoints << endpoint;
+        });
+        QTRY_COMPARE_WITH_TIMEOUT(calls, 1, 3000);
+        QCOMPARE(endpoints, QStringList{QString()});   // mirror on the serial as it is
+        QTest::qWait(200);
+        QVERIFY(!native.isSwitching(mdns));
+        const QString adbCalls = adbLogLines(adbLog).join(QLatin1Char('\n'));
+        QVERIFY2(!adbCalls.contains(QStringLiteral("tcpip")), qPrintable(adbCalls));
+
+        // The external window: --serial without --tcpip.
+        QString log;
+        sp::ui::ExternalSessionManager external([] {
+            return sp::ui::ExternalSessionManager::Environment{nullptr, QStringLiteral(TESTS_PYTHON), {}, true};
+        });
+        external.setPrefixArgs({QStringLiteral(TESTS_DIR "/fake_scrcpy_bin.py")});
+        QObject::connect(&external, &sp::ui::ExternalSessionManager::log, &external,
+                         [&](const QString& line) { log += line + QLatin1Char('\n'); });
+        external.add(mdns, quietOptions(), {}, QColor(Qt::red));
+        external.launch(mdns);
+        QTRY_VERIFY2_WITH_TIMEOUT(log.contains(QStringLiteral("INFO: args: ")), qPrintable(log), 8000);
+        QVERIFY2(log.contains(QStringLiteral("$ scrcpy --serial ") + mdns), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("--tcpip")), qPrintable(log));
+        external.stopAll();
+        QTRY_VERIFY_WITH_TIMEOUT(!external.has(mdns), 5000);
     }
 
     // No Wi-Fi address (no wlan0, no wlan route): no `adb tcpip` (adbd is not restarted for nothing),

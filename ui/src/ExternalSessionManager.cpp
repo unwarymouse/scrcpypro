@@ -1,6 +1,7 @@
 #include "sp/ui/ExternalSessionManager.h"
 
 #include "sp/adb/AdbClient.h"
+#include "sp/adb/AdbParse.h"
 #include "sp/session/ExternalSession.h"
 #include "sp/ui/AdbTasks.h"
 #include "sp/ui/AppPaths.h"
@@ -154,7 +155,10 @@ void ExternalSessionManager::startProcess(Session* s)
                  s->serial, s->color);
 
     const Environment env = m_environment();
-    auto* proc = new ExternalSession(env.scrcpyPath, s->serial, options, env.forceWireless, this);
+    // Force Wireless switches a USB device; an mDNS serial (adb-…._adb-tls-connect._tcp) is on
+    // Wi-Fi already and must not get --tcpip (scrcpy would restart its adbd in TCP mode).
+    const bool forceWireless = env.forceWireless && !adbparse::DeviceEntry{s->serial}.isWireless();
+    auto* proc = new ExternalSession(env.scrcpyPath, s->serial, options, forceWireless, this);
     proc->setPrefixArgs(m_prefixArgs);
     proc->setAdbPath(env.adbPath);
     const QString serial = s->serial;
