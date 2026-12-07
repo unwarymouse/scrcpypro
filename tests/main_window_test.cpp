@@ -470,6 +470,34 @@ private slots:
         QVERIFY(!detected.wait(1500));                           // and only one more
     }
 
+    // Startup with Force Wireless and "restart adb": `adb tcpip <port>` is for the USB-attached
+    // phone only (-d). Without it adb picks whatever single device is attached, which may be a
+    // paired phone it auto-connected over Wi-Fi, whose wireless-debugging link the restart drops.
+    void startup_tcpip_targets_the_usb_device_only()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString config = dir.filePath(QStringLiteral("config"));
+        {
+            sp::DeviceStore store(QDir(config).filePath(QStringLiteral("devices.json")));
+            store.remember(kPixelEndpoint, kPixelSerial);
+            QVERIFY(store.save());
+        }
+        const QString adbLog = dir.filePath(QStringLiteral("adb.log"));
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_LOG"); });
+        Rig rig(config);
+        QVERIFY(rig.controller->settings()->restartAdbOnLaunch);   // the defaults
+        QVERIFY(rig.controller->settings()->forceWirelessAdb);
+        QVERIFY(rig.startAndDetect());
+
+        QFile f(adbLog);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+        const QStringList tcpip = lines.filter(QStringLiteral("tcpip"));
+        QCOMPARE(tcpip, QStringList{QStringLiteral("-d tcpip 5555")});
+    }
+
     // The device menu's "Switch USB → Wi-Fi" and a Force Wireless connect both run `adb tcpip` +
     // `adb connect`: never both at once for one device (the second restart of adbd breaks the
     // first one's connect).
@@ -508,6 +536,41 @@ private slots:
         QVERIFY2(consoleText(c).contains(QStringLiteral("Force Wireless: %1 is already switching to Wi-Fi.").arg(kPixelSerial)),
                  qPrintable(consoleText(c)));
         QCOMPARE(consoleText(c).count(QStringLiteral("Switching %1 to Wi-Fi").arg(kPixelSerial)), 1);
+    }
+
+    // A paired phone that adb connected by itself over mDNS ("adb-<serial>-<id>._adb-tls-connect._tcp")
+    // is on Wi-Fi already: neither the menu's switch nor Force Wireless may run `adb tcpip` on it
+    // (that restarts adbd in plain TCP mode and drops the wireless-debugging connection).
+    void mdns_device_is_never_switched_to_wifi()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString adbLog = dir.filePath(QStringLiteral("adb.log"));
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        qputenv("FAKE_ADB_LOG", adbLog.toLocal8Bit());
+        qputenv("FAKE_ADB_DEVICES", "mdns");
+        auto unset = qScopeGuard([] {
+            qunsetenv("FAKE_ADB_LOG");
+            qunsetenv("FAKE_ADB_DEVICES");
+        });
+        Rig rig(dir.filePath(QStringLiteral("config")));
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(c.window()->sidebar()->forceWireless());   // the default
+        QVERIFY(rig.startAndDetect());
+        QVERIFY2(consoleText(c).contains(QStringLiteral("Found: ") + mdns), qPrintable(consoleText(c)));
+
+        emit c.window()->sidebar()->deviceAction(mdns, QStringLiteral("tcpip"));
+        QVERIFY2(consoleText(c).contains(QStringLiteral("%1 is already connected over Wi-Fi.").arg(mdns)),
+                 qPrintable(consoleText(c)));
+        c.connectTo(mdns, false);   // no server jar here: the tab does not open, which is fine
+        QTest::qWait(500);
+        QVERIFY2(!consoleText(c).contains(QStringLiteral("Switching")), qPrintable(consoleText(c)));
+        QFile f(adbLog);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString lines = QString::fromUtf8(f.readAll());
+        QVERIFY2(!lines.contains(QStringLiteral("tcpip")), qPrintable(lines));
+        QVERIFY2(!lines.contains(QStringLiteral("wlan0")), qPrintable(lines));
     }
 
     // One device online over USB and Wi-Fi that nobody remembers yet (e.g. right after the device

@@ -658,6 +658,10 @@ private slots:
         s.setDevices({dev("a", "192.168.1.20:5555"), dev("usb", "R5CT1234ABC", false)});
         std::unique_ptr<QMenu> offlineMenu(s.createDeviceMenu(QStringLiteral("usb")));
         QVERIFY(!find(offlineMenu.get(), "tcpip")->isEnabled());
+        // A paired phone adb auto-connected over mDNS is on Wi-Fi already: `adb tcpip` would drop it.
+        s.setDevices({dev("mdns", "adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp")});
+        std::unique_ptr<QMenu> mdnsMenu(s.createDeviceMenu(QStringLiteral("mdns")));
+        QVERIFY(!find(mdnsMenu.get(), "tcpip")->isEnabled());
         s.setDevices({dev("a", "192.168.1.20:5555"), dev("usb", "R5CT1234ABC")});
 
         // "Disconnect" is live only while the device has a session.
