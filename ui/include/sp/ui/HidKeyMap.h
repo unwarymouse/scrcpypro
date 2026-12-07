@@ -22,5 +22,6 @@ quint8 hidUsageFromQtKey(int qtKey);
 // keyboard, which starts with both off, can be brought in line. Empty where Qt cannot tell
 // (everything but Windows).
 QList<quint8> hostLockKeysOn();
+bool hostCapsLockOn();   // CapsLock in hostLockKeysOn()
 
 } // namespace sp::ui

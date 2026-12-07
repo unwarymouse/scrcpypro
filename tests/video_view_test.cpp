@@ -190,6 +190,26 @@ private slots:
         QCOMPARE(metaState(Qt::KeypadModifier), 0);
     }
 
+    // A raw letter is typed by the device from its keycode and meta state: without the lock bit
+    // a host CapsLock would type lowercase (scrcpy sends AMETA_CAPS_LOCK_ON too).
+    void meta_state_carries_caps_lock()
+    {
+        QCOMPARE(metaState(Qt::NoModifier, true), ameta::CapsLockOn);
+        QCOMPARE(metaState(Qt::ShiftModifier, true), ameta::ShiftOn | ameta::ShiftLeftOn | ameta::CapsLockOn);
+        QCOMPARE(metaState(Qt::ShiftModifier, false), ameta::ShiftOn | ameta::ShiftLeftOn);
+    }
+
+    void key_events_carry_the_host_caps_lock()
+    {
+        showView();
+        QSignalSpy spy(m_view.get(), &VideoView::key);
+        QTest::keyClick(m_view.get(), Qt::Key_A);
+        QCOMPARE(spy.count(), 2);
+        const qint32 lock = hostCapsLockOn() ? ameta::CapsLockOn : 0;
+        QCOMPARE(spy.at(0).at(2).value<qint32>(), lock);
+        QCOMPARE(spy.at(1).at(2).value<qint32>(), lock);
+    }
+
     // ---- YUV -> RGB (QPainter fallback) ------------------------------------------------------
 
     void yuv_to_rgb_limited_range()
@@ -638,7 +658,7 @@ private slots:
         QCOMPARE(spy.count(), 2);
         QCOMPARE(spy.at(0).at(0).value<KeyAction>(), KeyAction::Down);
         QCOMPARE(spy.at(0).at(1).value<qint32>(), akey::A);
-        QCOMPARE(spy.at(0).at(2).value<qint32>(), 0);
+        QCOMPARE(spy.at(0).at(2).value<qint32>(), hostCapsLockOn() ? ameta::CapsLockOn : 0);
         QCOMPARE(spy.at(0).at(3).value<quint32>(), 0u);
         QCOMPARE(spy.at(1).at(0).value<KeyAction>(), KeyAction::Up);
         QCOMPARE(spy.at(1).at(1).value<qint32>(), akey::A);
@@ -795,7 +815,7 @@ private slots:
         for (const QList<QVariant>& k : key)
             if (k.at(1).value<qint32>() == akey::A + 21 && k.at(0).value<KeyAction>() == KeyAction::Down) {
                 ++vDown;
-                QCOMPARE(k.at(2).value<qint32>(),
+                QCOMPARE(k.at(2).value<qint32>() & ~ameta::CapsLockOn,
                          ameta::ShiftOn | ameta::ShiftLeftOn | ameta::CtrlOn | ameta::CtrlLeftOn);
             }
         QCOMPARE(vDown, 1);
