@@ -15,3 +15,6 @@ third_party/
 _verify/
 *.log
 .superpowers/
+# internal agent notes (kept locally, not published)
+HANDOFF.md
+docs/superpowers/

@@ -187,11 +187,11 @@ Two tests need a real phone and skip unless `SCRCPY_PRO_DEVICE` is set:
 
 ```powershell
 # core pipeline: one ScrcpySession against the phone
-$env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'; pwsh ./build.ps1 -TestFilter device_integration
+$env:SCRCPY_PRO_DEVICE = '<phone-ip>:5555'; pwsh ./build.ps1 -TestFilter device_integration
 
 # the whole app on the real windowing platform (run the exe directly; ctest forces offscreen)
 $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
-$env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'
+$env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '<phone-ip>:5555'
 .\build\win-release\tests\gui_live_test.exe
 ```
 

@@ -7,7 +7,7 @@ Verified 2026-10-03. A throwaway Qt 6 Widgets + FFmpeg program configured, built
 | Item | Value |
 |---|---|
 | Qt | 6.10.3, `C:\Qt\6.10.3\msvc2022_64` (arch `win64_msvc2022_64`), modules: base + qtmultimedia (2.4 GB installed) |
-| FFmpeg | `n8.1.3-20260926` (BtbN, LGPL, shared, win64) at `Q:\claude_code\scrcpy_pro\third_party\ffmpeg` |
+| FFmpeg | `n8.1.3-20260926` (BtbN, LGPL, shared, win64) at `<repo>\third_party\ffmpeg` |
 | avcodec / avformat / avutil / swscale | 62.28.103 / 62.12.103 / 60.26.103 / 9.5.103 |
 | Compiler | MSVC 19.51.36248.0 (VS 2026 v145, toolset 14.51.36231), x64 |
 | CMake | 4.3.1-msvc1 (VS-bundled) |
@@ -38,7 +38,7 @@ FFmpeg (versioned BtbN autobuild pinning the n8.1.3 tag, not the moving `latest`
 ```powershell
 $u='https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-26-13-03/ffmpeg-n8.1.3-win64-lgpl-shared-8.1.zip'
 curl.exe -L -o ffmpeg.zip $u
-Expand-Archive ffmpeg.zip tmp ; Copy-Item tmp\ffmpeg-n8.1.3-win64-lgpl-shared-8.1\* Q:\claude_code\scrcpy_pro\third_party\ffmpeg -Recurse
+Expand-Archive ffmpeg.zip tmp ; Copy-Item tmp\ffmpeg-n8.1.3-win64-lgpl-shared-8.1\* <repo>\third_party\ffmpeg -Recurse
 ```
 
 - zip SHA-256: `75CE8E7EA1CF95758D7840666E78342542557D620BDC6B8E95C38C8AAF52C7B8` (80,726,389 bytes)
@@ -59,7 +59,7 @@ avcodec-62.dll  avformat-62.dll  avutil-60.dll  swscale-9.dll  swresample-6.dll
 
 (`swresample-6.dll` is required by `avcodec-62.dll`. `avdevice`/`avfilter` are not needed unless used.)
 
-## 3. Other staged downloads (`Q:\claude_code\scrcpy_pro\third_party\`)
+## 3. Other staged downloads (`<repo>\third_party\`)
 
 ```
 platform-tools-windows\   adb.exe etc. (37.0.1)   from https://dl.google.com/android/repository/platform-tools-latest-windows.zip
@@ -89,12 +89,12 @@ None are required globally. For command-line work:
 | Variable | Value | Why |
 |---|---|---|
 | `CMAKE_PREFIX_PATH` (or `-D`) | `C:/Qt/6.10.3/msvc2022_64` | find_package(Qt6) |
-| `PATH` (run from the build tree only) | `C:\Qt\6.10.3\msvc2022_64\bin;Q:\claude_code\scrcpy_pro\third_party\ffmpeg\bin` | Qt + FFmpeg DLLs when running an undeployed exe |
+| `PATH` (run from the build tree only) | `C:\Qt\6.10.3\msvc2022_64\bin;<repo>\third_party\ffmpeg\bin` | Qt + FFmpeg DLLs when running an undeployed exe |
 | `QT_QPA_PLATFORM` | `offscreen` | headless runs/tests (deploy `plugins\platforms\qoffscreen.dll`, see gotchas) |
-| (optional) `FFMPEG_ROOT` CMake cache var | `Q:/claude_code/scrcpy_pro/third_party/ffmpeg` | used by the snippet below |
-| `SCRCPY_PRO_THIRD_PARTY` (worktrees only) | `Q:\claude_code\scrcpy_pro\third_party` | becomes the `SP_THIRD_PARTY_DIR` CMake cache var (see below) |
+| (optional) `FFMPEG_ROOT` CMake cache var | `<repo>/third_party/ffmpeg` | used by the snippet below |
+| `SCRCPY_PRO_THIRD_PARTY` (worktrees only) | `<main checkout>\third_party` | becomes the `SP_THIRD_PARTY_DIR` CMake cache var (see below) |
 
-**Worktrees.** The SDK downloads live once, in the main checkout's `third_party\`. A git worktree has no `third_party\`; point it at the shared folder instead: `$env:SCRCPY_PRO_THIRD_PARTY = 'Q:\claude_code\scrcpy_pro\third_party'` for the session, or `setx SCRCPY_PRO_THIRD_PARTY Q:\claude_code\scrcpy_pro\third_party` once (new shells only). `cmake/FindFFmpeg.cmake` resolves the cache var `SP_THIRD_PARTY_DIR` as `<source>\third_party` when it contains `ffmpeg\`, else `$env:SCRCPY_PRO_THIRD_PARTY`, else stops with a message naming both; `build.ps1` passes the env var through as `-DSP_THIRD_PARTY_DIR` and prints the directory it uses. FFmpeg, the bundled adb and server jar, and the device tests all read from it. **Never junction (or symlink) `third_party\` into a worktree**: `git worktree remove --force` follows the junction and deletes the shared downloads (it happened twice).
+**Worktrees.** The SDK downloads live once, in the main checkout's `third_party\`. A git worktree has no `third_party\`; point it at the shared folder instead: `$env:SCRCPY_PRO_THIRD_PARTY = 'C:\src\scrcpy_pro\third_party'` for the session, or `setx SCRCPY_PRO_THIRD_PARTY C:\src\scrcpy_pro\third_party` once (new shells only). `cmake/FindFFmpeg.cmake` resolves the cache var `SP_THIRD_PARTY_DIR` as `<source>\third_party` when it contains `ffmpeg\`, else `$env:SCRCPY_PRO_THIRD_PARTY`, else stops with a message naming both; `build.ps1` passes the env var through as `-DSP_THIRD_PARTY_DIR` and prints the directory it uses. FFmpeg, the bundled adb and server jar, and the device tests all read from it. **Never junction (or symlink) `third_party\` into a worktree**: `git worktree remove --force` follows the junction and deletes the shared downloads.
 
 The MSVC environment comes from `vcvars64.bat`:
 `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`
@@ -139,7 +139,7 @@ set CM="C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\Common
 Run undeployed:
 
 ```powershell
-$env:PATH="C:\Qt\6.10.3\msvc2022_64\bin;Q:\claude_code\scrcpy_pro\third_party\ffmpeg\bin;$env:PATH"
+$env:PATH="C:\Qt\6.10.3\msvc2022_64\bin;<repo>\third_party\ffmpeg\bin;$env:PATH"
 $env:QT_QPA_PLATFORM='offscreen'
 .\build\verify.exe
 ```
@@ -150,7 +150,7 @@ $env:QT_QPA_PLATFORM='offscreen'
 New-Item -ItemType Directory deploy ; Copy-Item build\verify.exe deploy\
 C:\Qt\6.10.3\msvc2022_64\bin\windeployqt.exe --release --no-translations --no-system-d3d-compiler deploy\verify.exe
 # FFmpeg: minimal set (or ffmpeg\bin\*.dll)
-foreach($d in 'avcodec-62','avformat-62','avutil-60','swscale-9','swresample-6'){ Copy-Item "Q:\claude_code\scrcpy_pro\third_party\ffmpeg\bin\$d.dll" deploy\ }
+foreach($d in 'avcodec-62','avformat-62','avutil-60','swscale-9','swresample-6'){ Copy-Item "<repo>\third_party\ffmpeg\bin\$d.dll" deploy\ }
 ```
 
 windeployqt output for this exe: `Qt6Core Qt6Gui Qt6Widgets Qt6Network Qt6Multimedia(+ffmpeg/windows media plugins in multimedia\) Qt6Svg, icuuc.dll, opengl32sw.dll, platforms\qwindows.dll, styles\qmodernwindowsstyle.dll, imageformats, iconengines, tls, networkinformation, generic`, about 210 MB with the ffmpeg DLLs. It ran correctly from the folder with PATH = `C:\Windows\System32;C:\Windows`, both with the default `qwindows` and with `QT_QPA_PLATFORM=offscreen` (after copying `qoffscreen.dll`).
@@ -236,8 +236,8 @@ What it took:
 
 ```
 C:\Qt\6.10.3\msvc2022_64\                         Qt 6.10.3 (base + multimedia)
-Q:\claude_code\scrcpy_pro\third_party\ffmpeg\     bin\ include\ lib\ doc\ presets\ LICENSE.txt
-Q:\claude_code\scrcpy_pro\third_party\platform-tools-windows\
-Q:\claude_code\scrcpy_pro\third_party\platform-tools-linux\
-Q:\claude_code\scrcpy_pro\third_party\scrcpy-server\scrcpy-server-v3.3.4
+<repo>\third_party\ffmpeg\     bin\ include\ lib\ doc\ presets\ LICENSE.txt
+<repo>\third_party\platform-tools-windows\
+<repo>\third_party\platform-tools-linux\
+<repo>\third_party\scrcpy-server\scrcpy-server-v3.3.4
 ```
