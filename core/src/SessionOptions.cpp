@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace sp {
@@ -27,11 +28,16 @@ QString keyboardName(SessionOptions::Keyboard k)
     return k == SessionOptions::Keyboard::Uhid ? QStringLiteral("uhid") : QStringLiteral("sdk");
 }
 
-void readInt(const QJsonObject& o, const char* key, int& out)
+// Only a whole number in [min, max]; anything else keeps `out`.
+void readInt(const QJsonObject& o, const char* key, int& out, int min = std::numeric_limits<int>::min(),
+             int max = std::numeric_limits<int>::max())
 {
     const QJsonValue v = o.value(QLatin1String(key));
-    if (v.isDouble())
-        out = v.toInt(out);
+    if (!v.isDouble())
+        return;
+    const int i = v.toInt(out);
+    if (i == v.toDouble() && i >= min && i <= max)
+        out = i;
 }
 
 void readBool(const QJsonObject& o, const char* key, bool& out)
@@ -191,16 +197,20 @@ SessionOptions SessionOptions::fromJson(const QJsonObject& o, const SessionOptio
             s.keyboard = k;
     }
 
-    readInt(o, "bitrateMbps", s.bitrateMbps);
-    readInt(o, "maxSize", s.maxSize);
-    readInt(o, "maxFps", s.maxFps);
+    // The server parses video_bit_rate (bps) as a Java int and throws on anything larger.
+    readInt(o, "bitrateMbps", s.bitrateMbps, 1, std::numeric_limits<qint32>::max() / 1000000);
+    readInt(o, "maxSize", s.maxSize, 0);
+    readInt(o, "maxFps", s.maxFps, 0);
     readBool(o, "stayAwake", s.stayAwake);
     readBool(o, "showTouches", s.showTouches);
     readBool(o, "turnScreenOff", s.turnScreenOff);
     readBool(o, "viewOnly", s.viewOnly);
     readBool(o, "audio", s.audio);
     readBool(o, "hwDecode", s.hwDecode);
-    readInt(o, "orientation", s.orientation);
+    int orientation = s.orientation;
+    readInt(o, "orientation", orientation);
+    if (orientation == -1 || orientation == 0 || orientation == 90 || orientation == 180 || orientation == 270)
+        s.orientation = orientation;   // anything else makes the server refuse to start
     readString(o, "crop", s.crop);
     if (!s.crop.isEmpty() && !isValidCrop(s.crop))
         s.crop.clear();   // never keep a crop that could reach `adb shell` unchecked
