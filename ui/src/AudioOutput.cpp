@@ -12,7 +12,11 @@ namespace sp::ui {
 
 AudioOutput::AudioOutput(QObject* parent)
     : QObject(parent)
+    , m_devices(new QMediaDevices(this))
 {
+    // A sink plays on the device it was opened for and stops for good (IOError) when that device
+    // goes; it never follows the system's default output.
+    connect(m_devices, &QMediaDevices::audioOutputsChanged, this, &AudioOutput::followDefaultOutput);
 }
 
 AudioOutput::~AudioOutput()
@@ -57,6 +61,15 @@ void AudioOutput::start(int sampleRate, int channels)
     m_written = 0;
     m_underruns = 0;
     m_sampleRate = sampleRate;
+    m_channels = channels;
+    m_active = true;
+    openSink();
+}
+
+// The default output, for the current m_sampleRate / m_channels. Counters stay as they are.
+void AudioOutput::openSink()
+{
+    const int sampleRate = m_sampleRate, channels = m_channels;
     m_levelMs = kTargetMs;
     m_resampler.reset();
     const auto warn = [this](const QString& why) {
@@ -66,6 +79,7 @@ void AudioOutput::start(int sampleRate, int channels)
     };
     const QAudioDevice output = QMediaDevices::defaultAudioOutput();
     m_deviceName = output.isNull() ? QString() : output.description();
+    m_deviceId = output.isNull() ? QByteArray() : output.id();
     if (output.isNull())
         return warn(QStringLiteral("this PC has no audio output device"));
 
@@ -114,8 +128,26 @@ void AudioOutput::write(const QByteArray& pcm)
     m_dropped += out.size() - written;
 }
 
+void AudioOutput::followDefaultOutput()
+{
+    if (!m_active)
+        return;
+    const QAudioDevice output = QMediaDevices::defaultAudioOutput();
+    const QByteArray id = output.isNull() ? QByteArray() : output.id();
+    if (m_sink && m_sink->error() == QAudio::NoError && id == m_deviceId)
+        return;   // still playing on the default output
+    if (m_sink)
+        m_sink->stop();
+    m_device = nullptr;
+    m_sink.reset();
+    if (!output.isNull() && id != m_deviceId)
+        emit log(QStringLiteral("audio: the PC's sound output is now \"%1\"").arg(output.description()));
+    openSink();
+}
+
 void AudioOutput::stop()
 {
+    m_active = false;
     if (m_sink && m_written > 0) {
         const double perMs = double(m_sampleRate) * m_frameBytes / 1000.0;
         emit log(QStringLiteral("audio: played %1 s, ran dry %2 times, dropped %3 ms")
