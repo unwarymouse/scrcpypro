@@ -18,7 +18,6 @@ namespace {
 
 constexpr int kFormatVersion = 1;
 constexpr auto kLegacyFileName = "scrcpy_gui_settings.json";
-constexpr auto kLegacyFixedPath = "D:/apps/scrcpy/scrcpy_gui_settings.json";
 
 std::optional<QString>& legacyOverride()
 {
@@ -94,9 +93,6 @@ QString Settings::legacySettingsPath()
 {
     if (legacyOverride())
         return *legacyOverride();
-    const QString fixed = QString::fromLatin1(kLegacyFixedPath);
-    if (QFileInfo::exists(fixed))
-        return fixed;
     if (QCoreApplication::instance()) {
         const QString besideExe =
             QDir(QCoreApplication::applicationDirPath()).filePath(QString::fromLatin1(kLegacyFileName));
