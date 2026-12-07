@@ -125,6 +125,12 @@ private slots:
         QCOMPARE(rec->manufacturer, QStringLiteral("Google"));
         QCOMPARE(rec->android, QStringLiteral("16"));
         QVERIFY(logSpy.count() >= 1);
+        bool hinted = false;   // the unauthorized USB device is named, with what to do about it
+        for (const QList<QVariant>& args : std::as_const(logSpy)) {
+            const QString line = args.first().toString();
+            hinted = hinted || (line.contains(QStringLiteral("2B141FDH2004G3")) && line.contains(QStringLiteral("USB debugging")));
+        }
+        QVERIFY(hinted);
     }
 
     void only_known_devices_are_remembered_by_default()

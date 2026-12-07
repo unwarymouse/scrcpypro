@@ -87,7 +87,8 @@ public:
 
     // Force Wireless for a USB serial (see above). One switch per serial at a time: the caller checks
     // isSwitching() first (a second call while one runs is ignored). `done` runs on this thread,
-    // never after stopAll() or the manager's destruction.
+    // never after stopAll() or the manager's destruction. A serial that is wireless already
+    // (ip:port, an mDNS adb-…._adb-tls-connect._tcp) is not switched: done("") at once.
     void switchToWireless(AdbClient* adb, const QString& usbSerial, const QColor& color,
                           std::function<void(const QString& endpoint)> done);
     bool isSwitching(const QString& usbSerial) const;

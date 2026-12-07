@@ -437,7 +437,7 @@ void VideoView::keyPressEvent(QKeyEvent* e)
     }
     m_repeat = e->isAutoRepeat() ? m_repeat + 1 : 0;
     m_heldKeys.insert(keyIdentity(e), m.keycode);
-    emit key(KeyAction::Down, m.keycode, metaState(mods), m_repeat);
+    emit key(KeyAction::Down, m.keycode, metaState(mods, hostCapsLockOn()), m_repeat);
 }
 
 void VideoView::keyReleaseEvent(QKeyEvent* e)
@@ -459,7 +459,7 @@ void VideoView::keyReleaseEvent(QKeyEvent* e)
     }
     const qint32 keycode = it.value();
     m_heldKeys.erase(it);
-    emit key(KeyAction::Up, keycode, metaState(e->modifiers()), 0);
+    emit key(KeyAction::Up, keycode, metaState(e->modifiers(), hostCapsLockOn()), 0);
 }
 
 void VideoView::emitButtonKey(Qt::MouseButton button, KeyAction action)

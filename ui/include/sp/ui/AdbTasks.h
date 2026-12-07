@@ -30,7 +30,7 @@ public:
     // Port of _restart_adb_server: kill-server (its result does not matter), start-server, then
     // done(). A fresh server makes wireless devices reachable right after a reboot.
     void restartServer(std::function<void()> done);
-    // `adb tcpip <port>` for the USB-attached device, then detectRequested() 1 s later (adbd restarts).
+    // `adb -d tcpip <port>` for the USB-attached device, then detectRequested() 1 s later (adbd restarts).
     void enableTcpip(const QString& port);
     // `adb -s <serial> exec-out screencap -p` into `path` (a raw QProcess: AdbClient normalises
     // line endings); a toast when it is saved.

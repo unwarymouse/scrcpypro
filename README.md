@@ -175,7 +175,12 @@ pwsh ./build.ps1                        # configure + build + run all tests (rel
 pwsh ./build.ps1 -Config debug          # same with the debug preset
 pwsh ./build.ps1 -NoTest                # configure + build only
 pwsh ./build.ps1 -TestFilter smoke      # run only the tests matching a regex (ctest -R)
+pwsh ./build.ps1 -QtDir C:\Qt\6.9.1\msvc2022_64   # another Qt (or $env:SCRCPY_PRO_QT_DIR / $env:QTDIR)
 ```
+
+`build.ps1` finds Visual Studio (any edition, or the Build Tools, with the C++ x64 tools) with
+`vswhere`, and uses the CMake bundled with it, else the one on `PATH`. Without `-QtDir` it takes
+`C:\Qt\6.10.3\msvc2022_64`, else the newest `C:\Qt\6.*\msvc*_64`.
 
 Build trees go to `build/win-release` and `build/win-debug`. The app is
 `build/win-release/app/scrcpy_pro.exe`, with `adb/` and `scrcpy-server/` beside it. Tests run
@@ -187,11 +192,11 @@ Two tests need a real phone and skip unless `SCRCPY_PRO_DEVICE` is set:
 
 ```powershell
 # core pipeline: one ScrcpySession against the phone
-$env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'; pwsh ./build.ps1 -TestFilter device_integration
+$env:SCRCPY_PRO_DEVICE = '<phone-ip>:5555'; pwsh ./build.ps1 -TestFilter device_integration
 
 # the whole app on the real windowing platform (run the exe directly; ctest forces offscreen)
 $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
-$env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '192.168.1.190:5555'
+$env:QT_QPA_PLATFORM = 'windows'; $env:SCRCPY_PRO_DEVICE = '<phone-ip>:5555'
 .\build\win-release\tests\gui_live_test.exe
 ```
 

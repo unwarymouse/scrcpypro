@@ -1,5 +1,6 @@
 #include "sp/ui/Sidebar.h"
 
+#include "sp/adb/AdbParse.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/OptionsPanel.h"
 #include "sp/ui/Theme.h"
@@ -353,6 +354,10 @@ QMenu* Sidebar::createDeviceMenu(const QString& id, QWidget* parent)
 {
     const SidebarDevice* d = device(id);
     const bool wireless = d && isEndpoint(d->serialOrEndpoint);
+    // Also an mDNS serial (a paired phone adb connected by itself): on Wi-Fi, no USB transport.
+    adbparse::DeviceEntry entry;
+    entry.serial = d ? d->serialOrEndpoint : QString();
+    const bool onWifi = entry.isWireless();
 
     auto* menu = new QMenu(parent);
     auto add = [&](const QString& text, const char* action, bool enabled = true) {
@@ -368,7 +373,7 @@ QMenu* Sidebar::createDeviceMenu(const QString& id, QWidget* parent)
     menu->addSeparator();
     add(QStringLiteral("Take Screenshot…"), "screenshot");
     add(QStringLiteral("Copy 'adb connect' command"), "copyConnect", wireless);
-    add(QStringLiteral("Switch USB → Wi-Fi (adb tcpip)"), "tcpip", d && d->online && !wireless);   // needs the USB transport
+    add(QStringLiteral("Switch USB → Wi-Fi (adb tcpip)"), "tcpip", d && d->online && !onWifi);   // needs the USB transport
     menu->addSeparator();
     add(QStringLiteral("Disconnect ADB"), "disconnectAdb");
     add(QStringLiteral("Forget device"), "forget");

@@ -10,6 +10,7 @@
 
 class QAudioSink;
 class QIODevice;
+class QMediaDevices;
 
 namespace sp::ui {
 
@@ -22,7 +23,9 @@ namespace sp::ui {
 // runs dry it is refilled with kTargetMs of silence first (one gap instead of a stutter); the
 // sink holds at most kBufferMs and what does not fit is dropped, so a stall can never build up
 // more delay than that. stop() logs how it went. Without an output device, or when the device
-// refuses the format, start() logs why once and write() does nothing.
+// refuses the format, start() logs why once and write() does nothing. When the PC's default output
+// changes (headphones plugged in or out) or the device in use goes away, the sound moves to the
+// new default output.
 class AudioOutput : public QObject {
     Q_OBJECT
 public:
@@ -53,12 +56,19 @@ signals:
     void log(const QString& line);
 
 private:
+    void openSink();             // on the default output, for m_sampleRate / m_channels
+    void followDefaultOutput();  // outputs changed: reopen when the default is another or ours failed
+
+    QMediaDevices* m_devices;        // output changes
     std::unique_ptr<QAudioSink> m_sink;
     QIODevice* m_device = nullptr;   // the sink's push device
     int m_frameBytes = 4;
     bool m_muted = false;
     bool m_warned = false;           // one "no audio output" line per object
     QString m_deviceName;
+    QByteArray m_deviceId;           // the output the sink was opened for
+    bool m_active = false;           // between start() and stop()
+    int m_channels = 2;
     qint64 m_dropped = 0;
     qint64 m_written = 0;
     int m_underruns = 0;

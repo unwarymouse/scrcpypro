@@ -17,8 +17,7 @@ public:
     explicit Settings(QString filePath, QObject* parent = nullptr);
 
     static QString defaultDir();           // <config dir>/scrcpy_pro (QStandardPaths)
-    // "D:/apps/scrcpy/scrcpy_gui_settings.json" if it exists, else <exe dir>/scrcpy_gui_settings.json
-    // if it exists, else {}. A test override replaces the lookup entirely.
+    // <exe dir>/scrcpy_gui_settings.json if it exists, else {}. A test override replaces the lookup entirely.
     static QString legacySettingsPath();
     static void setLegacyPathForTests(const QString& path);   // empty = disabled
 

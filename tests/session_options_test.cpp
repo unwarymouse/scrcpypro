@@ -371,6 +371,27 @@ private slots:
         QCOMPARE(SessionOptions::fromJson(bad, base), base);
     }
 
+    // A hand-edited or damaged file must not hand the server a value it rejects (it exits with an
+    // exception): video_bit_rate is a Java int (bps), the others have fixed valid sets or signs.
+    void json_out_of_range_numbers_keep_base()
+    {
+        SessionOptions base;
+        base.bitrateMbps = 4;
+        base.maxSize = 720;
+        base.maxFps = 30;
+        base.orientation = 90;
+        for (const QJsonObject& bad : {QJsonObject{{"bitrateMbps", 0}}, QJsonObject{{"bitrateMbps", -8}},
+                                       QJsonObject{{"bitrateMbps", 2148}}, QJsonObject{{"maxSize", -1}},
+                                       QJsonObject{{"maxFps", -60}}, QJsonObject{{"orientation", 45}},
+                                       QJsonObject{{"orientation", -90}}})
+            QCOMPARE(SessionOptions::fromJson(bad, base), base);
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"bitrateMbps", 2147}}, base).bitrateMbps, 2147);
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"orientation", -1}}, base).orientation, -1);
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"orientation", 270}}, base).orientation, 270);
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"maxSize", 0}}, base).maxSize, 0);
+        QCOMPARE(SessionOptions::fromJson(QJsonObject{{"maxFps", 0}}, base).maxFps, 0);
+    }
+
     void is_wireless_serial()
     {
         QVERIFY(SessionOptions::isWirelessSerial(QStringLiteral("192.168.1.5:5555")));

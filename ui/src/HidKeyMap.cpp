@@ -171,4 +171,9 @@ QList<quint8> hostLockKeysOn()
     return on;
 }
 
+bool hostCapsLockOn()
+{
+    return hostLockKeysOn().contains(HidKeyboard::kCapsLock);
+}
+
 } // namespace sp::ui

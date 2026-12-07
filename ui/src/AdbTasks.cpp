@@ -87,9 +87,11 @@ void AdbTasks::restartServer(std::function<void()> done)
 
 void AdbTasks::enableTcpip(const QString& port)
 {
-    emit log(QStringLiteral("Enabling TCP/IP on port %1 (adb tcpip %1)…").arg(port));
+    emit log(QStringLiteral("Enabling TCP/IP on port %1 (adb -d tcpip %1)…").arg(port));
     QPointer<AdbTasks> self(this);
-    m_adb()->run({QStringLiteral("tcpip"), port}, kAdbShortTimeoutMs, [self](const AdbResult& r) {
+    // -d: the USB device only. A bare `adb tcpip` goes to whatever single device is attached,
+    // which may be a paired phone adb auto-connected over Wi-Fi (its link would drop).
+    m_adb()->run({QStringLiteral("-d"), QStringLiteral("tcpip"), port}, kAdbShortTimeoutMs, [self](const AdbResult& r) {
         if (!self)
             return;
         const QString out = adbResultText(r, kAdbShortTimeoutMs);

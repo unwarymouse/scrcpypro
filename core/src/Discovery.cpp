@@ -119,8 +119,15 @@ void Discovery::listDevices()
 void Discovery::enrich()
 {
     for (const adbparse::DeviceEntry& entry : std::as_const(m_entries)) {
-        if (!entry.isOnline())
+        if (!entry.isOnline()) {
+            // Otherwise a phone whose "Allow USB debugging?" prompt is still open just isn't there.
+            if (entry.state == QLatin1String("unauthorized"))
+                emit log(QStringLiteral("%1 is unauthorized: unlock the phone and accept the USB debugging prompt.")
+                             .arg(entry.serial));
+            else if (!entry.state.isEmpty())
+                emit log(QStringLiteral("%1 is %2, skipped.").arg(entry.serial, entry.state));
             continue;
+        }
         DiscoveredDevice d;
         d.entry = entry;
         m_online.append(d);

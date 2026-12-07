@@ -3,7 +3,10 @@ rem Starts the newest packaged scrcpy_pro from dist\ (highest version number).
 rem Arguments are passed on, e.g.  run.bat --self-test
 setlocal
 set "APP="
-for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "Get-ChildItem -Directory -LiteralPath '%~dp0dist' -Filter 'scrcpy_pro-*-win64' | Where-Object { Test-Path (Join-Path $_.FullName 'scrcpy_pro.exe') } | Sort-Object { [version]($_.Name -replace '^scrcpy_pro-' -replace '-win64$') } | Select-Object -Last 1 -ExpandProperty FullName"`) do set "APP=%%D"
+rem The folder reaches PowerShell through the environment (an apostrophe in it would end a quoted
+rem string) and only the bundle's ASCII name comes back (cmd reads the output in the OEM code page).
+set "SP_DIST=%~dp0dist"
+for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "Get-ChildItem -Directory -LiteralPath $env:SP_DIST -Filter 'scrcpy_pro-*-win64' | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'scrcpy_pro.exe') } | Sort-Object { [version]($_.Name -replace '^scrcpy_pro-' -replace '-win64$') } | Select-Object -Last 1 -ExpandProperty Name"`) do set "APP=%SP_DIST%\%%D"
 if not defined APP (
     echo No bundle found in "%~dp0dist". Build one with:
     echo   pwsh ./build.ps1 -NoTest

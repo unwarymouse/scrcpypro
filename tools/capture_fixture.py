@@ -28,8 +28,14 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-ADB = os.path.join(ROOT, "third_party", "platform-tools-windows", "adb.exe")
-JAR = os.path.join(ROOT, "third_party", "scrcpy-server", "scrcpy-server-v3.3.4")
+# The SDK downloads as the build finds them (cmake/FindFFmpeg.cmake): <repo>/third_party, else
+# $SCRCPY_PRO_THIRD_PARTY (a git worktree has no third_party/ of its own); adb for this OS.
+THIRD_PARTY = os.path.join(ROOT, "third_party")
+if not os.path.isdir(os.path.join(THIRD_PARTY, "scrcpy-server")) and os.environ.get("SCRCPY_PRO_THIRD_PARTY"):
+    THIRD_PARTY = os.environ["SCRCPY_PRO_THIRD_PARTY"]
+_TOOLS = {"win32": ("platform-tools-windows", "adb.exe"), "darwin": ("platform-tools-darwin", "adb")}
+ADB = os.path.join(THIRD_PARTY, *_TOOLS.get(sys.platform, ("platform-tools-linux", "adb")))
+JAR = os.path.join(THIRD_PARTY, "scrcpy-server", "scrcpy-server-v3.3.4")
 PORT = 27183
 ROTATE_DEVICE = b"\x0b"
 

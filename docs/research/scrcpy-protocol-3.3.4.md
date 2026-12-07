@@ -1,7 +1,7 @@
 # scrcpy 3.3.4 client/server protocol reference (for a C++/Qt client against the stock server)
 
 Scope: everything a from-scratch **client** needs to drive the **unmodified** `scrcpy-server` v3.3.4.
-Source of truth: shallow clone of tag `v3.3.4` (commit `fb6381f5b9bb96f3fa823d899f4c32de2ec84ab3`) in `Q:\claude_code\scrcpy_pro\reference\scrcpy`. Read-only.
+Source of truth: shallow clone of tag `v3.3.4` (commit `fb6381f5b9bb96f3fa823d899f4c32de2ec84ab3`) in `reference\scrcpy` (gitignored). Read-only.
 
 **Citation convention.** All paths are relative to `reference/scrcpy/`. `J/` is shorthand for `server/src/main/java/com/genymobile/scrcpy/`. Format is `path:Lstart-Lend`. Items marked **[UNVERIFIED]** or **[INFERENCE]** are not directly proven by the cited source.
 
