@@ -16,6 +16,11 @@ set(SP_INSTALL_APP_DIR "${_sp_default_app_dir}" CACHE STRING "Install directory 
 set(SP_INSTALL_DOC_DIR "${_sp_default_doc_dir}" CACHE STRING "Install directory of LICENSE and THIRD_PARTY_NOTICES.txt")
 
 install(TARGETS scrcpy_pro RUNTIME DESTINATION "${SP_INSTALL_APP_DIR}")
+if(UNIX AND NOT APPLE)
+    # The install drops the build tree's RPATH: a Qt or FFmpeg outside the system library folders
+    # (a Qt online-installer kit, a private prefix) must stay findable from the installed binary.
+    set_target_properties(scrcpy_pro PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt"
         DESTINATION "${SP_INSTALL_DOC_DIR}")
 # The licence texts THIRD_PARTY_NOTICES.txt refers to (LGPL-3.0, GPL-3.0, Apache-2.0).
