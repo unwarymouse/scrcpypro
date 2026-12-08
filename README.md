@@ -1,5 +1,7 @@
 # scrcpy pro
 
+<p align="center"><img src="docs/screenshot.png" width="720" alt="scrcpy pro mirroring a phone in a tab, with the device sidebar on the left"></p>
+
 A desktop app (C++20, Qt 6) that lists, remembers and connects Android devices over adb and
 mirrors each one inside its own tab. It is a native client for the stock scrcpy-server 3.3.4:
 the app pushes the server to the device, decodes the video with FFmpeg, draws it with OpenGL
