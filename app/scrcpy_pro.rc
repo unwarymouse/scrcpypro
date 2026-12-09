@@ -1,0 +1,2 @@
+// The exe icon shown by Explorer, the taskbar and shortcuts. Made by tools/make_icon.py.
+IDI_ICON1 ICON "scrcpy_pro.ico"

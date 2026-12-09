@@ -1,4 +1,7 @@
 qt_add_executable(scrcpy_pro WIN32 src/main.cpp)
+if(WIN32)
+    target_sources(scrcpy_pro PRIVATE scrcpy_pro.rc)
+endif()
 target_link_libraries(scrcpy_pro PRIVATE scrcpy_ui)
 
 # The app finds adb/ and scrcpy-server/ beside its executable, so the install tree keeps them in one

@@ -1,7 +1,7 @@
 # Qt Widgets layer (namespace sp::ui): theme, fonts, console, toasts, tray, video view, sidebar, main window.
 # Keep the source list alphabetical (parallel tasks add to it; merges stay a plain union).
-# Shaders are embedded through resources/ui.qrc (AUTORCC); VideoView calls Q_INIT_RESOURCE(ui)
-# because the linker drops an unreferenced resource object from a static library.
+# Shaders and the app icon are embedded through resources/ui.qrc (AUTORCC); VideoView and Theme
+# call Q_INIT_RESOURCE(ui) because the linker drops an unreferenced resource object from a static library.
 add_library(scrcpy_ui STATIC
     include/sp/ui/AdbTasks.h
     include/sp/ui/AppController.h

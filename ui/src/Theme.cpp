@@ -1,10 +1,16 @@
 #include "sp/ui/Theme.h"
 
 #include <QHash>
-#include <QPainter>
-#include <QPixmap>
+#include <QSize>
 
 #include <utility>
+
+// The icons live in a static library's qrc; an unreferenced resource object would be dropped by
+// the linker, so register it explicitly. Q_INIT_RESOURCE must be used outside any namespace.
+static void initThemeResources()
+{
+    Q_INIT_RESOURCE(ui);
+}
 
 namespace sp::ui::theme {
 
@@ -175,19 +181,12 @@ QString contrastColor(const QString& hex)
 
 QIcon appIcon()
 {
-    QPixmap pm(64, 64);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(kAccent));
-    p.drawEllipse(2, 2, 60, 60);
-    p.setBrush(QColor(kBgBase));
-    p.drawRoundedRect(18, 10, 28, 44, 4, 4);
-    p.setBrush(QColor("#39ff8f"));
-    p.drawRect(22, 16, 20, 30);
-    p.end();
-    return QIcon(pm);
+    // Rendered by tools/make_icon.py; 16 and 24 px are a simplified drawing, not a downscale.
+    initThemeResources();
+    QIcon icon;
+    for (int size : {16, 24, 32, 48, 64, 128, 256})
+        icon.addFile(QStringLiteral(":/sp/icons/scrcpy_pro_%1.png").arg(size), QSize(size, size));
+    return icon;
 }
 
 } // namespace sp::ui::theme

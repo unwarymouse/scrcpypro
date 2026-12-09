@@ -155,16 +155,28 @@ private slots:
         QCOMPARE(contrastColor(""), QStringLiteral("#ffffff"));
     }
 
-    void app_icon_is_green_phone()
+    void app_icon_is_phone_on_green_tile()
     {
         const QIcon icon = sp::ui::theme::appIcon();
         QVERIFY(!icon.isNull());
-        const QImage img = icon.pixmap(64, 64).toImage();
+        const QList<QSize> sizes = icon.availableSizes();
+        for (int size : {16, 24, 32, 48, 64, 128, 256})
+            QVERIFY2(sizes.contains(QSize(size, size)), qPrintable(QString::number(size)));
+
+        const QImage img = icon.pixmap(QSize(64, 64), 1.0).toImage();
         QCOMPARE(img.size(), QSize(64, 64));
-        QCOMPARE(img.pixelColor(32, 30).name(), QStringLiteral("#39ff8f"));   // screen
-        QCOMPARE(img.pixelColor(10, 32).name(), QStringLiteral("#2ea043"));   // disc
-        QCOMPARE(img.pixelColor(20, 50).name(), QStringLiteral("#0e1117"));   // phone body
         QCOMPARE(img.pixelColor(0, 0).alpha(), 0);                            // transparent corner
+        QCOMPARE(img.pixelColor(32, 9).name(), QStringLiteral("#ffffff"));    // phone body
+        QCOMPARE(img.pixelColor(32, 22).name(), QStringLiteral("#0e1117"));   // screen
+        const QColor tile = img.pixelColor(6, 32);
+        QCOMPARE(tile.alpha(), 255);
+        QVERIFY(tile.green() > tile.red() && tile.green() > tile.blue());     // green tile
+
+        // 16 px is the simplified drawing: screen above the dot, phone body at the left edge.
+        const QImage small = icon.pixmap(QSize(16, 16), 1.0).toImage();
+        QCOMPARE(small.size(), QSize(16, 16));
+        QCOMPARE(small.pixelColor(8, 5).name(), QStringLiteral("#0e1117"));
+        QCOMPARE(small.pixelColor(4, 8).name(), QStringLiteral("#ffffff"));
     }
 
     void stylesheet_parses()
