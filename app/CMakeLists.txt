@@ -29,6 +29,14 @@ install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/THIRD_PARTY
 # The licence texts THIRD_PARTY_NOTICES.txt refers to (LGPL-3.0, GPL-3.0, Apache-2.0).
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/licenses/" DESTINATION "${SP_INSTALL_DOC_DIR}/licenses"
         FILES_MATCHING PATTERN "*.txt")
+if(UNIX AND NOT APPLE)
+    # The freedesktop icon theme folders; tools/linux/install_launcher.sh copies them from there.
+    foreach(_sp_icon_size 16 24 32 48 64 128 256)
+        install(FILES "${PROJECT_SOURCE_DIR}/ui/resources/icons/scrcpy_pro_${_sp_icon_size}.png"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${_sp_icon_size}x${_sp_icon_size}/apps"
+                RENAME scrcpy_pro.png)
+    endforeach()
+endif()
 
 include(BundleTools)
 sp_bundle_tools(scrcpy_pro "${SP_INSTALL_APP_DIR}")

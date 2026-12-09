@@ -251,7 +251,9 @@ Ubuntu 24.04 has Qt 6.4.2 and FFmpeg 6.1. That is the API floor the code keeps t
 stages `third_party/platform-tools-linux/adb` and the server next to the binary, and
 `cmake --install` puts the app in `lib/scrcpy_pro/`. The tarball is unsigned and does not contain
 Qt or FFmpeg: install `libqt6widgets6 libqt6openglwidgets6 libqt6network6 libqt6multimedia6 libavcodec60
-libavformat60 libswscale7`, extract it and start `./run.sh`.
+libavformat60 libswscale7`, extract it and start `./run.sh`. `./install_launcher.sh` in the extracted
+folder adds a launcher with the app icon to the desktop menu (it writes
+`~/.local/share/applications/scrcpy_pro.desktop` and the icons under `~/.local/share/icons/hicolor/`).
 
 With Qt older than 6.5 the tests cannot run on the `offscreen` platform: a window holding the
 OpenGL video view crashes there (Qt bug, in `QPlatformBackingStore::rhiFlush`). `build.sh`

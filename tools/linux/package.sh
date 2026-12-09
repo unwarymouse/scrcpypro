@@ -17,7 +17,8 @@ missing=()
 for rel in lib/scrcpy_pro/adb/adb lib/scrcpy_pro/adb/NOTICE.txt "lib/scrcpy_pro/scrcpy-server/scrcpy-server-v$server" \
            share/doc/scrcpy_pro/LICENSE share/doc/scrcpy_pro/THIRD_PARTY_NOTICES.txt \
            share/doc/scrcpy_pro/licenses/LGPL-3.0.txt share/doc/scrcpy_pro/licenses/GPL-3.0.txt \
-           share/doc/scrcpy_pro/licenses/Apache-2.0.txt; do
+           share/doc/scrcpy_pro/licenses/Apache-2.0.txt \
+           share/icons/hicolor/256x256/apps/scrcpy_pro.png; do
     [ -f "$install/$rel" ] || missing+=("$rel")
 done
 if [ ${#missing[@]} -gt 0 ]; then
@@ -30,8 +31,8 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"
 cp -a "$install/." "$stage/$name/"
-cp "$here/run.sh" "$here/env.sh" "$stage/$name/"
-chmod +x "$stage/$name/run.sh"
+cp "$here/run.sh" "$here/env.sh" "$here/install_launcher.sh" "$stage/$name/"
+chmod +x "$stage/$name/run.sh" "$stage/$name/install_launcher.sh"
 mkdir -p "$src/dist"
 tar -C "$stage" -czf "$src/dist/$name.tar.gz" "$name"
 echo "packed $src/dist/$name.tar.gz ($(du -h "$src/dist/$name.tar.gz" | cut -f1))"
