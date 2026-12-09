@@ -38,7 +38,7 @@ QStringList sessionColors();
 // "#ffffff" for anything unparsable.
 QString contrastColor(const QString& hex);
 
-// The small green phone used for the window and the tray (64x64).
+// The app icon (a phone on a green tile) in 16 to 256 px, for the windows and the tray.
 QIcon appIcon();
 
 } // namespace sp::ui::theme
