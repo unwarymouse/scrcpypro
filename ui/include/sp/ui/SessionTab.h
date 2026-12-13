@@ -25,8 +25,8 @@ class AudioOutput;
 class StatsOverlay;
 class VideoView;
 
-// One native session's tab page: a button column (Detach, Home, Back, Recents, Power, Screen on/off, Volume−,
-// Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats, Mute) left of the VideoView, with an
+// One native session's tab page: a button column (Detach, Home, Back, Recents, Power, Screen on/off, Volume+,
+// Volume−, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats, Mute) left of the VideoView, with an
 // overlay on the view while not streaming ("Deploying…", "Connecting…", "Reconnecting (attempt
 // n/3)…", "Error: …" with Retry and Close).
 //

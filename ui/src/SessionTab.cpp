@@ -313,8 +313,9 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     m_screenAction = addButton(buttons, "screenButton", QStringLiteral("Screen"),
                                QStringLiteral("Device screen on/off (mirroring continues)"), true);
     m_screenAction->setChecked(m_screenOn);
-    QAction* volDown = addButton(buttons, "volumeDownButton", QStringLiteral("Vol −"), QStringLiteral("Volume down"));
+    // Vol + above Vol −, like the phone's volume slider.
     QAction* volUp = addButton(buttons, "volumeUpButton", QStringLiteral("Vol +"), QStringLiteral("Volume up"));
+    QAction* volDown = addButton(buttons, "volumeDownButton", QStringLiteral("Vol −"), QStringLiteral("Volume down"));
     QAction* rotate = addButton(buttons, "rotateButton", QStringLiteral("Rotate"), QStringLiteral("Rotate the device"));
     QAction* shot = addButton(buttons, "screenshotButton", QStringLiteral("Shot"), QStringLiteral("Save the current frame as PNG"));
     m_recordAction = addButton(buttons, "recordButton", kRecordIdleText,

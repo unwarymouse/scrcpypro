@@ -1061,6 +1061,7 @@ private slots:
         auto* back = child<QToolButton>(tab, "backButton");
         QCOMPARE(detach->x(), home->x());
         QVERIFY(detach->y() < home->y() && home->y() < back->y());   // stacked, Detach on top
+        QVERIFY(child<QToolButton>(tab, "volumeUpButton")->y() < child<QToolButton>(tab, "volumeDownButton")->y());
         for (const char* name : {"backButton", "recentsButton", "powerButton", "screenButton", "rotateButton"})
             QVERIFY2(child<QToolButton>(tab, name)->width() == home->width(), name);
         QVERIFY2(column->width() <= 140, qPrintable(QString::number(column->width())));   // a narrow column
