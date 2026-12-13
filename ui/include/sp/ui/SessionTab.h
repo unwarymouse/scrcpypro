@@ -25,8 +25,8 @@ class AudioOutput;
 class StatsOverlay;
 class VideoView;
 
-// One native session's tab page: a toolbar (Detach, Home, Back, Recents, Power, Screen on/off, Volume−,
-// Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats) over the VideoView, with an
+// One native session's tab page: a button column (Detach, Home, Back, Recents, Power, Screen on/off, Volume−,
+// Volume+, Rotate, Screenshot, Record, Keyboard capture, Fullscreen, Stats, Mute) left of the VideoView, with an
 // overlay on the view while not streaming ("Deploying…", "Connecting…", "Reconnecting (attempt
 // n/3)…", "Error: …" with Retry and Close).
 //
@@ -41,13 +41,14 @@ class VideoView;
 //
 // Record toggles ScrcpySession::startRecording() (file from the record picker, container by its
 // extension) / stopRecording(). While recording the button reads "⏺ REC" in red and a red
-// "REC <file name>" label sits next to the stats (also in statusText()); recordingFailed() becomes
+// "REC <file name>" label (elided to the column's width) sits under the buttons (also in statusText()); recordingFailed() becomes
 // an "ERROR: …" console line and a Toast.
 //
 // The buttons are QActions of a QToolBar with short labels (tooltips say the rest); each one's
-// QToolButton keeps the object name (detachButton, homeButton, ...). When the tab is narrower than
-// the row, the last ones move into the menu of the toolbar's » button, so the toolbar never
-// dictates the window's minimum width. Detach/Dock comes first: a narrow window always shows it.
+// QToolButton keeps the object name (detachButton, homeButton, ...). The toolbar is vertical, all
+// buttons the column's width; when the tab is shorter than the column, the last ones move into the
+// menu of its » button, so the column never dictates the window's minimum height. Detach/Dock comes
+// first: a short window always shows it.
 //
 // Detach ("⇱ Detach") emits detachRequested(); while the tab sits in its own window
 // (setFloating(true)) the same button reads "⇲ Dock" and emits dockRequested(). The owner moves
@@ -114,8 +115,14 @@ signals:
     void dockRequested();         // the same button while floating
     void recordingStoppedByUser();   // the Record button stopped a recording (not a failure or session end)
 
+protected:
+    // A column button's font changed (Fonts::apply): the column's width follows.
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     QWidget* buildToolbar(Fonts* fonts);
+    // A vertical QToolBar centres each button at its own width: give them all the widest one's.
+    void equalizeButtonWidths();
     // An action of `bar` (shown in the » menu when it does not fit) whose button is `objectName`.
     QAction* addButton(QToolBar* bar, const char* objectName, const QString& text, const QString& tip,
                        bool checkable = false);
@@ -128,7 +135,9 @@ private:
 
     QPointer<ScrcpySession> m_session;
     VideoView* m_view = nullptr;
-    QWidget* m_toolbar = nullptr;
+    QWidget* m_toolbar = nullptr;   // the button column (objectName sessionToolbar)
+    QToolBar* m_buttons = nullptr;
+    bool m_equalizeQueued = false;   // one equalizeButtonWidths() for a burst of font changes
     QFrame* m_overlay = nullptr;
     QLabel* m_overlayLabel = nullptr;
     QPushButton* m_retryButton = nullptr;

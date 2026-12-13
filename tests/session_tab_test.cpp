@@ -1037,23 +1037,48 @@ private slots:
         QCOMPARE(tab->session()->state(), State::Streaming);
     }
 
-    void toolbar_is_compact_with_overflow()
+    // The buttons are a column left of the video, every one the column's width; a short tab puts
+    // the last ones behind the » button instead of setting the window's minimum height.
+    void toolbar_is_a_column_with_overflow()
     {
         TabRig rig(quietOptions(), m_port);   // not started: only the layout matters
         SessionTab* tab = rig.tab.get();
-        // The toolbar does not set the window's minimum width any more.
-        QVERIFY2(tab->minimumSizeHint().width() <= 420, qPrintable(QString::number(tab->minimumSizeHint().width())));
-        tab->resize(360, 640);
+        tab->resize(800, 2400);
+        tab->show();
+        QVERIFY(QTest::qWaitForWindowExposed(tab));
+        auto* column = child<QWidget>(tab, "sessionToolbar");
+        auto* view = child<QWidget>(tab, "videoView");
+        QVERIFY(column && view);
+        QTRY_VERIFY(view->width() > 0);
+        QVERIFY(column->geometry().right() < view->mapTo(tab, QPoint(0, 0)).x());   // left of the video
+        QCOMPARE(view->height(), tab->height());                         // the video gets the full height
         auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
         QVERIFY(ext);
+        QTRY_VERIFY(!ext->isVisible());   // everything fits: no »
+
+        auto* detach = child<QToolButton>(tab, "detachButton");
+        auto* home = child<QToolButton>(tab, "homeButton");
+        auto* back = child<QToolButton>(tab, "backButton");
+        QCOMPARE(detach->x(), home->x());
+        QVERIFY(detach->y() < home->y() && home->y() < back->y());   // stacked, Detach on top
+        for (const char* name : {"backButton", "recentsButton", "powerButton", "screenButton", "rotateButton"})
+            QVERIFY2(child<QToolButton>(tab, name)->width() == home->width(), name);
+        QVERIFY2(column->width() <= 140, qPrintable(QString::number(column->width())));   // a narrow column
+        QFont bigger = detach->font();   // what Fonts::apply does: the column widens with the font
+        bigger.setPointSize(bigger.pointSize() * 2);
+        const int before = home->minimumWidth();
+        detach->setFont(bigger);
+        QTRY_VERIFY(home->minimumWidth() > before);
+        QCOMPARE(home->minimumWidth(), detach->sizeHint().width());
+
+        QVERIFY2(tab->minimumSizeHint().height() <= 360, qPrintable(QString::number(tab->minimumSizeHint().height())));
+        tab->resize(800, 300);
         QTRY_VERIFY(ext->isVisible());   // the last buttons are behind »
         QCOMPARE(ext->focusPolicy(), Qt::NoFocus);
-        QVERIFY(child<QToolButton>(tab, "homeButton")->isVisible());
-        QVERIFY(tab->width() <= 360);
-        tab->resize(2400, 640);   // everything fits: no »
-        QTRY_VERIFY(!ext->isVisible());
-        QVERIFY(child<QToolButton>(tab, "detachButton")->isVisible());
-        QVERIFY(child<QLabel>(tab, "recordLabel")->maximumWidth() <= 220);   // a long file name stays short
+        QVERIFY(detach->isVisible());
+        QVERIFY(home->isVisible());
+        QVERIFY(!child<QToolButton>(tab, "statsButton")->isVisible());
+        QVERIFY(tab->height() <= 300);
     }
 
     // Found by review: buttons added with QToolBar::addWidget() never show up in the » menu, so the
@@ -1072,7 +1097,7 @@ private slots:
         child<QToolButton>(tab, "detachButton")->click();
         QPointer<FloatingSessionWindow> win(floatingOf(tab));
         QVERIFY(win);
-        win->resize(360, 640);   // a narrow floating window
+        win->resize(640, 320);   // a short floating window
         auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
         QVERIFY(ext);
         QTRY_VERIFY(ext->isVisible());

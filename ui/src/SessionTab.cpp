@@ -38,6 +38,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace sp::ui {
 
 using proto::KeyAction;
@@ -48,7 +50,6 @@ namespace {
 
 constexpr float kScrollNotchFraction = 16.0f;   // one wheel notch = 1/16 (ControlMessage.h)
 constexpr int kFullscreenHintMs = 4000;
-constexpr int kRecordLabelMaxWidth = 220;   // a long file name must not widen the toolbar
 constexpr const char* kRecordRed = "#da3633";
 const QString kRecordIdleText = QStringLiteral("Record");
 const QString kRecordActiveText = QStringLiteral("\u23FA REC");
@@ -60,7 +61,7 @@ const QString kDockTip = QStringLiteral("Put this device back into a tab of the 
 QString toolbarStyle()
 {
     return QStringLiteral(
-               "QFrame#sessionToolbar { background: %1; border-bottom: 1px solid %2; }"
+               "QFrame#sessionToolbar { background: %1; border-right: 1px solid %2; }"
                "QToolBar#sessionButtons { background: transparent; border: none; spacing: 5px; padding: 0px; }"
                "QToolButton#qt_toolbar_ext_button { padding: 0px; border: none; }"
                "QToolButton { background: transparent; border: 1px solid %2; border-radius: 4px;"
@@ -74,11 +75,11 @@ QString toolbarStyle()
              QLatin1String(kRecordRed));
 }
 
-// The toolbar's » button: the style's own arrow is dark on the dark theme. 12 px wide, the
-// style's toolbar extension extent, so it is drawn unscaled.
+// The column's » button (pointing down): the style's own arrow is dark on the dark theme. 12 px
+// tall, the style's toolbar extension extent, so it is drawn unscaled.
 QIcon overflowIcon()
 {
-    QPixmap pm(12, 18);
+    QPixmap pm(18, 12);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::TextAntialiasing);
@@ -87,6 +88,8 @@ QIcon overflowIcon()
     font.setBold(true);
     p.setFont(font);
     p.setPen(QColor(theme::kTextPri));
+    p.translate(18, 0);
+    p.rotate(90);
     p.drawText(QRect(0, 0, 12, 18), Qt::AlignCenter, QStringLiteral("\u00BB"));
     return QIcon(pm);
 }
@@ -109,7 +112,8 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
 {
     m_screenOn = !session->options().turnScreenOff;
 
-    auto* v = new QVBoxLayout(this);
+    // The buttons in a column left of the video: the video gets the tab's whole height.
+    auto* v = new QHBoxLayout(this);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
     m_toolbar = buildToolbar(fonts);
@@ -246,8 +250,38 @@ QAction* SessionTab::addButton(QToolBar* bar, const char* objectName, const QStr
         b->setObjectName(QLatin1String(objectName));
         b->setFocusPolicy(Qt::NoFocus);   // the view keeps the keyboard
         b->setAutoRaise(false);
+        b->installEventFilter(this);   // FontChange -> equalizeButtonWidths()
     }
     return action;
+}
+
+void SessionTab::equalizeButtonWidths()
+{
+    if (!m_buttons)
+        return;   // still building
+    QList<QToolButton*> column;
+    int widest = 0;
+    for (QAction* a : m_buttons->actions()) {
+        if (auto* b = qobject_cast<QToolButton*>(m_buttons->widgetForAction(a))) {
+            column << b;
+            widest = std::max(widest, b->sizeHint().width());   // the minimum width never changes the hint
+        }
+    }
+    for (QToolButton* b : std::as_const(column))
+        b->setMinimumWidth(widest);
+}
+
+bool SessionTab::eventFilter(QObject* watched, QEvent* event)
+{
+    // Queued: the filter runs before the button's own handler drops its cached size hint.
+    if (event->type() == QEvent::FontChange && qobject_cast<QToolButton*>(watched) && !m_equalizeQueued) {
+        m_equalizeQueued = true;
+        QMetaObject::invokeMethod(this, [this] {
+            m_equalizeQueued = false;
+            equalizeButtonWidths();
+        }, Qt::QueuedConnection);
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 QWidget* SessionTab::buildToolbar(Fonts* fonts)
@@ -255,16 +289,20 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
     auto* bar = new QFrame(this);
     bar->setObjectName(QStringLiteral("sessionToolbar"));
     bar->setStyleSheet(toolbarStyle());
-    auto* h = new QHBoxLayout(bar);
-    h->setContentsMargins(8, 5, 8, 5);
+    bar->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    auto* h = new QVBoxLayout(bar);
+    h->setContentsMargins(6, 8, 6, 8);
     h->setSpacing(5);
-    // The buttons overflow into the » menu instead of setting the window's minimum width.
+    // A vertical column; the buttons that do not fit overflow into the » menu instead of setting
+    // the window's minimum height.
     auto* buttons = new QToolBar(bar);
     buttons->setObjectName(QStringLiteral("sessionButtons"));
+    buttons->setOrientation(Qt::Vertical);
     buttons->setMovable(false);
     buttons->setFloatable(false);
     buttons->setFocusPolicy(Qt::NoFocus);
     buttons->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_buttons = buttons;
     h->addWidget(buttons, 1);
 
     m_detachAction = addButton(buttons, "detachButton", kDetachText, kDetachTip);   // first: never behind »
@@ -297,9 +335,11 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
         ext->setIcon(overflowIcon());
         ext->setToolTip(QStringLiteral("More buttons"));
     }
+    // Under the buttons, elided to the column's width (updateRecordUi): the file name never widens it.
     m_recordLabel = new QLabel(bar);
     m_recordLabel->setObjectName(QStringLiteral("recordLabel"));
-    m_recordLabel->setMaximumWidth(kRecordLabelMaxWidth);
+    m_recordLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_recordLabel->setAlignment(Qt::AlignHCenter);
     m_recordLabel->setVisible(false);
     h->addWidget(m_recordLabel);
 
@@ -308,6 +348,7 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
             fonts->reg(b, QStringLiteral("label_sm"));
         fonts->reg(m_recordLabel, QStringLiteral("label_sm"));
     }
+    equalizeButtonWidths();
 
     connect(home, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::Home); });
     connect(back, &QAction::triggered, this, [this] { sendKeyPress(proto::akey::Back); });
@@ -546,7 +587,11 @@ void SessionTab::updateRecordUi()
     m_recordAction->setToolTip(on ? QStringLiteral("Recording to %1 — click to stop")
                                         .arg(QDir::toNativeSeparators(m_session->recordingPath()))
                                   : QStringLiteral("Record the video to a .mkv or .mp4 file (a new file after each reconnect)"));
-    m_recordLabel->setText(on ? QStringLiteral("REC %1").arg(QFileInfo(m_session->recordingPath()).fileName()) : QString());
+    const QString name = on ? QFileInfo(m_session->recordingPath()).fileName() : QString();
+    const int width = std::max(m_buttons->width(), m_buttons->sizeHint().width());
+    m_recordLabel->setText(on ? m_recordLabel->fontMetrics().elidedText(QStringLiteral("REC %1").arg(name), Qt::ElideMiddle, width)
+                              : QString());
+    m_recordLabel->setToolTip(name);
     m_recordLabel->setVisible(on);
 }
 
