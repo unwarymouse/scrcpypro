@@ -26,9 +26,8 @@ const char* const kLogPreview = "[12:34:56] $ scrcpy --serial 192.168.1.42:5555 
 
 // The Settings keys this dialog edits; OK copies exactly these into the live settings.
 const char* const kDialogKeys[] = {
-    "uiFontFamily",       "uiFontSize",      "uiFontColor",        "logFontFamily", "logFontSize",
-    "logFontColor",       "wordWrap",        "adbPathOverride",    "scrcpyPathOverride",
-    "screenshotDir",      "recordDir",       "restartAdbOnLaunch", "minimizeToTray",
+    "uiFontFamily",    "uiFontSize",         "logFontFamily", "logFontSize", "logFontColor",      "wordWrap",
+    "adbPathOverride", "scrcpyPathOverride", "screenshotDir", "recordDir",   "restartAdbOnLaunch", "minimizeToTray",
 };
 
 QJsonObject dialogFields(const Settings& s)
@@ -180,7 +179,6 @@ void SettingsDialog::buildFontSection(QVBoxLayout* col, const QString& title, bo
     const QString prefix = ui ? QStringLiteral("uiFont") : QStringLiteral("logFont");
     QString& family = ui ? m_candidate.uiFontFamily : m_candidate.logFontFamily;
     int& size = ui ? m_candidate.uiFontSize : m_candidate.logFontSize;
-    const QString& color = ui ? m_candidate.uiFontColor : m_candidate.logFontColor;
 
     sec.family = new QFontComboBox(body);
     sec.family->setObjectName(prefix + QStringLiteral("Family"));
@@ -213,13 +211,16 @@ void SettingsDialog::buildFontSection(QVBoxLayout* col, const QString& title, bo
     sizeRow->addWidget(sec.size, 1);
     sizeRow->addWidget(sec.sizeValue);
 
-    sec.swatch = new QPushButton(body);
-    sec.swatch->setObjectName(prefix + QStringLiteral("Color"));
-    sec.swatch->setAccessibleName(ui ? QStringLiteral("UI font colour") : QStringLiteral("Output font colour"));
-    sec.swatch->setAutoDefault(false);
-    styleSwatch(sec.swatch, color);
-    connect(sec.swatch, &QPushButton::clicked, this, [this, ui] { pickColor(ui); });
-    labelledRow(col, QStringLiteral("Color"), 60)->addWidget(sec.swatch, 1);
+    // Only the output font has a colour: the UI text keeps the theme's colours.
+    if (!ui) {
+        sec.swatch = new QPushButton(body);
+        sec.swatch->setObjectName(prefix + QStringLiteral("Color"));
+        sec.swatch->setAccessibleName(QStringLiteral("Output font colour"));
+        sec.swatch->setAutoDefault(false);
+        styleSwatch(sec.swatch, m_candidate.logFontColor);
+        connect(sec.swatch, &QPushButton::clicked, this, &SettingsDialog::pickColor);
+        labelledRow(col, QStringLiteral("Color"), 60)->addWidget(sec.swatch, 1);
+    }
 
     sec.preview = new QLabel(previewText, body);
     sec.preview->setObjectName(prefix + QStringLiteral("Preview"));
@@ -303,16 +304,14 @@ QLineEdit* SettingsDialog::addPathRow(QVBoxLayout* col, const QString& label, co
     return edit;
 }
 
-void SettingsDialog::pickColor(bool ui)
+void SettingsDialog::pickColor()
 {
-    QString& color = ui ? m_candidate.uiFontColor : m_candidate.logFontColor;
-    const QColor chosen = QColorDialog::getColor(QColor(color), this,
-                                                 ui ? QStringLiteral("Choose UI font color")
-                                                    : QStringLiteral("Choose Output font color"));
+    QString& color = m_candidate.logFontColor;
+    const QColor chosen = QColorDialog::getColor(QColor(color), this, QStringLiteral("Choose Output font color"));
     if (!chosen.isValid())
         return;
     color = chosen.name().toUpper();
-    styleSwatch((ui ? m_ui : m_log).swatch, color);
+    styleSwatch(m_log.swatch, color);
     refreshPreviews();
     preview();
 }
@@ -328,15 +327,15 @@ void SettingsDialog::resetToDefaults()
 
 void SettingsDialog::syncWidgets()
 {
-    const auto syncFont = [](FontSection& sec, const QString& family, int size, const QString& color) {
+    const auto syncFont = [](FontSection& sec, const QString& family, int size) {
         const QSignalBlocker b1(sec.family), b2(sec.size);
         sec.family->setCurrentFont(QFont(family));
         sec.size->setValue(size);
         sec.sizeValue->setText(QString::number(size));
-        styleSwatch(sec.swatch, color);
     };
-    syncFont(m_ui, m_candidate.uiFontFamily, m_candidate.uiFontSize, m_candidate.uiFontColor);
-    syncFont(m_log, m_candidate.logFontFamily, m_candidate.logFontSize, m_candidate.logFontColor);
+    syncFont(m_ui, m_candidate.uiFontFamily, m_candidate.uiFontSize);
+    syncFont(m_log, m_candidate.logFontFamily, m_candidate.logFontSize);
+    styleSwatch(m_log.swatch, m_candidate.logFontColor);
 
     const QSignalBlocker b1(m_wordWrap), b2(m_adbPath), b3(m_scrcpyPath), b4(m_screenshotDir), b5(m_recordDir),
         b6(m_restartAdb), b7(m_minimizeToTray);
@@ -357,7 +356,7 @@ void SettingsDialog::refreshPreviews()
         preview->setFont(QFont(family, size));
         preview->setStyleSheet(colorQss(color));
     };
-    refresh(m_ui.preview, m_candidate.uiFontFamily, m_candidate.uiFontSize, m_candidate.uiFontColor);
+    refresh(m_ui.preview, m_candidate.uiFontFamily, m_candidate.uiFontSize, QString::fromLatin1(theme::kTextPri));
     refresh(m_log.preview, m_candidate.logFontFamily, m_candidate.logFontSize, m_candidate.logFontColor);
 }
 

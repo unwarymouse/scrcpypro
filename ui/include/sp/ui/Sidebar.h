@@ -22,8 +22,8 @@ class OptionsPanel;
 // The left column of the main window (_build_sidebar of the Python launcher, fixed width 300):
 // Detect (F5) above a scroll area holding DEVICES (a card of DeviceRow), Screenshot, MANUAL
 // CONNECTION (ip, port, "Pair new device…" -> pairRequested()), SCRCPY OPTIONS, WINDOW & INPUT,
-// CAPTURE & RELIABILITY, "Open in external scrcpy window" and Connect (F6, primary; enabled once a
-// row is selected or an IP is typed).
+// CAPTURE & RELIABILITY, "Open in external scrcpy window", Connect (F6, primary; enabled once a
+// row is selected or an IP is typed) and "Settings…" (-> settingsRequested()).
 //
 // The three option sections are an embedded OptionsPanel (shared with DeviceOptionsDialog), bound
 // both ways to SessionOptions: setOptions() fills them without emitting, options() reads them,
@@ -46,6 +46,7 @@ public:
     // selected row's drops the selection), nothing is auto-selected, so a refresh never undoes it.
     void setDevices(const QList<SidebarDevice>& devices);
     void setScanning(bool scanning);   // disables Detect and shows "Scanning…"
+    QPushButton* settingsButton() const { return m_settings; }   // "Settings…" (objectName "ghost", for the style)
 
     QString selectedId() const;
     QString manualEndpoint() const;    // "ip:port" from the entries (port defaults to 5555), or "" (also for a port outside 1-65535)
@@ -73,6 +74,7 @@ signals:
     void deviceAction(const QString& id, const QString& action);
     void screenshotRequested(const QString& id);
     void pairRequested();   // "Pair new device…" (Android 11+ wireless debugging)
+    void settingsRequested();   // "Settings…" at the bottom of the column
     void optionsChanged(const sp::SessionOptions& options);
     void forceWirelessChanged(bool on);
 
@@ -101,6 +103,7 @@ private:
     QCheckBox* m_forceWireless = nullptr;
     QCheckBox* m_externalMode = nullptr;
     QPushButton* m_connect = nullptr;
+    QPushButton* m_settings = nullptr;
 };
 
 } // namespace sp::ui

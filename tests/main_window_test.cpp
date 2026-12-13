@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabBar>
@@ -781,35 +782,25 @@ private slots:
         QCOMPARE(saved.byId(kPixelSerial)->nickname, QStringLiteral("Desk phone"));
     }
 
-    // Settings → UI FONT → Color: as in the Python launcher it colours the header's "scrcpy pro";
-    // from the saved settings, live while the dialog previews, back on Cancel, and after OK.
-    void ui_font_color_colours_the_title()
+    // No header bar over the tabs: Settings opens from the sidebar's button, once (a second click
+    // raises the open dialog).
+    void settings_opens_from_sidebar()
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        {
-            sp::Settings saved(dir.filePath(QStringLiteral("settings.json")));
-            saved.uiFontColor = QStringLiteral("#FF0000");
-            QVERIFY(saved.save());
-        }
         AppController c(dir.path());
-        auto* title = c.window()->findChild<QLabel*>(QStringLiteral("titleLabel"));
-        QVERIFY(title);
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+        MainWindow* w = c.window();
+        for (const char* gone : {"header", "titleLabel", "statusLabel", "settingsButton"})
+            QVERIFY2(!w->findChild<QWidget*>(QLatin1String(gone)), gone);
 
-        emit c.window()->settingsRequested();
-        auto* dlg = c.window()->findChild<sp::ui::SettingsDialog*>();
+        QVERIFY(!w->findChild<sp::ui::SettingsDialog*>());
+        w->sidebar()->settingsButton()->click();
+        auto* dlg = w->findChild<sp::ui::SettingsDialog*>();
         QVERIFY(dlg);
-        sp::Settings candidate{QString()};
-        candidate.applyJson(c.settings()->toJson());
-        candidate.uiFontColor = QStringLiteral("#00FF00");
-        emit dlg->previewChanged(candidate);
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#00FF00"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
-        dlg->reject();   // previews the saved settings again
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
-
-        c.settings()->applyJson(QJsonObject{{QStringLiteral("uiFontColor"), QStringLiteral("#0000FF")}});   // what OK does
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#0000FF"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+        QVERIFY(dlg->isVisible());
+        w->sidebar()->settingsButton()->click();
+        QCOMPARE(w->findChildren<sp::ui::SettingsDialog*>().size(), 1);
+        dlg->reject();
     }
 
     void console_tab_not_closable()
@@ -1002,7 +993,6 @@ private slots:
         QCOMPARE(w->windowTitle(), QStringLiteral("scrcpy pro"));
 
         w->setStatus(QStringLiteral("connected → 10.0.0.7"), QColor(sp::ui::theme::kAccent));
-        QCOMPARE(w->findChild<QLabel*>(QStringLiteral("statusLabel"))->text(), QStringLiteral("connected → 10.0.0.7"));
         QCOMPARE(w->findChild<QLabel*>(QStringLiteral("statusBarLabel"))->text(), QStringLiteral("connected → 10.0.0.7"));
         QVERIFY(w->findChild<QLabel*>(QStringLiteral("statusDot"))->styleSheet().contains(
             QLatin1String(sp::ui::theme::kAccent)));

@@ -151,6 +151,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     connect(sidebar, &Sidebar::deviceAction, this, &AppController::onDeviceAction);
     connect(sidebar, &Sidebar::screenshotRequested, this, &AppController::takeAdbScreenshot);
     connect(sidebar, &Sidebar::pairRequested, this, &AppController::openPairDialog);
+    connect(sidebar, &Sidebar::settingsRequested, this, &AppController::openSettings);
     connect(sidebar, &Sidebar::optionsChanged, this, [this](const SessionOptions& options) {
         m_settings->defaultOptions = options;
         m_settings->save();
@@ -160,7 +161,6 @@ AppController::AppController(const QString& configDir, QObject* parent)
         m_settings->save();
     });
 
-    connect(m_window.get(), &MainWindow::settingsRequested, this, &AppController::openSettings);
     connect(m_window.get(), &MainWindow::quitRequested, this, &AppController::shutdown);
     connect(m_window.get(), &MainWindow::tabCloseRequested, this, [this](int index) {
         // The tab's close button and Ctrl+W: a user stop; the tab goes once the session has stopped.
@@ -400,10 +400,7 @@ void AppController::openSettings()
     auto* dialog = new SettingsDialog(m_settings.get(), m_fonts.get(), m_window.get());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &SettingsDialog::previewChanged, this,
-            [this](const Settings& candidate) {
-                m_window->console()->applyLogStyle(candidate);
-                m_window->setTitleColor(candidate.uiFontColor);
-            });
+            [this](const Settings& candidate) { m_window->console()->applyLogStyle(candidate); });
     m_settingsDialog = dialog;
     dialog->show();
 }
@@ -412,7 +409,6 @@ void AppController::applySettings()
 {
     m_fonts->apply(*m_settings);
     m_window->console()->applyLogStyle(*m_settings);
-    m_window->setTitleColor(m_settings->uiFontColor);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
     m_native->setScreenshotDir(m_settings->screenshotDir);
     m_native->setRecordDir(recordDir());

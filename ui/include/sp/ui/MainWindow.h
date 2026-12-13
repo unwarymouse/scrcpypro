@@ -20,9 +20,9 @@ class Fonts;
 class Sidebar;
 
 // The main window (_build_right_panel / _build_status_bar of the Python launcher): a splitter with
-// the Sidebar on the left and, on the right, a header (status dot, "scrcpy pro", status text,
-// ⚙ Settings) over the tab area, then a one-line status bar. Tab 0 is the Console and has no close
-// button; session tabs added with addSessionTab() are closable.
+// the Sidebar on the left and the tab area on the right, then a one-line status bar (status dot +
+// text). Tab 0 is the Console and has no close button; session tabs added with addSessionTab() are
+// closable. Settings opens from the Sidebar (Sidebar::settingsRequested).
 //
 // Session tabs can be dragged into any order; the Console stays at index 0 (a press on it only
 // selects it, a drag of a session tab stops right after it, and any other move that would
@@ -32,7 +32,7 @@ class Sidebar;
 //
 // Purely layout, shortcuts and persistence: F11 toggles full screen, Ctrl+W asks to close the
 // current session tab (F5/F6 are the Sidebar's window-wide shortcuts). In full screen a session
-// tab gets the whole screen: the sidebar, header, tab bar and status bar are hidden while the
+// tab gets the whole screen: the sidebar, tab bar and status bar are hidden while the
 // current tab is a session tab (no reparenting; the tab hides its own toolbar). The geometry and splitter
 // state are restored from `settings` at construction and written back into it by closeEvent();
 // saving the file is up to the quitRequested() receiver (AppController::shutdown), so it happens
@@ -49,12 +49,9 @@ public:
     int addSessionTab(QWidget* page, const QString& title, const QColor& dot);   // closable, made current; returns index
     // Like addSessionTab() at `index` (at least 1: never before the Console); returns the index.
     int insertSessionTab(int index, QWidget* page, const QString& title, const QColor& dot);
-    void setStatus(const QString& text, const QColor& dot);   // header dot + label, and the status bar line
+    void setStatus(const QString& text, const QColor& dot);   // the status bar's dot and line
     void setTitleForSessions(int n, const QString& singleIp);  // "scrcpy pro", "scrcpy pro — <ip>", "scrcpy pro — N devices"
     void setSessionTabDot(QWidget* page, const QColor& dot);   // the tab's state dot; ignored for unknown pages
-    // The header's "scrcpy pro" label: Settings::uiFontColor (the Python launcher's _apply_ui_color).
-    // Set from `settings` at construction; AppController applies changes and previews.
-    void setTitleColor(const QString& color);
 
     bool isFullscreenMode() const { return m_fullscreen; }
 
@@ -66,7 +63,6 @@ public slots:
 signals:
     void tabCloseRequested(int index);   // never for the Console tab (close button, middle-click, Ctrl+W)
     void detachRequested(int index);     // never for the Console tab (double-click)
-    void settingsRequested();
     void fullscreenToggled();
     void quitRequested();
 
@@ -78,7 +74,6 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    QWidget* buildHeader(Fonts* fonts);
     QWidget* buildStatusBar(Fonts* fonts);
     void toggleFullscreen();
     void updateChrome();
@@ -90,13 +85,10 @@ private:
     ConsoleWidget* m_console = nullptr;
     QTabWidget* m_tabs = nullptr;
     QSplitter* m_splitter = nullptr;
-    QWidget* m_header = nullptr;
     QWidget* m_statusBar = nullptr;
     bool m_fullscreen = false;
     bool m_wasMaximized = false;   // before full screen: restored when it ends
     QLabel* m_statusDot = nullptr;
-    QLabel* m_titleLabel = nullptr;
-    QLabel* m_statusLabel = nullptr;
     QLabel* m_barLabel = nullptr;
     int m_middlePressIndex = -1;   // the tab a middle-click started on
     int m_grabOffset = -1;         // a session tab's left-button press: mouse x - the tab's left edge

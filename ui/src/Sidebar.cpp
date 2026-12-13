@@ -244,6 +244,17 @@ void Sidebar::build()
     });
     col->addSpacing(8);
     col->addWidget(m_connect);
+
+    // The Settings dialog (fonts, paths, behaviour), opened by the controller.
+    m_settings = new QPushButton(QStringLiteral("⚙  Settings…"), content);
+    m_settings->setObjectName(QStringLiteral("ghost"));
+    m_settings->setAccessibleName(QStringLiteral("Settings"));
+    m_settings->setToolTip(QStringLiteral("Fonts, paths and behaviour"));
+    if (m_fonts)
+        m_fonts->reg(m_settings, QStringLiteral("ui_sm"));
+    connect(m_settings, &QPushButton::clicked, this, &Sidebar::settingsRequested);
+    col->addSpacing(4);
+    col->addWidget(m_settings);
     col->addStretch(1);
 }
 
