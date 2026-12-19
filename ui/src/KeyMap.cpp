@@ -80,6 +80,11 @@ KeyMapping mapKey(int qtKey, Qt::KeyboardModifiers mods, const QString& text)
     if (altGr)
         return {0, true};
 
+    // Dead key, then a letter: the key is the letter's, only the text has the accent.
+    if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z && printable && text.at(0).unicode() > 0x7F
+        && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+        && text.normalized(QString::NormalizationForm_D).at(0).toUpper().unicode() == qtKey)
+        return {0, true};
     if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z)   // letters stay raw so WASD works in games
         return {akey::A + (qtKey - Qt::Key_A), false};
     if (qtKey == Qt::Key_Space)

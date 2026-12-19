@@ -17,6 +17,7 @@
 #include <QWheelEvent>
 
 #include <atomic>
+#include <utility>
 
 // The shaders live in a static library's qrc; an unreferenced resource object would be dropped
 // by the linker, so register it explicitly. Q_INIT_RESOURCE must be used outside any namespace.
@@ -349,8 +350,11 @@ void VideoView::wheelEvent(QWheelEvent* e)
         e->ignore();
         return;
     }
-    const QPointF notches = e->pixelDelta().isNull() ? QPointF(e->angleDelta()) / kAngleDeltaPerNotch
-                                                     : QPointF(e->pixelDelta()) / kPixelDeltaPerNotch;
+    // On X11 pixelDelta is the driver's own unit (15 or 120 for one detent of a plain wheel).
+    static const bool pixelsUnreliable = QGuiApplication::platformName() == QLatin1String("xcb");
+    const bool usePixels = !pixelsUnreliable && !e->pixelDelta().isNull();
+    const QPointF notches = usePixels ? QPointF(e->pixelDelta()) / kPixelDeltaPerNotch
+                                      : QPointF(e->angleDelta()) / kAngleDeltaPerNotch;
     // Qt's horizontal delta is positive to the LEFT (QWheelEvent::inverted()); hscroll is positive
     // to the right (Android AXIS_HSCROLL, scrcpy's SDL x). Vertical: both away from the user.
     emit scroll(*p, presentedFrameSize(), float(-notches.x()), float(notches.y()));
@@ -406,6 +410,16 @@ quint32 keyIdentity(const QKeyEvent* e)
     return e->nativeScanCode() ? e->nativeScanCode() : (quint32(e->key()) | 0x80000000u);
 }
 
+constexpr quint8 kHidLeftCtrl = 0xE0, kHidLeftShift = 0xE1, kHidLeftAlt = 0xE2, kHidLeftMeta = 0xE3;
+constexpr quint8 kHidRightShift = 0xE5, kHidRightAlt = 0xE6, kHidRightMeta = 0xE7;
+constexpr quint8 kHidRightOffset = 4;   // left modifier usage -> right one
+
+// m_heldHid identity of a left modifier pressed by syncHidModifiers(): neither a scan code nor a Qt key.
+quint32 syncedIdentity(quint8 leftUsage)
+{
+    return 0x40000000u | leftUsage;
+}
+
 } // namespace
 
 void VideoView::keyPressEvent(QKeyEvent* e)
@@ -429,6 +443,17 @@ void VideoView::keyPressEvent(QKeyEvent* e)
             return;
         }
         if (!e->isAutoRepeat()) {   // the device repeats a held key itself
+            if (usage < kHidLeftCtrl)
+                syncHidModifiers(mods);
+#ifdef Q_OS_WIN
+            // Windows sends AltGr as a left Ctrl and a right Alt at the same moment. On the device
+            // Ctrl+AltGr is another combination, which types nothing: take that Ctrl back.
+            constexpr quint64 kAltGrCtrlMs = 5;
+            if (usage == kHidLeftCtrl)
+                m_hidCtrlTime = e->timestamp();
+            else if (usage == kHidRightAlt && e->timestamp() - m_hidCtrlTime <= kAltGrCtrlMs)
+                releaseHid(m_heldHid.key(kHidLeftCtrl));
+#endif
             m_heldHid.insert(keyIdentity(e), usage);
             emit hidKey(usage, true);
         }
@@ -454,10 +479,19 @@ void VideoView::keyReleaseEvent(QKeyEvent* e)
         e->ignore();
         return;
     }
-    if (const auto hid = m_heldHid.constFind(keyIdentity(e)); hid != m_heldHid.cend()) {
-        const quint8 usage = hid.value();
-        m_heldHid.erase(hid);
-        emit hidKey(usage, false);
+    if (m_hidKeyboard) {
+        const quint8 usage = hidUsage(e);
+        if (usage >= kHidLeftCtrl && usage <= kHidRightMeta)
+            releaseHid(syncedIdentity(quint8(usage & ~kHidRightOffset)));
+#ifdef Q_OS_WIN
+        // With both Shift keys down, Windows reports only the last release: it stands for both.
+        if (usage == kHidLeftShift || usage == kHidRightShift)
+            for (quint32 identity : m_heldHid.keys(quint8(usage ^ kHidRightOffset)))
+                releaseHid(identity);
+#endif
+    }
+    if (m_heldHid.contains(keyIdentity(e))) {
+        releaseHid(keyIdentity(e));
         return;
     }
     const auto it = m_heldKeys.constFind(keyIdentity(e));
@@ -487,6 +521,40 @@ void VideoView::releaseHeldButtons()
     for (Qt::MouseButton b : {Qt::RightButton, Qt::MiddleButton, Qt::BackButton})
         if (held.testFlag(b))
             emitButtonKey(b, KeyAction::Up);
+}
+
+void VideoView::releaseHid(quint32 identity)
+{
+    const auto it = m_heldHid.constFind(identity);
+    if (it == m_heldHid.cend())
+        return;
+    const quint8 usage = it.value();
+    m_heldHid.erase(it);
+    emit hidKey(usage, false);
+}
+
+// The device applies the modifiers it has seen pressed. One that was already down when the view
+// got the focus (Ctrl+Tab to this tab, then C) sent no press here, so it is pressed now; it goes
+// up with its physical release, or here when that release went elsewhere.
+void VideoView::syncHidModifiers(Qt::KeyboardModifiers mods)
+{
+    constexpr std::pair<Qt::KeyboardModifier, quint8> modifiers[] = {{Qt::ControlModifier, kHidLeftCtrl},
+                                                                     {Qt::ShiftModifier, kHidLeftShift},
+                                                                     {Qt::AltModifier, kHidLeftAlt},
+                                                                     {Qt::MetaModifier, kHidLeftMeta}};
+    for (const auto& [modifier, left] : modifiers) {
+        if (!mods.testFlag(modifier)) {
+            releaseHid(syncedIdentity(left));
+            continue;
+        }
+        const QList<quint8> held = m_heldHid.values();
+        if (held.contains(left) || held.contains(quint8(left + kHidRightOffset)))
+            continue;
+        if (left == kHidLeftCtrl && held.contains(kHidRightAlt))
+            continue;   // the Ctrl of a Windows AltGr
+        m_heldHid.insert(syncedIdentity(left), left);
+        emit hidKey(left, true);
+    }
 }
 
 void VideoView::releaseHeldKeys()

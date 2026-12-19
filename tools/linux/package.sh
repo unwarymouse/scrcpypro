@@ -26,6 +26,13 @@ if [ ${#missing[@]} -gt 0 ]; then
     printf '  %s\n' "${missing[@]}" >&2
     exit 1
 fi
+# The name comes from the sources, the binary from the last build: like deploy_windows.ps1, refuse a
+# build that is older than the version it would be packed as.
+reported="$(source "$here/env.sh"; "$install/lib/scrcpy_pro/scrcpy_pro" --self-test)" || true
+if [ "$reported" != "$version" ]; then
+    echo "the installed app reports version '$reported', the sources say '$version': rerun tools/linux/build.sh" >&2
+    exit 1
+fi
 name="scrcpy_pro-$version-linux-x64"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT

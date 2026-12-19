@@ -405,7 +405,9 @@ void NativeSessionManager::switchToWireless(AdbClient* adb, const QString& usbSe
 {
     if (!adb || isSwitching(usbSerial))
         return;
-    if (adbparse::DeviceEntry{usbSerial}.isWireless()) {
+    adbparse::DeviceEntry entry;
+    entry.serial = usbSerial;
+    if (entry.isWireless()) {
         // ip:port or an mDNS serial: already on Wi-Fi. `adb tcpip` would restart its adbd and drop
         // the very connection the mirror is about to use.
         emit log(QStringLiteral("Force Wireless: %1 is already connected over Wi-Fi.").arg(usbSerial), usbSerial, color);
@@ -506,8 +508,10 @@ void NativeSessionManager::retry(const QString& serial)
         e->floating->activateWindow();
     } else if (e->tab) {
         m_window->tabs()->setCurrentWidget(pageOf(e->tab));
-        if (m_dual)
-            m_dual->setActiveTab(e->tab);   // ignored for a tab outside it
+        if (m_dual && m_dual->contains(e->tab)) {   // the active phone is the one with the keyboard
+            m_dual->setActiveTab(e->tab);
+            e->tab->view()->setFocus(Qt::OtherFocusReason);
+        }
     }
     if (e->session->state() != ScrcpySession::State::Stopped || e->userStopped || e->retryPending)
         return;
@@ -540,6 +544,10 @@ void NativeSessionManager::remove(const QString& serial)
     if (e->tab) {
         QTabWidget* tabs = m_window->tabs();
         SessionTab* partner = currentPartner(e->tab);
+        // The keyboard outside the dual page (the user types in the sidebar) stays there.
+        QPointer<QWidget> typing = partner ? m_window->focusWidget() : nullptr;
+        if (typing && m_dual->isAncestorOf(typing))
+            typing = nullptr;
         if (pageOf(e->tab) != e->tab)
             splitPair();
         const int index = tabs->indexOf(e->tab);
@@ -548,7 +556,7 @@ void NativeSessionManager::remove(const QString& serial)
         delete e->tab;
         if (partner) {   // it stays on screen, not whichever tab was next to the removed one
             tabs->setCurrentWidget(partner);
-            partner->view()->setFocus(Qt::OtherFocusReason);
+            (typing ? typing.data() : partner->view())->setFocus(Qt::OtherFocusReason);
         }
     }
     delete e->floating;   // after its tab (its central widget)

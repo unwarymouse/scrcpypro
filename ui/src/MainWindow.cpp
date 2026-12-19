@@ -65,6 +65,12 @@ QIcon twoDotIcon(const QColor& left, const QColor& right)
     return QIcon(pm);
 }
 
+// The tab bar takes a single "&" (a nickname's) for a mnemonic marker: not shown, and a shortcut.
+QString tabLabel(QString title)
+{
+    return title.replace(QLatin1Char('&'), QLatin1String("&&"));
+}
+
 } // namespace
 
 MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
@@ -171,14 +177,14 @@ QWidget* MainWindow::buildStatusBar(Fonts* fonts)
 
 int MainWindow::addSessionTab(QWidget* page, const QString& title, const QColor& dot)
 {
-    const int index = m_tabs->addTab(page, dotIcon(dot), title);
+    const int index = m_tabs->addTab(page, dotIcon(dot), tabLabel(title));
     m_tabs->setCurrentIndex(index);
     return index;
 }
 
 int MainWindow::insertSessionTab(int index, QWidget* page, const QString& title, const QColor& dot)
 {
-    const int at = m_tabs->insertTab(std::max(1, index), page, dotIcon(dot), title);
+    const int at = m_tabs->insertTab(std::max(1, index), page, dotIcon(dot), tabLabel(title));
     m_tabs->setCurrentIndex(at);
     return at;
 }

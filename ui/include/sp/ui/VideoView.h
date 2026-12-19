@@ -97,6 +97,8 @@ private:
     void emitFinger(sp::proto::MotionAction action, QPoint framePos);
     void liftFinger();   // Up for an active finger (and virtual finger) at its last position
     void releaseHeldKeys();
+    void syncHidModifiers(Qt::KeyboardModifiers mods);   // modifiers pressed or released while another widget had the focus
+    void releaseHid(quint32 identity);                   // Up for that entry of m_heldHid, if it is there
     void emitButtonKey(Qt::MouseButton button, sp::proto::KeyAction action);   // right/middle/X1 -> system key
     void releaseHeldButtons();   // Up for every right/middle/X1 button whose Down was sent
     void useFallback(const char* reason);
@@ -119,6 +121,7 @@ private:
     QHash<quint32, qint32> m_heldKeys;   // scan code (or Qt key) -> keycode whose Down was sent
     bool m_hidKeyboard = false;
     QHash<quint32, quint8> m_heldHid;    // scan code (or Qt key) -> HID usage whose Down was sent
+    quint64 m_hidCtrlTime = 0;           // event timestamp of the last left Ctrl press (Windows AltGr)
     Qt::MouseButtons m_heldButtons;      // right/middle/X1 whose Down was sent
 
     // QPainter fallback. Unsupported = no GL at construction, or no context can be created at all:

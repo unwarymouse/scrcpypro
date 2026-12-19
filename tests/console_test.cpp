@@ -1,4 +1,5 @@
 #include "sp/Settings.h"
+#include "sp/ui/AppPaths.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/Theme.h"
@@ -438,6 +439,47 @@ private slots:
         s.wordWrap = true;
         console.applyLogStyle(s);
         QCOMPARE(edit->lineWrapMode(), QTextEdit::WidgetWidth);
+    }
+
+    // ── program lookup ──────────────────────────────────────────────────────
+    // Windows starts a bare "adb" from the current folder before PATH, so the lookup must never
+    // answer with one: a program lying in the folder the app was launched from would run.
+    void programs_come_from_path_not_the_current_folder()
+    {
+        namespace paths = sp::ui::paths;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QDir dir(QFileInfo(root.path()).canonicalFilePath());
+        QVERIFY(dir.mkpath("onpath") && dir.mkpath("cwd"));
+        const auto makeExe = [&dir](const QString& relative) {
+            QFile f(dir.filePath(relative));
+            return f.open(QIODevice::WriteOnly) && f.write("x") == 1
+                   && f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        const QString adb = paths::exeName("adb"), scrcpy = paths::exeName("scrcpy");
+        QVERIFY(makeExe("cwd/" + adb) && makeExe("cwd/" + scrcpy));
+
+        const QByteArray savedPath = qgetenv("PATH");
+        const QString savedCwd = QDir::currentPath();
+        sp::Settings::setLegacyPathForTests(QString());
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", savedPath);
+            QDir::setCurrent(savedCwd);
+        });
+        qputenv("PATH", QDir::toNativeSeparators(dir.filePath("onpath")).toLocal8Bit());
+        QVERIFY(QDir::setCurrent(dir.filePath("cwd")));
+
+#ifdef Q_OS_WIN   // elsewhere a bare name is looked up on PATH only
+        for (const QString& program : {paths::scrcpyProgram({}), paths::adbProgram({}, paths::scrcpyProgram({}))}) {
+            QVERIFY2(QFileInfo(program).isAbsolute() && !QFileInfo::exists(program), qPrintable(program));
+            QVERIFY(paths::describeProgram(program).endsWith(QStringLiteral(" (missing)")));
+        }
+#endif
+        QVERIFY(makeExe("onpath/" + adb) && makeExe("onpath/" + scrcpy));
+        QCOMPARE(paths::scrcpyProgram({}), dir.filePath("onpath/" + scrcpy));
+        QCOMPARE(paths::adbProgram({}, paths::scrcpyProgram({})), dir.filePath("onpath/" + adb));
+        QCOMPARE(paths::scrcpyProgram(QStringLiteral(" scrcpy ")), dir.filePath("onpath/" + scrcpy));
+        QCOMPARE(paths::adbProgram(QStringLiteral("C:/tools/adb.exe"), {}), QStringLiteral("C:/tools/adb.exe"));
     }
 
     // ── toast ───────────────────────────────────────────────────────────────

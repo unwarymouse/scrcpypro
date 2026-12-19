@@ -1,6 +1,9 @@
 qt_add_executable(scrcpy_pro WIN32 src/main.cpp)
 if(WIN32)
     target_sources(scrcpy_pro PRIVATE scrcpy_pro.rc)
+    # The RC dependency scan sees #include lines only, not the ICON file: without this a new
+    # scrcpy_pro.ico (tools/make_icon.py) left the old icon in the exe until a clean build.
+    set_source_files_properties(scrcpy_pro.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scrcpy_pro.ico")
 endif()
 target_link_libraries(scrcpy_pro PRIVATE scrcpy_ui)
 

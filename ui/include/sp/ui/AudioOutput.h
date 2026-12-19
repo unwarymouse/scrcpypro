@@ -3,6 +3,7 @@
 #include "sp/audio/AudioResampler.h"
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 
@@ -25,12 +26,15 @@ namespace sp::ui {
 // more delay than that. stop() logs how it went. Without an output device, or when the device
 // refuses the format, start() logs why once and write() does nothing. When the PC's default output
 // changes (headphones plugged in or out) or the device in use goes away, the sound moves to the
-// new default output.
+// new default output. A sink that stops by itself with no such change (the device's format was
+// changed in the sound settings, the audio service restarted) is opened again, at once and then
+// every kReopenMs until it works.
 class AudioOutput : public QObject {
     Q_OBJECT
 public:
     static constexpr int kBufferMs = 200;
     static constexpr int kTargetMs = 60;
+    static constexpr int kReopenMs = 2000;
     static constexpr double kMaxCorrection = 0.005;   // reached at 20 ms off the target
 
     // The resampling ratio for a (smoothed) amount of sound waiting in the sink: 1 at kTargetMs,
@@ -57,6 +61,7 @@ signals:
 
 private:
     void openSink();             // on the default output, for m_sampleRate / m_channels
+    void reopenLostSink();
     void followDefaultOutput();  // outputs changed: reopen when the default is another or ours failed
 
     QMediaDevices* m_devices;        // output changes
@@ -67,6 +72,8 @@ private:
     bool m_warned = false;           // one "no audio output" line per object
     QString m_deviceName;
     QByteArray m_deviceId;           // the output the sink was opened for
+    bool m_lost = false;             // the sink stopped by itself and is not open again yet
+    QElapsedTimer m_reopenClock;     // since the last attempt to open it again
     bool m_active = false;           // between start() and stop()
     int m_channels = 2;
     qint64 m_dropped = 0;

@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 #include <memory>
@@ -315,6 +316,34 @@ private slots:
         // Only the re-run knew the new endpoint.
         QCOMPARE(fileLines(m_adbLog).count(QStringLiteral("connect 192.168.1.50:5555")), 1);
         d->close();
+    }
+
+    // The dialog refuses to close while adb runs, and QCoreApplication::quit() gives up when a
+    // window refuses: closing the main window mid-pairing left a process with no main window.
+    void quit_while_pairing_ends_the_app()
+    {
+        QTemporaryDir config;
+        sp::AdbClient adb{QStringLiteral(TESTS_PYTHON), {kFakeAdb}};
+        auto controller = std::make_unique<AppController>(config.path());
+        controller->setAdbClient(&adb);
+        QSignalSpy detected(controller.get(), &AppController::detectFinished);
+        controller->startup();
+        QVERIFY(detected.wait(10000));
+        connect(controller.get(), &AppController::shutdownFinished, qApp, &QCoreApplication::quit, Qt::QueuedConnection);
+
+        emit controller->window()->sidebar()->pairRequested();
+        auto* d = controller->window()->findChild<PairDialog*>();
+        QVERIFY(d);
+        fill(*d, kPairing, QStringLiteral("123456"));
+        pairButton(*d)->click();
+        QVERIFY(d->isBusy());
+
+        QTimer::singleShot(0, controller->window(), &QWidget::close);
+        QTimer guard;   // the app did not end by itself
+        guard.setSingleShot(true);
+        connect(&guard, &QTimer::timeout, qApp, [] { QCoreApplication::exit(7); });
+        guard.start(3000);
+        QCOMPARE(qApp->exec(), 0);
     }
 
 private:

@@ -15,7 +15,7 @@ QString describeProgram(const QString& program);
 // <dir>/<file> when it is a file ("" otherwise; a same-named folder is no match).
 QString existingIn(const QString& dir, const QString& file);
 
-// The folder of the retired Python launcher's settings (D:\apps\scrcpy), "" if there is none.
+// The folder of the retired Python launcher's settings (beside the exe), "" if there is none.
 QString legacyDir();
 
 // The scrcpy-server jar of the bundle: <appDir>/scrcpy-server/ (cmake/BundleTools.cmake), else the
@@ -23,11 +23,13 @@ QString legacyDir();
 QString bundledServerPath();
 
 // The scrcpy binary of external windows: the override, else next to the exe (the bundle), else in
-// the legacy launcher's folder, else "scrcpy" (PATH).
+// the legacy launcher's folder, else the one on PATH. Always a full path on Windows, also when there
+// is none (then one that does not exist): a bare name would run a scrcpy.exe of the current folder.
 QString scrcpyProgram(const QString& override);
 
 // The adb program: the override, else AdbClient::locateBundledAdb(); when that is a bare "adb" that
-// PATH does not have: adb next to `scrcpyProgram` or in the legacy launcher's folder.
+// PATH does not have: adb next to `scrcpyProgram` or in the legacy launcher's folder. A full path on
+// Windows, like scrcpyProgram().
 QString adbProgram(const QString& override, const QString& scrcpyProgram);
 
 // The native absolute path of a program (resolved through PATH for a bare name); "" if unresolvable.

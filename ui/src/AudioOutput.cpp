@@ -70,6 +70,7 @@ void AudioOutput::start(int sampleRate, int channels)
 void AudioOutput::openSink()
 {
     const int sampleRate = m_sampleRate, channels = m_channels;
+    m_lost = false;
     m_levelMs = kTargetMs;
     m_resampler.reset();
     const auto warn = [this](const QString& why) {
@@ -103,9 +104,23 @@ void AudioOutput::openSink()
     }
 }
 
+// A sink whose device failed is stopped for good, and its push device is gone with it.
+void AudioOutput::reopenLostSink()
+{
+    if (m_reopenClock.isValid() && m_reopenClock.elapsed() < kReopenMs)
+        return;
+    m_reopenClock.start();
+    m_device = nullptr;
+    m_sink.reset();
+    openSink();
+    m_lost = !m_device;
+}
+
 void AudioOutput::write(const QByteArray& pcm)
 {
-    if (!m_device || m_frameBytes != 4)   // the resampler is stereo 16-bit only
+    if (m_active && (m_lost || (m_sink && m_sink->state() == QAudio::StoppedState)))
+        reopenLostSink();
+    if (!m_device || m_sink->state() == QAudio::StoppedState || m_frameBytes != 4)   // the resampler is stereo 16-bit only
         return;
     const double msPerByte = 1000.0 / (double(m_sampleRate) * m_frameBytes);
     const qint64 queued = std::max<qint64>(0, m_sink->bufferSize() - m_sink->bytesFree());

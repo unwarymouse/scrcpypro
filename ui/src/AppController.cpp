@@ -370,6 +370,7 @@ void AppController::shutdown()
         return;
     m_shuttingDown = true;
     m_tray->hide();
+    delete m_pairDialog.data();   // it refuses to close while adb runs, which would veto the quit
 
     Sidebar* sidebar = m_window->sidebar();
     m_settings->defaultOptions = sidebar->options();
@@ -658,8 +659,13 @@ void AppController::openLayoutDialog()
             devices << LayoutDialog::Device{d.id, d.title, d.serialOrEndpoint, d.connected,
                                             m_external->has(existingSessionKey(d.id))};
     }
-    auto* dialog = new LayoutDialog(devices, m_settings->dualPane, m_settings->dualLeftId, m_settings->dualRightId,
-                                    m_fonts.get(), m_window.get());
+    // The rows' ids: a phone's changes when it is remembered or its record merged.
+    const auto rowId = [this](const QString& id) {
+        const std::optional<DeviceRecord> r = m_devices->remembered(id);
+        return r ? r->id : id;
+    };
+    auto* dialog = new LayoutDialog(devices, m_settings->dualPane, rowId(m_settings->dualLeftId),
+                                    rowId(m_settings->dualRightId), m_fonts.get(), m_window.get());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &QDialog::accepted, this, [this, dialog] {
         applyLayout(dialog->dualPane(), dialog->leftId(), dialog->rightId());
@@ -777,6 +783,11 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
             log(QStringLiteral("Recording cancelled — connect aborted."));
             return;
         }
+        // Detect goes on behind the dialog and may have mirrored this very device meanwhile.
+        if (const QString key = existingSessionKey(idOrEndpoint); !key.isEmpty()) {
+            log(QStringLiteral("Already connected to %1.").arg(key));
+            return;
+        }
     }
 
     const QStringList colors = theme::sessionColors();
@@ -831,6 +842,11 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
             return;   // the app was closed while the dialog was open
         if (recordPath.isEmpty()) {
             log(QStringLiteral("Recording cancelled — connect aborted."));
+            return;
+        }
+        // Detect goes on behind the dialog and may have mirrored this very device meanwhile.
+        if (const QString key = existingSessionKey(idOrEndpoint); !key.isEmpty()) {
+            log(QStringLiteral("Already connected to %1.").arg(key));
             return;
         }
     }

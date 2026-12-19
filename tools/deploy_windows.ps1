@@ -108,6 +108,15 @@ $media = Join-Path $stage 'multimedia'
 if (Test-Path -LiteralPath $media) { Remove-Item -LiteralPath $media -Recurse -Force }
 Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Name -match '^(avcodec|avformat|avutil|swresample|swscale)-\d+\.dll$' } |
     Remove-Item -Force
+# Qt6Core uses the ICU of Windows, and windeployqt copies this PC's icuuc.dll along. That file only
+# forwards to icu.dll, which Windows 10 1809 (still supported by Qt) lacks: the copy would hide the
+# real icuuc.dll there and the app would not start. It is a part of Windows, not ours to ship.
+foreach ($icu in 'icuuc.dll', 'icuin.dll', 'icu.dll') {
+    $copied = Join-Path $stage $icu
+    if ((Test-Path -LiteralPath $copied) -and -not (Test-Path -LiteralPath (Join-Path $qtRoot "bin/$icu"))) {
+        Remove-Item -LiteralPath $copied -Force
+    }
+}
 
 Write-Host '== FFmpeg, VC++ runtime, licences'
 Copy-Item -LiteralPath $ffmpegDlls -Destination $stage
@@ -118,7 +127,7 @@ Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $licenses 'FFmpeg-
 # ── check: the bundle starts with nothing but Windows on PATH ────────────────
 Write-Host '== self-test from a minimal PATH'
 $savedPath = $env:PATH
-$out = Join-Path $dist "$name.self-test.txt"
+$out = [IO.Path]::GetTempFileName()   # not in $dist: Start-Process takes [ ] in a redirect path as wildcards
 try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -RedirectStandardOutput $out -NoNewWindow -PassThru
@@ -148,7 +157,8 @@ Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
 Write-Host "   $audio"
 
 Write-Host "== zip -> $zip"
-Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+# Not Compress-Archive: even with -LiteralPath it fails below a folder whose name holds [ ].
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
 $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File)
 $mb = [math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)
-Write-Host ("deployed {0}: {1} files, {2} MB; zip {3} MB" -f $name, $files.Count, $mb, [math]::Round((Get-Item $zip).Length / 1MB, 1))
+Write-Host ("deployed {0}: {1} files, {2} MB; zip {3} MB" -f $name, $files.Count, $mb, [math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1))

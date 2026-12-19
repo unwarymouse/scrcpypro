@@ -400,8 +400,19 @@ private slots:
         QVERIFY(finished.wait(10000));   // a real scan ran
     }
 
+    void screenshot_saves_binary_png_data()
+    {
+        QTest::addColumn<QByteArray>("scenario");
+        QTest::newRow("plain") << QByteArray();
+        QTest::newRow("warning line first") << QByteArray("multidisplay");
+    }
+
     void screenshot_saves_binary_png()
     {
+        QFETCH(QByteArray, scenario);
+        if (!scenario.isEmpty())
+            qputenv("FAKE_ADB_SCENARIO", scenario);
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
@@ -414,6 +425,7 @@ private slots:
         for (int i = 0; i < 4; ++i)
             for (int b = 0; b < 256; ++b)
                 expected.append(char(b));
+        expected.append(QByteArray("\0\0\0\0IEND\xAE\x42\x60\x82", 12));
 
         const QString path = dir.filePath(QStringLiteral("shot.png"));
         c.saveAdbScreenshot(kPixelEndpoint, path);
@@ -421,6 +433,22 @@ private slots:
         QFile f(path);
         QVERIFY(f.open(QIODevice::ReadOnly));
         QCOMPARE(f.readAll(), expected);
+    }
+
+    void cut_off_screenshot_is_an_error()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "cutscreencap");
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+        const QString path = dir.filePath(QStringLiteral("shot.png"));
+        c.saveAdbScreenshot(kPixelEndpoint, path);
+        QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("incomplete image")), 8000);
+        QVERIFY(!QFile::exists(path));
     }
 
     void screencap_in_flight_is_reaped_on_destruction()
@@ -610,6 +638,61 @@ private slots:
         QVERIFY2(rows.at(0).connected, qPrintable(looked.join(QLatin1Char(' '))));   // its USB session counts
         QCOMPARE(rows.at(1).id, QStringLiteral("37011FDJH000A7"));
         QVERIFY(!rows.at(1).connected);
+    }
+
+    // A remembered phone adb lists twice over Wi-Fi: as the ip:port Detect connects and as the mDNS
+    // serial adb connected by itself. Its tab runs on the mDNS serial (adb's order changed since
+    // the connect): the row still shows LIVE, and with it the menu's Disconnect.
+    void remembered_device_is_live_under_any_of_its_online_serials()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        store.remember(kPixelEndpoint, kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        sp::ui::DeviceDirectory directory(&store);
+        const auto online = [](const QString& serial) {
+            sp::DiscoveredDevice d;
+            d.entry.serial = serial;
+            d.entry.state = QStringLiteral("device");
+            d.hwSerial = kPixelSerial;
+            d.model = QStringLiteral("Pixel 8 Pro");
+            return d;
+        };
+        directory.setOnline({online(kPixelEndpoint), online(mdns)}, {});
+        QStringList looked;
+        const QList<sp::ui::SidebarDevice> rows = directory.rows([&](const QString& serial, bool* connected, QColor*) {
+            looked << serial;
+            if (serial != mdns)
+                return false;
+            *connected = true;
+            return true;
+        });
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.at(0).id, kPixelSerial);
+        QVERIFY2(rows.at(0).connected, qPrintable(looked.join(QLatin1Char(' '))));
+    }
+
+    // An "ep:" id the UI still holds (an open menu or dialog, the saved dual pane pair) after Detect
+    // merged that record into its hardware serial's: the device's, never an adb serial "ep:...".
+    void merged_endpoint_id_still_finds_the_device()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        const QString stale = store.remember(kPixelEndpoint).id;
+        QCOMPARE(stale, QStringLiteral("ep:") + kPixelEndpoint);
+        sp::ui::DeviceDirectory directory(&store);
+        QCOMPARE(directory.serialFor(stale), kPixelEndpoint);
+        QVERIFY(directory.remembered(stale));
+
+        store.remember(kPixelEndpoint, kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(!store.byId(stale));
+        QCOMPARE(directory.serialFor(stale), kPixelEndpoint);
+        QVERIFY(directory.sessionKeys(stale).contains(kPixelEndpoint));
+        QVERIFY(directory.remembered(stale));
+        QCOMPARE(directory.remembered(stale)->id, kPixelSerial);
+        QCOMPARE(directory.recordFor(stale, kPixelEndpoint)->id, kPixelSerial);
     }
 
     void forget_device_saves_store()
@@ -943,6 +1026,11 @@ private slots:
         QCOMPARE(w.insertSessionTab(0, c, QStringLiteral("C"), QColor(Qt::blue)), 1);   // never before the Console
         QCOMPARE(w.tabs()->widget(0), static_cast<QWidget*>(w.console()));
         QCOMPARE(w.tabs()->widget(1), c);
+        // A nickname's "&" is shown, not turned into a mnemonic.
+        w.insertSessionTab(1, new QWidget, QStringLiteral("R&D"), QColor(Qt::blue));
+        QCOMPARE(w.tabs()->tabText(1), QStringLiteral("R&&D"));
+        w.addSessionTab(new QWidget, QStringLiteral("Q&A"), QColor(Qt::blue));
+        QCOMPARE(w.tabs()->tabText(w.tabs()->count() - 1), QStringLiteral("Q&&A"));
     }
 
     // Found by the live GUI run on Windows (gui_live_test): the theme had no QTabBar rule, so the

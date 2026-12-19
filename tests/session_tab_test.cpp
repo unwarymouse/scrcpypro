@@ -37,6 +37,7 @@ extern "C" {
 #include <QHostAddress>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QProcess>
 #include <QPushButton>
@@ -2193,6 +2194,67 @@ private slots:
         QCOMPARE(rig.tabs()->count(), 2);
         rig.controller->applyLayout(true, kSerial, kSecondEndpoint);
         QVERIFY(rig.page());
+    }
+
+    // The status bar, full screen and a double-click on the tab all act on the active phone: it must
+    // be the one with the keyboard, also after a Retry of the other one.
+    void dual_pane_focus_follows_retry_and_stays_in_the_sidebar()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,pushfail");
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        sp::ui::MainWindow* w = rig.controller->window();
+        rig.nextServer();
+        rig.controller->applyLayout(true, kSerial, kSecondEndpoint);
+        QPointer<DualSessionPage> page = rig.page();
+        QVERIFY(page);
+        SessionTab* a = page->left();
+        SessionTab* b = page->right();
+        QTRY_VERIFY_WITH_TIMEOUT(a->session()->state() == State::Stopped, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(b->session()->state() == State::Stopped, 5000);
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        a->view()->setFocus();
+        QTRY_COMPARE(page->activeTab(), a);
+        child<QPushButton>(b, "retryButton")->click();
+        QCOMPARE(page->activeTab(), b);
+        QCOMPARE(w->focusWidget(), static_cast<QWidget*>(b->view()));
+        QTest::qWait(50);
+        QTRY_VERIFY_WITH_TIMEOUT(b->session()->state() == State::Stopped, 5000);
+
+        // One phone ends while the user types in the sidebar: the rest of the text must not go to
+        // the other phone.
+        auto* ip = child<QLineEdit>(w->sidebar(), "ipEdit");
+        ip->setFocus();
+        rig.controller->disconnectSession(kSerial);
+        QTRY_VERIFY(!page);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(w->focusWidget(), static_cast<QWidget*>(ip));
+    }
+
+    // The pair is saved as "ep:" ids (phones known by address only) and Detect merges the records
+    // into the hardware serials': the same phones, and the saved ids follow.
+    void dual_pane_follows_merged_records()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,pushfail");
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        rig.nextServer();
+        AppController& c = *rig.controller;
+        c.store()->remember(kSerial, kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        c.store()->remember(kSecondEndpoint, kSecondSerial, QStringLiteral("Pixel 7"));
+        c.applyLayout(true, QStringLiteral("ep:") + kSerial, QStringLiteral("ep:") + kSecondEndpoint);
+        QVERIFY2(rig.page(), qPrintable(rig.console()));
+        QCOMPARE(rig.page()->left()->session()->serial(), kSerial);
+        QCOMPARE(rig.page()->right()->session()->serial(), kSecondEndpoint);
+        QCOMPARE(c.settings()->dualLeftId, kPixelSerial);
+        QCOMPARE(c.settings()->dualRightId, kSecondSerial);
     }
 };
 

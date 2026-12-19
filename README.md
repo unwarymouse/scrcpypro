@@ -36,9 +36,9 @@ compiles and passes its tests in WSL (Ubuntu 24.04); see below.
   remembers that endpoint for the device and opens the tab on it, so the cable is free (e.g. for
   Godot); every step is in the console, and if one fails the tab mirrors over USB. AV1 is
   external-only too.
-- **Session tabs:** one tab per device. The tab has a toolbar (Detach, Home, Back, Recents, Power,
-  Screen on/off, Vol −, Vol +, Rotate, Shot, Record, Keys, Full, Stats; tooltips explain each, and
-  in a narrow window the last ones move into the » menu) above the video, which
+- **Session tabs:** one tab per device. The tab has a column of buttons (Detach, Home, Back, Recents,
+  Power, Screen on/off, Vol +, Vol −, Rotate, Shot, Record, Keys, Full, Stats; tooltips explain each,
+  and in a low window the last ones move into the » menu) left of the video, which
   is letterboxed to keep the device's aspect ratio. While a session is not streaming, the tab shows
   "Deploying…", "Connecting…", "Reconnecting (attempt n/3)…", or an error with Retry and Close.
   Sessions in tabs reconnect automatically, USB and wireless, up to 3 tries. External windows
@@ -121,8 +121,7 @@ keyboard.
 Tick *Open in external scrcpy window* in the sidebar, or pick *Connect in external window* from a
 row's menu, and the device runs in a stock `scrcpy` process instead of a tab. Its output goes to
 the console. This mode needs a scrcpy binary, which the bundle does not include. The app looks for
-it in this order: the Settings override, next to `scrcpy_pro.exe`, the old launcher's folder
-`D:\apps\scrcpy`, then `scrcpy` on `PATH`. It records with scrcpy's own `--record`.
+it in this order: the Settings override, next to `scrcpy_pro.exe`, then `scrcpy` on `PATH`. It records with scrcpy's own `--record`.
 
 ## Recording
 
@@ -144,9 +143,8 @@ the file header keeps the first size, and some players show the rotated part sca
 | `%LOCALAPPDATA%\scrcpy_pro\devices.json` | remembered devices (keyed by hardware serial, with endpoints, nickname and per-device option overrides) |
 
 On Linux the folder is `~/.config/scrcpy_pro/`. On the first run, when `devices.json` does not
-exist yet, the app imports the known devices of the old Python launcher. It reads
-`D:\apps\scrcpy\scrcpy_gui_settings.json`, or a `scrcpy_gui_settings.json` next to the exe. The
-import runs once.
+exist yet, the app imports the known devices of the old Python launcher from a
+`scrcpy_gui_settings.json` next to the exe, if there is one. The import runs once.
 
 A device is remembered the first time a session to it connects (for a tab, on its first frame).
 After that, Detect runs `adb connect` on it automatically. *Forget device* removes it.

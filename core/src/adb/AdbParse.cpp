@@ -30,6 +30,8 @@ bool DeviceEntry::isWireless() const
 QList<DeviceEntry> parseDevicesL(const QString& out)
 {
     static const QRegularExpression ws(QStringLiteral("\\s+"));
+    // An mDNS serial can hold a space: a renamed duplicate is "adb-XXXX-abc (2)._adb-tls-connect._tcp".
+    static const QRegularExpression mdnsSerial(QStringLiteral(R"(^(\S.*?\._adb[a-z-]*\._tcp)\s+(.*)$)"));
     QList<DeviceEntry> result;
     bool headerSeen = false;
     for (const QString& line : lines(out)) {
@@ -39,7 +41,10 @@ QList<DeviceEntry> parseDevicesL(const QString& out)
         }
         if (line.startsWith(QLatin1Char('*')))
             continue; // late daemon noise
-        const QStringList tokens = line.split(ws, Qt::SkipEmptyParts);
+        const QRegularExpressionMatch mdns = mdnsSerial.match(line);
+        const QStringList tokens = mdns.hasMatch()
+            ? QStringList{mdns.captured(1)} + mdns.captured(2).split(ws, Qt::SkipEmptyParts)
+            : line.split(ws, Qt::SkipEmptyParts);
         if (tokens.size() < 2)
             continue;
         DeviceEntry entry;
