@@ -196,8 +196,10 @@ QList<SidebarDevice> DeviceDirectory::rows(const SessionLookup& sessionOf) const
             const DiscoveredDevice& o = m_online.at(match);
             const QString serial = o.entry.serial;
             QString where = serial;
-            if (!SessionOptions::isWirelessSerial(serial))
-                where = o.entry.isWireless() && !r.endpoints.isEmpty() ? r.endpoints.first() : QStringLiteral("USB %1").arg(serial);
+            if (!o.entry.isWireless())
+                where = QStringLiteral("USB %1").arg(serial);
+            else if (!SessionOptions::isWirelessSerial(serial) && !r.endpoints.isEmpty())
+                where = r.endpoints.first();   // shorter than the mDNS serial
             d.online = true;
             d.serialOrEndpoint = serial;
             d.subtitle = (QStringList{where} + detailParts(o)).join(QStringLiteral(" · "));

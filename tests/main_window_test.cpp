@@ -695,6 +695,29 @@ private slots:
         QCOMPARE(directory.recordFor(stale, kPixelEndpoint)->id, kPixelSerial);
     }
 
+    // A phone remembered over USB, now online only as the mDNS serial adb connected by itself
+    // (`adb mdns services` did not resolve it, so it has no endpoint yet): it is on Wi-Fi, not USB.
+    void remembered_device_on_mdns_only_is_not_labelled_usb()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        store.remember(QString(), kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(store.byId(kPixelSerial)->endpoints.isEmpty());
+        sp::ui::DeviceDirectory directory(&store);
+        sp::DiscoveredDevice d;
+        d.entry.serial = mdns;
+        d.entry.state = QStringLiteral("device");
+        d.hwSerial = kPixelSerial;
+        d.model = QStringLiteral("Pixel 8 Pro");
+        directory.setOnline({d}, {});
+        const QList<sp::ui::SidebarDevice> rows = directory.rows([](const QString&, bool*, QColor*) { return false; });
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.at(0).serialOrEndpoint, mdns);
+        QVERIFY2(rows.at(0).subtitle.startsWith(mdns), qPrintable(rows.at(0).subtitle));
+    }
+
     void forget_device_saves_store()
     {
         QTemporaryDir dir;
