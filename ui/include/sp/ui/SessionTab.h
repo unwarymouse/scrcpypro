@@ -11,6 +11,7 @@
 
 class QAction;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
 class QPushButton;
 class QShortcut;
@@ -76,6 +77,12 @@ public:
     void setFloating(bool on);
     bool isFloating() const { return m_floating; }
 
+    // Where the tab sits in a DualSessionPage: Left has its buttons left and its video against the
+    // right edge, Right mirrors that, so the two videos meet in the middle. Single = a tab of its own.
+    enum class Pane { Single, Left, Right };
+    void setPane(Pane pane);
+    Pane pane() const { return m_pane; }
+
     // The stats overlay and the toolbar's Stats toggle; no statsToggled() (that is the user's click).
     void setShowStats(bool on);
     bool showStats() const;
@@ -135,6 +142,8 @@ private:
 
     QPointer<ScrcpySession> m_session;
     VideoView* m_view = nullptr;
+    QHBoxLayout* m_layout = nullptr;   // button column, then the video
+    Pane m_pane = Pane::Single;
     QWidget* m_toolbar = nullptr;   // the button column (objectName sessionToolbar)
     QToolBar* m_buttons = nullptr;
     bool m_equalizeQueued = false;   // one equalizeButtonWidths() for a burst of font changes

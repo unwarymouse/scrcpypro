@@ -31,6 +31,8 @@ public:
     bool forceWirelessAdb = true, restartAdbOnLaunch = true, minimizeToTray = true;
     QString adbPathOverride, scrcpyPathOverride, screenshotDir, recordDir;
     bool showStats = false;                      // the session tabs' stats overlay
+    bool dualPane = false;                       // Layout: two phones side by side in one tab
+    QString dualLeftId, dualRightId;             // that tab's phones (device ids); kept in single pane mode
     QByteArray windowGeometry, splitterState;   // base64 in JSON
 
     QJsonObject toJson() const;

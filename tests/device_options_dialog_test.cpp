@@ -242,6 +242,7 @@ private slots:
         // The sidebar-only controls stay in the sidebar.
         QVERIFY(!panel.findChild<QCheckBox*>(QStringLiteral("forceWireless")));
         QVERIFY(!panel.findChild<QCheckBox*>(QStringLiteral("externalMode")));
+        QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("layoutButton")));
 
         const SessionOptions o = nonDefaultOptions();
         panel.setOptions(o);

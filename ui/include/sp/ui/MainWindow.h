@@ -53,6 +53,8 @@ public:
     void setTitleForSessions(int n, const QString& singleIp);  // "scrcpy pro", "scrcpy pro — <ip>", "scrcpy pro — N devices"
     void setSessionTabDot(QWidget* page, const QColor& dot);   // the tab's state dot; ignored for unknown pages
 
+    void setSessionTabDots(QWidget* page, const QColor& left, const QColor& right);   // a dual pane tab's two dots
+
     bool isFullscreenMode() const { return m_fullscreen; }
 
 public slots:

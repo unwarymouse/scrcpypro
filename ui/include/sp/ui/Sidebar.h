@@ -21,7 +21,8 @@ class OptionsPanel;
 
 // The left column of the main window (_build_sidebar of the Python launcher, fixed width 300):
 // Detect (F5) above a scroll area holding DEVICES (a card of DeviceRow), Screenshot, MANUAL
-// CONNECTION (ip, port, "Pair new device…" -> pairRequested()), SCRCPY OPTIONS, WINDOW & INPUT,
+// CONNECTION (ip, port, "Pair new device…" -> pairRequested()), SCRCPY OPTIONS (topped
+// by "Layout…" -> layoutRequested()), WINDOW & INPUT,
 // CAPTURE & RELIABILITY, "Open in external scrcpy window", Connect (F6, primary; enabled once a
 // row is selected or an IP is typed) and "Settings…" (-> settingsRequested()).
 //
@@ -56,6 +57,7 @@ public:
 
     bool forceWireless() const;
     void setForceWireless(bool on);    // no forceWirelessChanged()
+    void setDualPane(bool on);         // the Layout button's tooltip names the current mode
     bool externalMode() const;         // "Open in external scrcpy window" (default off)
 
     // The device context menu (_show_device_menu, extended); each action emits deviceAction(id,
@@ -74,6 +76,7 @@ signals:
     void deviceAction(const QString& id, const QString& action);
     void screenshotRequested(const QString& id);
     void pairRequested();   // "Pair new device…" (Android 11+ wireless debugging)
+    void layoutRequested();     // "Layout…" on top of SCRCPY OPTIONS
     void settingsRequested();   // "Settings…" at the bottom of the column
     void optionsChanged(const sp::SessionOptions& options);
     void forceWirelessChanged(bool on);
@@ -100,6 +103,7 @@ private:
     QPushButton* m_pair = nullptr;
 
     OptionsPanel* m_options = nullptr;
+    QPushButton* m_layoutButton = nullptr;
     QCheckBox* m_forceWireless = nullptr;
     QCheckBox* m_externalMode = nullptr;
     QPushButton* m_connect = nullptr;

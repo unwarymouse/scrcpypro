@@ -38,6 +38,8 @@ public:
 
     void setInputEnabled(bool enabled);
     void setCursorHidden(bool hidden);
+    // Horizontal place of the video in a wider view: AlignHCenter (default), AlignLeft or AlignRight.
+    void setVideoAlignment(Qt::Alignment alignment);
     // Capture: accept ShortcutOverride for every key except Ctrl+Alt+Escape, so application
     // shortcuts reach the device instead (RENDER §5.3).
     void setCaptureKeyboard(bool capture);
@@ -107,6 +109,7 @@ private:
 
     // Input state
     bool m_inputEnabled = true;
+    Qt::Alignment m_videoAlignment = Qt::AlignHCenter;
     bool m_captureKeyboard = false;
     bool m_fingerDown = false;
     bool m_virtualFinger = false;

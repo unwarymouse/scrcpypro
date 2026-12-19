@@ -4,6 +4,7 @@
 #include "sp/adb/AdbParse.h"
 #include "sp/session/ScrcpySession.h"
 #include "sp/ui/AdbTasks.h"
+#include "sp/ui/DualSessionPage.h"
 #include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/SessionTab.h"
@@ -16,6 +17,8 @@
 #include <QScreen>
 #include <QTabWidget>
 #include <QTimer>
+
+#include <algorithm>
 
 namespace sp::ui {
 
@@ -55,9 +58,7 @@ NativeSessionManager::NativeSessionManager(MainWindow* window, Fonts* fonts, QOb
     connect(m_window, &MainWindow::fullscreenToggled, this, &NativeSessionManager::syncFullscreen);
     // Switching tabs shows that tab's status (a background tab's changes only move its dot).
     connect(m_window->tabs(), &QTabWidget::currentChanged, this, [this](int index) {
-        auto* tab = qobject_cast<SessionTab*>(m_window->tabs()->widget(index));
-        if (tab && !serialOfTab(tab).isEmpty())
-            m_window->setStatus(tab->statusText(), tab->statusColor());
+        showStatusOf(m_window->tabs()->widget(index));
     });
     connect(m_window, &MainWindow::detachRequested, this, [this](int index) {
         const QString serial = serialOfTab(m_window->tabs()->widget(index));
@@ -75,6 +76,7 @@ NativeSessionManager::~NativeSessionManager()
         e->session.reset();     // a live session stops synchronously (bounded join)
     }
     m_entries.clear();
+    delete m_dual;   // empty by now
 }
 
 void NativeSessionManager::setPortRange(int first, int last)
@@ -164,10 +166,127 @@ QString NativeSessionManager::serialOfTab(const QWidget* page) const
 {
     if (!page)
         return {};
+    const QWidget* tab = page == m_dual.data() ? m_dual->activeTab() : page;
     for (const auto& [serial, e] : m_entries)
-        if (e->tab == page)
+        if (e->tab == tab)
             return serial;
     return {};
+}
+
+QStringList NativeSessionManager::serialsOfPage(const QWidget* page) const
+{
+    QStringList out;
+    if (page && page == m_dual.data())
+        out << serialOfTab(m_dual->left()) << serialOfTab(m_dual->right());
+    else
+        out << serialOfTab(page);
+    out.removeAll(QString());
+    return out;
+}
+
+// ── dual pane ────────────────────────────────────────────────────────────────
+
+QWidget* NativeSessionManager::pageOf(SessionTab* tab) const
+{
+    if (m_dual && m_dual->contains(tab))
+        return m_dual;
+    return tab;
+}
+
+SessionTab* NativeSessionManager::activeTabOf(QWidget* page) const
+{
+    return page && page == m_dual.data() ? m_dual->activeTab() : qobject_cast<SessionTab*>(page);
+}
+
+SessionTab* NativeSessionManager::currentPartner(const SessionTab* tab) const
+{
+    const bool paired = m_dual && m_dual->contains(tab) && m_window->tabs()->currentWidget() == m_dual.data();
+    return paired ? m_dual->other(tab) : nullptr;
+}
+
+void NativeSessionManager::updateDots(SessionTab* tab)
+{
+    if (m_dual && m_dual->contains(tab))
+        m_window->setSessionTabDots(m_dual, m_dual->left()->statusColor(), m_dual->right()->statusColor());
+    else
+        m_window->setSessionTabDot(tab, tab->statusColor());
+}
+
+void NativeSessionManager::showStatusOf(QWidget* page)
+{
+    const SessionTab* tab = activeTabOf(page);
+    if (tab && !serialOfTab(tab).isEmpty())
+        m_window->setStatus(tab->statusText(), tab->statusColor());
+}
+
+void NativeSessionManager::setPair(const QString& leftSerial, const QString& rightSerial)
+{
+    m_pairLeft = leftSerial;
+    m_pairRight = rightSerial;
+    updatePair();
+}
+
+void NativeSessionManager::updatePair()
+{
+    const Entry* l = entry(m_pairLeft);
+    const Entry* r = entry(m_pairRight);
+    const bool wanted = l && r && l != r && l->tab && r->tab && !l->floating && !r->floating;
+    if (wanted && m_dual && m_dual->left() == l->tab && m_dual->right() == r->tab)
+        return;
+    splitPair();
+    if (!wanted)
+        return;
+
+    QTabWidget* tabs = m_window->tabs();
+    SessionTab* left = l->tab;
+    SessionTab* right = r->tab;
+    QWidget* previous = tabs->currentWidget();
+    const bool current = previous == left || previous == right;
+    const int at = std::min(tabs->indexOf(left), tabs->indexOf(right));
+    tabs->setUpdatesEnabled(false);
+    tabs->removeTab(tabs->indexOf(left));   // the pages only; the widgets move on
+    tabs->removeTab(tabs->indexOf(right));
+    auto* page = new DualSessionPage(left, right);
+    page->setActiveTab(previous == right ? right : left);
+    m_dual = page;
+    connect(page, &DualSessionPage::activeChanged, this, [this, page] {
+        if (m_window->tabs()->currentWidget() == page)
+            showStatusOf(page);
+    });
+    m_window->insertSessionTab(at, page, QStringLiteral("%1 / %2").arg(l->title, r->title), left->statusColor());
+    updateDots(left);
+    if (!current)
+        tabs->setCurrentWidget(previous);
+    tabs->setUpdatesEnabled(true);
+    if (current)
+        page->activeTab()->view()->setFocus(Qt::OtherFocusReason);
+}
+
+// Both phones back into tabs of their own, where the dual page was.
+void NativeSessionManager::splitPair()
+{
+    if (!m_dual)
+        return;
+    QTabWidget* tabs = m_window->tabs();
+    DualSessionPage* page = m_dual;
+    SessionTab* active = page->activeTab();
+    SessionTab* const panes[] = {page->left(), page->right()};
+    QWidget* previous = tabs->currentWidget();
+    const bool current = previous == page;
+    int at = tabs->indexOf(page);
+    m_dual = nullptr;
+    disconnect(page, nullptr, this, nullptr);
+    tabs->setUpdatesEnabled(false);
+    tabs->removeTab(at);
+    for (SessionTab* tab : panes) {
+        page->take(tab);
+        m_window->insertSessionTab(at++, tab, tab->windowTitle(), tab->statusColor());
+    }
+    page->deleteLater();
+    tabs->setCurrentWidget(current ? active : previous);
+    tabs->setUpdatesEnabled(true);
+    if (current)
+        active->view()->setFocus(Qt::OtherFocusReason);
 }
 
 bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const SessionOptions& options,
@@ -226,8 +345,9 @@ bool NativeSessionManager::open(AdbClient* adb, const QString& serial, const Ses
             e->recordPending = false;   // a Retry after a failed first deploy must not start it again
     });
     connect(tab, &SessionTab::statusChanged, this, [this, tab](const QString& text, const QColor& dot) {
-        m_window->setSessionTabDot(tab, dot);
-        if (m_window->tabs()->currentWidget() == tab)   // the status bar shows the current tab only
+        updateDots(tab);
+        // The status bar shows the current tab only; of a dual pane tab, its active phone.
+        if (activeTabOf(m_window->tabs()->currentWidget()) == tab)
             m_window->setStatus(text, dot);
     });
     m_entries[serial] = std::move(owned);
@@ -385,7 +505,9 @@ void NativeSessionManager::retry(const QString& serial)
         e->floating->raise();
         e->floating->activateWindow();
     } else if (e->tab) {
-        m_window->tabs()->setCurrentWidget(e->tab);
+        m_window->tabs()->setCurrentWidget(pageOf(e->tab));
+        if (m_dual)
+            m_dual->setActiveTab(e->tab);   // ignored for a tab outside it
     }
     if (e->session->state() != ScrcpySession::State::Stopped || e->userStopped || e->retryPending)
         return;
@@ -417,10 +539,17 @@ void NativeSessionManager::remove(const QString& serial)
     disconnect(e->session.get(), nullptr, this, nullptr);
     if (e->tab) {
         QTabWidget* tabs = m_window->tabs();
+        SessionTab* partner = currentPartner(e->tab);
+        if (pageOf(e->tab) != e->tab)
+            splitPair();
         const int index = tabs->indexOf(e->tab);
         if (index >= 0)
             tabs->removeTab(index);
         delete e->tab;
+        if (partner) {   // it stays on screen, not whichever tab was next to the removed one
+            tabs->setCurrentWidget(partner);
+            partner->view()->setFocus(Qt::OtherFocusReason);
+        }
     }
     delete e->floating;   // after its tab (its central widget)
     e->session.reset();
@@ -431,9 +560,15 @@ void NativeSessionManager::remove(const QString& serial)
 void NativeSessionManager::syncFullscreen()
 {
     const bool on = m_window->isFullscreenMode();
+    // A visible tab takes the focus as it goes full screen: the active phone gets it back.
+    SessionTab* active = m_dual && m_dual->isVisible() ? m_dual->activeTab() : nullptr;
     for (auto& [serial, e] : m_entries)
         if (e->tab && !e->floating)
             e->tab->setFullscreen(on);
+    if (on && active) {
+        active->view()->setFocus(Qt::OtherFocusReason);
+        m_dual->setActiveTab(active);
+    }
 }
 
 void NativeSessionManager::detach(const QString& serial)
@@ -442,18 +577,26 @@ void NativeSessionManager::detach(const QString& serial)
     if (!e || !e->tab || e->floating)
         return;
     SessionTab* tab = e->tab;
+    const bool shown = tab->isVisible();
+    const QPoint at = tab->mapToGlobal(QPoint(0, 0));
+    SessionTab* partner = currentPartner(tab);
+    if (pageOf(tab) != tab) {
+        splitPair();   // forms again when this one docks
+        if (partner)
+            m_window->tabs()->setCurrentWidget(tab);   // laid out as a whole tab: the new window's size
+    }
     // Its own window starts windowed. Floating first: the tab's full screen only mirrors the main
     // window's (a detach in full screen is of a background tab, from the Console's tab bar), so
     // the main window and the other tabs stay as they are.
     tab->setFloating(true);
     if (tab->isFullscreen())
         tab->setFullscreen(false);
-    const bool shown = tab->isVisible();
-    const QPoint at = tab->mapToGlobal(QPoint(0, 0));
     QTabWidget* tabs = m_window->tabs();
     const int index = tabs->indexOf(tab);
     if (index > 0)
         tabs->removeTab(index);   // the page only; the widget moves on
+    if (partner)
+        tabs->setCurrentWidget(partner);
     auto* window = new FloatingSessionWindow(tab);   // reparents it: same tab, view and session
     e->floating = window;
     connect(window, &FloatingSessionWindow::dockRequested, this, [this, serial] { dock(serial); });
@@ -484,6 +627,7 @@ void NativeSessionManager::dock(const QString& serial)
     tab->setFloating(false);
     m_window->insertSessionTab(1, tab, e->title, tab->statusColor());
     tab->setFullscreen(m_window->isFullscreenMode());
+    updatePair();
     if (!m_window->isVisible() || m_window->isMinimized())
         showRestored(m_window);   // hidden in the tray or minimised: the mirror must not vanish
     m_window->raise();

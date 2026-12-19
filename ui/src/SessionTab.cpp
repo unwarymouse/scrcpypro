@@ -58,10 +58,11 @@ const QString kDockText = QStringLiteral("\u21F2 Dock");
 const QString kDetachTip = QStringLiteral("Move this device into its own window (or double-click its tab)");
 const QString kDockTip = QStringLiteral("Put this device back into a tab of the main window (or close this window)");
 
-QString toolbarStyle()
+// `edge`: the column's side that faces the video ("right", or "left" in a right-hand pane).
+QString toolbarStyle(const QString& edge)
 {
     return QStringLiteral(
-               "QFrame#sessionToolbar { background: %1; border-right: 1px solid %2; }"
+               "QFrame#sessionToolbar { background: %1; border-%8: 1px solid %2; }"
                "QToolBar#sessionButtons { background: transparent; border: none; spacing: 5px; padding: 0px; }"
                "QToolButton#qt_toolbar_ext_button { padding: 0px; border: none; }"
                "QToolButton { background: transparent; border: 1px solid %2; border-radius: 4px;"
@@ -72,7 +73,7 @@ QString toolbarStyle()
                "QLabel#recordLabel { color: %7; background: transparent; font-weight: bold; }")
         .arg(QLatin1String(theme::kBgPanel), QLatin1String(theme::kBorder), QLatin1String(theme::kTextSec),
              QLatin1String(theme::kTextPri), QLatin1String(theme::kSelected), QLatin1String(theme::kAccent),
-             QLatin1String(kRecordRed));
+             QLatin1String(kRecordRed), edge);
 }
 
 // The column's » button (pointing down): the style's own arrow is dark on the dark theme. 12 px
@@ -114,6 +115,7 @@ SessionTab::SessionTab(ScrcpySession* session, Fonts* fonts, QWidget* parent)
 
     // The buttons in a column left of the video: the video gets the tab's whole height.
     auto* v = new QHBoxLayout(this);
+    m_layout = v;
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
     m_toolbar = buildToolbar(fonts);
@@ -288,7 +290,7 @@ QWidget* SessionTab::buildToolbar(Fonts* fonts)
 {
     auto* bar = new QFrame(this);
     bar->setObjectName(QStringLiteral("sessionToolbar"));
-    bar->setStyleSheet(toolbarStyle());
+    bar->setStyleSheet(toolbarStyle(QStringLiteral("right")));
     bar->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     auto* h = new QVBoxLayout(bar);
     h->setContentsMargins(6, 8, 6, 8);
@@ -475,6 +477,20 @@ void SessionTab::setFloating(bool on)
     m_floating = on;
     m_detachAction->setText(on ? kDockText : kDetachText);
     m_detachAction->setToolTip(on ? kDockTip : kDetachTip);
+}
+
+void SessionTab::setPane(Pane pane)
+{
+    if (pane == m_pane)
+        return;
+    const bool wasRight = m_pane == Pane::Right;
+    const bool right = pane == Pane::Right;
+    m_pane = pane;
+    if (right != wasRight) {
+        m_layout->setDirection(right ? QBoxLayout::RightToLeft : QBoxLayout::LeftToRight);
+        m_toolbar->setStyleSheet(toolbarStyle(right ? QStringLiteral("left") : QStringLiteral("right")));
+    }
+    m_view->setVideoAlignment(pane == Pane::Single ? Qt::AlignHCenter : right ? Qt::AlignLeft : Qt::AlignRight);
 }
 
 void SessionTab::setSessionColor(const QColor& color)

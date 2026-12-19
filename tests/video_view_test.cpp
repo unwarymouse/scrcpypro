@@ -82,6 +82,21 @@ private slots:
         QCOMPARE(m.videoRect(), QRectF(0, 275, 1000, 450));
     }
 
+    void aligned_to_an_edge()
+    {
+        const FrameMapper left{QSize(1080, 2400), QSizeF(1000, 1000), Qt::AlignLeft};
+        QCOMPARE(left.videoRect(), QRectF(0, 0, 450, 1000));
+        QCOMPARE(left.toFrame(QPointF(225, 500), false), std::optional<QPoint>(QPoint(540, 1200)));
+        QVERIFY(!left.toFrame(QPointF(451, 500), false).has_value());
+        const FrameMapper right{QSize(1080, 2400), QSizeF(1000, 1000), Qt::AlignRight};
+        QCOMPARE(right.videoRect(), QRectF(550, 0, 450, 1000));
+        QCOMPARE(right.toFrame(QPointF(775, 500), false), std::optional<QPoint>(QPoint(540, 1200)));
+        QVERIFY(!right.toFrame(QPointF(549, 500), false).has_value());
+        // Bars above and below only: the alignment changes nothing.
+        const FrameMapper tall{QSize(2400, 1080), QSizeF(1000, 1000), Qt::AlignRight};
+        QCOMPARE(tall.videoRect(), QRectF(0, 275, 1000, 450));
+    }
+
     void to_frame_center()
     {
         const FrameMapper m{QSize(1080, 2400), QSizeF(1000, 1000)};

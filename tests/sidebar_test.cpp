@@ -694,6 +694,30 @@ private slots:
         QVERIFY(column->indexOf(button) > column->indexOf(connectBtn));
     }
 
+    void layout_button_above_stay_awake()
+    {
+        Fonts fonts;
+        Sidebar s(&fonts);
+        auto* button = child<QPushButton>(s, "layoutButton");
+        QVERIFY(button);
+        QCOMPARE(button->text(), QStringLiteral("Layout…"));
+        QSignalSpy spy(&s, &Sidebar::layoutRequested);
+        button->click();
+        QCOMPARE(spy.size(), 1);
+        auto* stayAwake = child<QCheckBox>(s, "stayAwake");
+        QLayout* column = button->parentWidget()->layout();
+        QVERIFY(column && stayAwake->parentWidget() == button->parentWidget());
+        QCOMPARE(column->indexOf(button) + 1, column->indexOf(stayAwake));
+        auto* heading = qobject_cast<QLabel*>(column->itemAt(column->indexOf(button) - 1)->widget());
+        QVERIFY(heading);
+        QCOMPARE(heading->text(), QStringLiteral("SCRCPY OPTIONS"));
+        // Force Wireless still closes the check boxes.
+        QCOMPARE(column->indexOf(child<QCheckBox>(s, "forceWireless")), column->indexOf(child<QCheckBox>(s, "powerOffOnClose")) + 1);
+        QVERIFY(button->toolTip().contains(QStringLiteral("single pane")));
+        s.setDualPane(true);
+        QVERIFY(button->toolTip().contains(QStringLiteral("dual pane")));
+    }
+
     // ── SettingsDialog ──────────────────────────────────────────────────────
     // The UI FONT colour only coloured the old header title: no picker, and the dialog leaves the
     // saved value alone (OK and Reset to Defaults included).

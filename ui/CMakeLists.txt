@@ -11,12 +11,14 @@ add_library(scrcpy_ui STATIC
     include/sp/ui/DeviceDirectory.h
     include/sp/ui/DeviceOptionsDialog.h
     include/sp/ui/DeviceRow.h
+    include/sp/ui/DualSessionPage.h
     include/sp/ui/ExternalSessionManager.h
     include/sp/ui/FloatingSessionWindow.h
     include/sp/ui/Fonts.h
     include/sp/ui/FrameMapper.h
     include/sp/ui/HidKeyMap.h
     include/sp/ui/KeyMap.h
+    include/sp/ui/LayoutDialog.h
     include/sp/ui/MainWindow.h
     include/sp/ui/NativeSessionManager.h
     include/sp/ui/OptionsPanel.h
@@ -40,12 +42,14 @@ add_library(scrcpy_ui STATIC
     src/DeviceDirectory.cpp
     src/DeviceOptionsDialog.cpp
     src/DeviceRow.cpp
+    src/DualSessionPage.cpp
     src/ExternalSessionManager.cpp
     src/FloatingSessionWindow.cpp
     src/Fonts.cpp
     src/FrameMapper.cpp
     src/HidKeyMap.cpp
     src/KeyMap.cpp
+    src/LayoutDialog.cpp
     src/MainWindow.cpp
     src/NativeSessionManager.cpp
     src/OptionsPanel.cpp

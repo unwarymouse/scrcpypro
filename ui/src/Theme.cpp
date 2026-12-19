@@ -113,6 +113,13 @@ const char* const kQss = R"QSS(
     /* Not in the launcher (it had no tabs): without these the native Windows style draws light
        tabs under the pale text above, and the tab titles are unreadable. */
     QTabWidget::pane { border: 0; }
+    QRadioButton { background: transparent; color: @TEXT_PRI@; spacing: 6px; }
+    QRadioButton:disabled { color: @MUTED@; }
+    QRadioButton::indicator {
+        width: 13px; height: 13px; border: 1px solid @MUTED@; border-radius: 7px; background: @BG_INPUT@;
+    }
+    QRadioButton::indicator:checked { background: @ACCENT@; border: 1px solid @ACCENT@; }
+    QComboBox:disabled { color: @MUTED@; }
     QTabBar::tab {
         background: @BG_PANEL@; color: @TEXT_SEC@; border: 1px solid @BORDER@; border-bottom: 0;
         border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 6px 12px; margin-right: 2px;

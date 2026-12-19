@@ -39,6 +39,8 @@ void verifyDefaults(const sp::Settings& s)
     QVERIFY(s.windowGeometry.isEmpty());
     QVERIFY(s.splitterState.isEmpty());
     QVERIFY(!s.showStats);
+    QVERIFY(!s.dualPane);
+    QVERIFY(s.dualLeftId.isEmpty() && s.dualRightId.isEmpty());
 }
 
 } // namespace
@@ -98,6 +100,9 @@ private slots:
             s.windowGeometry = geometry;
             s.splitterState = splitter;
             s.showStats = true;
+            s.dualPane = true;
+            s.dualLeftId = "2B141FDH2004G3";
+            s.dualRightId = "ep:192.168.1.51:5555";
             QVERIFY(s.save());
             QVERIFY(!QFileInfo::exists(path + ".tmp"));
         }
@@ -123,6 +128,9 @@ private slots:
         QCOMPARE(r.windowGeometry, geometry);
         QCOMPARE(r.splitterState, splitter);
         QVERIFY(r.showStats);
+        QVERIFY(r.dualPane);
+        QCOMPARE(r.dualLeftId, QStringLiteral("2B141FDH2004G3"));
+        QCOMPARE(r.dualRightId, QStringLiteral("ep:192.168.1.51:5555"));
         QCOMPARE(r.toJson().value(QStringLiteral("showStats")), QJsonValue(true));
 
         sp::Settings fresh(dir.filePath("other.json"));

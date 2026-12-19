@@ -50,6 +50,21 @@ QIcon dotIcon(const QColor& color)
     return QIcon(pm);
 }
 
+// Two smaller dots side by side, within the tab bar's 16 px icon width.
+QIcon twoDotIcon(const QColor& left, const QColor& right)
+{
+    QPixmap pm(16, 12);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(left);
+    p.drawEllipse(QRectF(0.5, 2.5, 7, 7));
+    p.setBrush(right);
+    p.drawEllipse(QRectF(8.5, 2.5, 7, 7));
+    return QIcon(pm);
+}
+
 } // namespace
 
 MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
@@ -173,6 +188,13 @@ void MainWindow::setSessionTabDot(QWidget* page, const QColor& dot)
     const int index = m_tabs->indexOf(page);
     if (index > 0)
         m_tabs->setTabIcon(index, dotIcon(dot));
+}
+
+void MainWindow::setSessionTabDots(QWidget* page, const QColor& left, const QColor& right)
+{
+    const int index = m_tabs->indexOf(page);
+    if (index > 0)
+        m_tabs->setTabIcon(index, twoDotIcon(left, right));
 }
 
 void MainWindow::setStatus(const QString& text, const QColor& dot)

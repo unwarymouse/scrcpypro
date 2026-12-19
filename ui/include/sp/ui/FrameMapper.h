@@ -4,6 +4,7 @@
 #include <QRectF>
 #include <QSize>
 #include <QSizeF>
+#include <Qt>
 
 #include <optional>
 
@@ -14,8 +15,9 @@ namespace sp::ui {
 struct FrameMapper {
     QSize frame;     // presented frame size F
     QSizeF widget;   // widget size, logical pixels
+    Qt::Alignment align = Qt::AlignHCenter;   // in a wider widget: AlignLeft / AlignRight put the video at that edge
 
-    // Aspect-fit rectangle centred in the widget; empty if either size is empty.
+    // Aspect-fit rectangle, centred vertically, `align`ed horizontally; empty if either size is empty.
     QRectF videoRect() const;
 
     // Frame pixel in [0,F) under widgetPos. Outside the video rect: nullopt, or the nearest

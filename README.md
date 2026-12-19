@@ -48,6 +48,12 @@ compiles and passes its tests in WSL (Ubuntu 24.04); see below.
   the first tab after the Console. F11 in a detached window makes that window full screen.
   *Stats* shows a one-line overlay in the video's top-left corner, refreshed every second:
   `488x1080 · 29.9 fps · 1.21 Mbps · 0 skipped · attempt 0`.
+- **Layout… (dual pane):** the button above *Stay Awake* switches between *Single pane* (a tab per
+  phone) and *Dual pane*: two phones of your choice side by side in one tab, titled e.g.
+  `T807D / Pixel 8 Pro`, each with its buttons on its outer side. *Apply* connects a picked phone that
+  is not mirrored yet; further phones keep their own tabs. Typing goes to the phone clicked last.
+  Closing the tab disconnects both. *Detach* takes one phone out and *Dock* puts it back. The choice
+  is remembered.
 - **Input in the video:**
 
   | Input | Sends |

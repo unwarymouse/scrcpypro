@@ -2,6 +2,7 @@
 
 #include "sp/Discovery.h"
 #include "sp/SessionOptions.h"
+#include "sp/ui/DeviceRow.h"
 
 #include <QColor>
 #include <QList>
@@ -28,6 +29,7 @@ class DeviceDirectory;
 class DeviceOptionsDialog;
 class ExternalSessionManager;
 class Fonts;
+class LayoutDialog;
 class MainWindow;
 class NativeSessionManager;
 class PairDialog;
@@ -105,6 +107,11 @@ public slots:
     // The device menu's "Options override…" (one dialog at a time): nickname, auto-connect,
     // auto-mirror and the per-device options of a remembered device; OK saves the store.
     void openDeviceOptions(const QString& id);
+    // The sidebar's "Layout…" (one dialog at a time), then applyLayout().
+    void openLayoutDialog();
+    // Single pane, or the two devices side by side in one tab: saves the choice and mirrors the
+    // ones without a live session.
+    void applyLayout(bool dual, const QString& leftId, const QString& rightId);
 
 signals:
     void detectFinished();     // a Detect pass ended and the sidebar rows were rebuilt
@@ -123,6 +130,10 @@ private:
     void requestDetect();
     void onDiscoveryFinished(const QList<DiscoveredDevice>& online, const QStringList& unreachable);
     void rebuildRows();
+    QList<SidebarDevice> deviceRows() const;
+    // Tells the native sessions which two share a tab (Settings::dualPane and its device ids), and
+    // keeps those ids current: a device's id changes when it is remembered or its record merged.
+    void syncPair();
     void onDeviceAction(const QString& id, const QString& action);
     void openSettings();
     void onPaired(const QString& endpoint);
@@ -168,6 +179,8 @@ private:
     QPointer<SettingsDialog> m_settingsDialog;
     QPointer<PairDialog> m_pairDialog;
     QPointer<DeviceOptionsDialog> m_deviceOptionsDialog;
+    QPointer<LayoutDialog> m_layoutDialog;
+    QString m_pairSerials[2];   // what the pair's ids last resolved to: finds a device whose id changed
     QString m_adbOverrideInUse;
 
     std::function<QString(const QString&)> m_recordPathPicker;

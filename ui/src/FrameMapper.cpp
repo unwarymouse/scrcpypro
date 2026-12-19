@@ -15,7 +15,8 @@ QRectF FrameMapper::videoRect() const
     const double ww = widget.width(), wh = widget.height();
     if (ww * fh > wh * fw) {   // widget is wider than the video: bars left and right
         const double vw = fw * wh / fh;
-        return {(ww - vw) / 2, 0, vw, wh};
+        const double x = align & Qt::AlignLeft ? 0 : align & Qt::AlignRight ? ww - vw : (ww - vw) / 2;
+        return {x, 0, vw, wh};
     }
     const double vh = fh * ww / fw;   // bars above and below (or none)
     return {0, (wh - vh) / 2, ww, vh};

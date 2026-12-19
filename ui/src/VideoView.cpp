@@ -170,6 +170,14 @@ void VideoView::setHidKeyboard(bool hid)
     m_hidKeyboard = hid;
 }
 
+void VideoView::setVideoAlignment(Qt::Alignment alignment)
+{
+    if (alignment == m_videoAlignment)
+        return;
+    m_videoAlignment = alignment;
+    update();
+}
+
 void VideoView::setCursorHidden(bool hidden)
 {
     if (hidden)
@@ -384,7 +392,7 @@ QPoint VideoView::mirrored(QPoint framePos) const
 
 FrameMapper VideoView::mapper() const
 {
-    return FrameMapper{presentedFrameSize(), QSizeF(size())};
+    return FrameMapper{presentedFrameSize(), QSizeF(size()), m_videoAlignment};
 }
 
 // ---- keyboard --------------------------------------------------------------------------------

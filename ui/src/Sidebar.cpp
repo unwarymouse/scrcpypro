@@ -205,6 +205,15 @@ void Sidebar::build()
     m_options->setObjectName(QStringLiteral("optionsPanel"));
     connect(m_options, &OptionsPanel::optionsChanged, this, &Sidebar::optionsChanged);
 
+    // Single or dual pane tabs (LayoutDialog, opened by the controller).
+    m_layoutButton = new QPushButton(QStringLiteral("Layout…"), content);
+    m_layoutButton->setObjectName(QStringLiteral("layoutButton"));
+    if (m_fonts)
+        m_fonts->reg(m_layoutButton, QStringLiteral("ui_sm"));
+    connect(m_layoutButton, &QPushButton::clicked, this, &Sidebar::layoutRequested);
+    m_options->addScrcpyTopWidget(m_layoutButton);
+    setDualPane(false);
+
     // Not a SessionOptions field, but it sits with the SCRCPY OPTIONS check boxes.
     m_forceWireless = new QCheckBox(QStringLiteral("Force Wireless ADB (free USB for Godot)"), content);
     m_forceWireless->setObjectName(QStringLiteral("forceWireless"));
@@ -354,6 +363,12 @@ void Sidebar::setForceWireless(bool on)
 {
     const QSignalBlocker block(m_forceWireless);
     m_forceWireless->setChecked(on);
+}
+
+void Sidebar::setDualPane(bool on)
+{
+    m_layoutButton->setToolTip(on ? QStringLiteral("Now: dual pane, two phones side by side in one tab")
+                                  : QStringLiteral("Now: single pane, one phone per tab"));
 }
 
 bool Sidebar::externalMode() const

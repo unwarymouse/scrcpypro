@@ -147,6 +147,9 @@ QJsonObject Settings::toJson() const
         {"screenshotDir", screenshotDir},
         {"recordDir", recordDir},
         {"showStats", showStats},
+        {"dualPane", dualPane},
+        {"dualLeftId", dualLeftId},
+        {"dualRightId", dualRightId},
         {"windowGeometry", base64(windowGeometry)},
         {"splitterState", base64(splitterState)},
     };
@@ -174,6 +177,12 @@ void Settings::applyJson(const QJsonObject& o)
     readInto(o, "recordDir", "record_dir", recordDir, asString);
     if (const std::optional<bool> v = asBool(o.value(QLatin1String("showStats"))))   // no legacy key
         showStats = *v;
+    if (const std::optional<bool> v = asBool(o.value(QLatin1String("dualPane"))))
+        dualPane = *v;
+    if (const std::optional<QString> v = asString(o.value(QLatin1String("dualLeftId"))))
+        dualLeftId = *v;
+    if (const std::optional<QString> v = asString(o.value(QLatin1String("dualRightId"))))
+        dualRightId = *v;
     readInto(o, "windowGeometry", "window_geometry", windowGeometry, asBase64);
     readInto(o, "splitterState", "splitter_state", splitterState, asBase64);
     emit changed();
