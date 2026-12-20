@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabBar>
@@ -399,8 +400,19 @@ private slots:
         QVERIFY(finished.wait(10000));   // a real scan ran
     }
 
+    void screenshot_saves_binary_png_data()
+    {
+        QTest::addColumn<QByteArray>("scenario");
+        QTest::newRow("plain") << QByteArray();
+        QTest::newRow("warning line first") << QByteArray("multidisplay");
+    }
+
     void screenshot_saves_binary_png()
     {
+        QFETCH(QByteArray, scenario);
+        if (!scenario.isEmpty())
+            qputenv("FAKE_ADB_SCENARIO", scenario);
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         Rig rig(dir.path());
@@ -413,6 +425,7 @@ private slots:
         for (int i = 0; i < 4; ++i)
             for (int b = 0; b < 256; ++b)
                 expected.append(char(b));
+        expected.append(QByteArray("\0\0\0\0IEND\xAE\x42\x60\x82", 12));
 
         const QString path = dir.filePath(QStringLiteral("shot.png"));
         c.saveAdbScreenshot(kPixelEndpoint, path);
@@ -420,6 +433,22 @@ private slots:
         QFile f(path);
         QVERIFY(f.open(QIODevice::ReadOnly));
         QCOMPARE(f.readAll(), expected);
+    }
+
+    void cut_off_screenshot_is_an_error()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "cutscreencap");
+        auto unset = qScopeGuard([] { qunsetenv("FAKE_ADB_SCENARIO"); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Rig rig(dir.path());
+        AppController& c = *rig.controller;
+        c.settings()->restartAdbOnLaunch = false;
+        QVERIFY(rig.startAndDetect());
+        const QString path = dir.filePath(QStringLiteral("shot.png"));
+        c.saveAdbScreenshot(kPixelEndpoint, path);
+        QTRY_VERIFY_WITH_TIMEOUT(consoleText(c).contains(QStringLiteral("incomplete image")), 8000);
+        QVERIFY(!QFile::exists(path));
     }
 
     void screencap_in_flight_is_reaped_on_destruction()
@@ -611,6 +640,84 @@ private slots:
         QVERIFY(!rows.at(1).connected);
     }
 
+    // A remembered phone adb lists twice over Wi-Fi: as the ip:port Detect connects and as the mDNS
+    // serial adb connected by itself. Its tab runs on the mDNS serial (adb's order changed since
+    // the connect): the row still shows LIVE, and with it the menu's Disconnect.
+    void remembered_device_is_live_under_any_of_its_online_serials()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        store.remember(kPixelEndpoint, kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        sp::ui::DeviceDirectory directory(&store);
+        const auto online = [](const QString& serial) {
+            sp::DiscoveredDevice d;
+            d.entry.serial = serial;
+            d.entry.state = QStringLiteral("device");
+            d.hwSerial = kPixelSerial;
+            d.model = QStringLiteral("Pixel 8 Pro");
+            return d;
+        };
+        directory.setOnline({online(kPixelEndpoint), online(mdns)}, {});
+        QStringList looked;
+        const QList<sp::ui::SidebarDevice> rows = directory.rows([&](const QString& serial, bool* connected, QColor*) {
+            looked << serial;
+            if (serial != mdns)
+                return false;
+            *connected = true;
+            return true;
+        });
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.at(0).id, kPixelSerial);
+        QVERIFY2(rows.at(0).connected, qPrintable(looked.join(QLatin1Char(' '))));
+    }
+
+    // An "ep:" id the UI still holds (an open menu or dialog, the saved dual pane pair) after Detect
+    // merged that record into its hardware serial's: the device's, never an adb serial "ep:...".
+    void merged_endpoint_id_still_finds_the_device()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        const QString stale = store.remember(kPixelEndpoint).id;
+        QCOMPARE(stale, QStringLiteral("ep:") + kPixelEndpoint);
+        sp::ui::DeviceDirectory directory(&store);
+        QCOMPARE(directory.serialFor(stale), kPixelEndpoint);
+        QVERIFY(directory.remembered(stale));
+
+        store.remember(kPixelEndpoint, kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(!store.byId(stale));
+        QCOMPARE(directory.serialFor(stale), kPixelEndpoint);
+        QVERIFY(directory.sessionKeys(stale).contains(kPixelEndpoint));
+        QVERIFY(directory.remembered(stale));
+        QCOMPARE(directory.remembered(stale)->id, kPixelSerial);
+        QCOMPARE(directory.recordFor(stale, kPixelEndpoint)->id, kPixelSerial);
+    }
+
+    // A phone remembered over USB, now online only as the mDNS serial adb connected by itself
+    // (`adb mdns services` did not resolve it, so it has no endpoint yet): it is on Wi-Fi, not USB.
+    void remembered_device_on_mdns_only_is_not_labelled_usb()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mdns = QStringLiteral("adb-2B141FDH2004G3-AbCdEf._adb-tls-connect._tcp");
+        sp::DeviceStore store(dir.filePath(QStringLiteral("devices.json")));
+        store.remember(QString(), kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        QVERIFY(store.byId(kPixelSerial)->endpoints.isEmpty());
+        sp::ui::DeviceDirectory directory(&store);
+        sp::DiscoveredDevice d;
+        d.entry.serial = mdns;
+        d.entry.state = QStringLiteral("device");
+        d.hwSerial = kPixelSerial;
+        d.model = QStringLiteral("Pixel 8 Pro");
+        directory.setOnline({d}, {});
+        const QList<sp::ui::SidebarDevice> rows = directory.rows([](const QString&, bool*, QColor*) { return false; });
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.at(0).serialOrEndpoint, mdns);
+        QVERIFY2(rows.at(0).subtitle.startsWith(mdns), qPrintable(rows.at(0).subtitle));
+    }
+
     void forget_device_saves_store()
     {
         QTemporaryDir dir;
@@ -781,35 +888,25 @@ private slots:
         QCOMPARE(saved.byId(kPixelSerial)->nickname, QStringLiteral("Desk phone"));
     }
 
-    // Settings → UI FONT → Color: as in the Python launcher it colours the header's "scrcpy pro";
-    // from the saved settings, live while the dialog previews, back on Cancel, and after OK.
-    void ui_font_color_colours_the_title()
+    // No header bar over the tabs: Settings opens from the sidebar's button, once (a second click
+    // raises the open dialog).
+    void settings_opens_from_sidebar()
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        {
-            sp::Settings saved(dir.filePath(QStringLiteral("settings.json")));
-            saved.uiFontColor = QStringLiteral("#FF0000");
-            QVERIFY(saved.save());
-        }
         AppController c(dir.path());
-        auto* title = c.window()->findChild<QLabel*>(QStringLiteral("titleLabel"));
-        QVERIFY(title);
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+        MainWindow* w = c.window();
+        for (const char* gone : {"header", "titleLabel", "statusLabel", "settingsButton"})
+            QVERIFY2(!w->findChild<QWidget*>(QLatin1String(gone)), gone);
 
-        emit c.window()->settingsRequested();
-        auto* dlg = c.window()->findChild<sp::ui::SettingsDialog*>();
+        QVERIFY(!w->findChild<sp::ui::SettingsDialog*>());
+        w->sidebar()->settingsButton()->click();
+        auto* dlg = w->findChild<sp::ui::SettingsDialog*>();
         QVERIFY(dlg);
-        sp::Settings candidate{QString()};
-        candidate.applyJson(c.settings()->toJson());
-        candidate.uiFontColor = QStringLiteral("#00FF00");
-        emit dlg->previewChanged(candidate);
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#00FF00"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
-        dlg->reject();   // previews the saved settings again
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#FF0000"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
-
-        c.settings()->applyJson(QJsonObject{{QStringLiteral("uiFontColor"), QStringLiteral("#0000FF")}});   // what OK does
-        QVERIFY2(title->styleSheet().contains(QStringLiteral("#0000FF"), Qt::CaseInsensitive), qPrintable(title->styleSheet()));
+        QVERIFY(dlg->isVisible());
+        w->sidebar()->settingsButton()->click();
+        QCOMPARE(w->findChildren<sp::ui::SettingsDialog*>().size(), 1);
+        dlg->reject();
     }
 
     void console_tab_not_closable()
@@ -952,6 +1049,11 @@ private slots:
         QCOMPARE(w.insertSessionTab(0, c, QStringLiteral("C"), QColor(Qt::blue)), 1);   // never before the Console
         QCOMPARE(w.tabs()->widget(0), static_cast<QWidget*>(w.console()));
         QCOMPARE(w.tabs()->widget(1), c);
+        // A nickname's "&" is shown, not turned into a mnemonic.
+        w.insertSessionTab(1, new QWidget, QStringLiteral("R&D"), QColor(Qt::blue));
+        QCOMPARE(w.tabs()->tabText(1), QStringLiteral("R&&D"));
+        w.addSessionTab(new QWidget, QStringLiteral("Q&A"), QColor(Qt::blue));
+        QCOMPARE(w.tabs()->tabText(w.tabs()->count() - 1), QStringLiteral("Q&&A"));
     }
 
     // Found by the live GUI run on Windows (gui_live_test): the theme had no QTabBar rule, so the
@@ -1002,7 +1104,6 @@ private slots:
         QCOMPARE(w->windowTitle(), QStringLiteral("scrcpy pro"));
 
         w->setStatus(QStringLiteral("connected → 10.0.0.7"), QColor(sp::ui::theme::kAccent));
-        QCOMPARE(w->findChild<QLabel*>(QStringLiteral("statusLabel"))->text(), QStringLiteral("connected → 10.0.0.7"));
         QCOMPARE(w->findChild<QLabel*>(QStringLiteral("statusBarLabel"))->text(), QStringLiteral("connected → 10.0.0.7"));
         QVERIFY(w->findChild<QLabel*>(QStringLiteral("statusDot"))->styleSheet().contains(
             QLatin1String(sp::ui::theme::kAccent)));

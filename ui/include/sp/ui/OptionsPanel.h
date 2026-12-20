@@ -37,6 +37,8 @@ public:
     // sidebar's Force Wireless ADB, which is not a SessionOptions field). It does not report
     // through optionsChanged(); the panel reparents it.
     void addScrcpyOptionWidget(QWidget* widget);
+    // The same at the top of SCRCPY OPTIONS, above Stay Awake (the sidebar's Layout button).
+    void addScrcpyTopWidget(QWidget* widget);
 
 signals:
     void optionsChanged(const sp::SessionOptions& options);
@@ -49,6 +51,7 @@ private:
 
     Fonts* m_fonts = nullptr;
     QVBoxLayout* m_col = nullptr;
+    int m_scrcpyTopIndex = 0;     // layout index for addScrcpyTopWidget()
     int m_scrcpyExtraIndex = 0;   // layout index for addScrcpyOptionWidget()
     SessionOptions m_base;        // fields without a control
     bool m_updating = false;      // setOptions() in progress: no optionsChanged()

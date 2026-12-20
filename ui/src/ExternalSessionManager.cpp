@@ -157,7 +157,9 @@ void ExternalSessionManager::startProcess(Session* s)
     const Environment env = m_environment();
     // Force Wireless switches a USB device; an mDNS serial (adb-…._adb-tls-connect._tcp) is on
     // Wi-Fi already and must not get --tcpip (scrcpy would restart its adbd in TCP mode).
-    const bool forceWireless = env.forceWireless && !adbparse::DeviceEntry{s->serial}.isWireless();
+    adbparse::DeviceEntry entry;
+    entry.serial = s->serial;
+    const bool forceWireless = env.forceWireless && !entry.isWireless();
     auto* proc = new ExternalSession(env.scrcpyPath, s->serial, options, forceWireless, this);
     proc->setPrefixArgs(m_prefixArgs);
     proc->setAdbPath(env.adbPath);

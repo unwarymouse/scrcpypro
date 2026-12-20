@@ -1,4 +1,5 @@
 #include "sp/Settings.h"
+#include "sp/ui/AppPaths.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/Fonts.h"
 #include "sp/ui/Theme.h"
@@ -155,16 +156,28 @@ private slots:
         QCOMPARE(contrastColor(""), QStringLiteral("#ffffff"));
     }
 
-    void app_icon_is_green_phone()
+    void app_icon_is_phone_on_green_tile()
     {
         const QIcon icon = sp::ui::theme::appIcon();
         QVERIFY(!icon.isNull());
-        const QImage img = icon.pixmap(64, 64).toImage();
+        const QList<QSize> sizes = icon.availableSizes();
+        for (int size : {16, 24, 32, 48, 64, 128, 256})
+            QVERIFY2(sizes.contains(QSize(size, size)), qPrintable(QString::number(size)));
+
+        const QImage img = icon.pixmap(QSize(64, 64), 1.0).toImage();
         QCOMPARE(img.size(), QSize(64, 64));
-        QCOMPARE(img.pixelColor(32, 30).name(), QStringLiteral("#39ff8f"));   // screen
-        QCOMPARE(img.pixelColor(10, 32).name(), QStringLiteral("#2ea043"));   // disc
-        QCOMPARE(img.pixelColor(20, 50).name(), QStringLiteral("#0e1117"));   // phone body
         QCOMPARE(img.pixelColor(0, 0).alpha(), 0);                            // transparent corner
+        QCOMPARE(img.pixelColor(32, 9).name(), QStringLiteral("#ffffff"));    // phone body
+        QCOMPARE(img.pixelColor(32, 22).name(), QStringLiteral("#0e1117"));   // screen
+        const QColor tile = img.pixelColor(6, 32);
+        QCOMPARE(tile.alpha(), 255);
+        QVERIFY(tile.green() > tile.red() && tile.green() > tile.blue());     // green tile
+
+        // 16 px is the simplified drawing: screen above the dot, phone body at the left edge.
+        const QImage small = icon.pixmap(QSize(16, 16), 1.0).toImage();
+        QCOMPARE(small.size(), QSize(16, 16));
+        QCOMPARE(small.pixelColor(8, 5).name(), QStringLiteral("#0e1117"));
+        QCOMPARE(small.pixelColor(4, 8).name(), QStringLiteral("#ffffff"));
     }
 
     void stylesheet_parses()
@@ -426,6 +439,47 @@ private slots:
         s.wordWrap = true;
         console.applyLogStyle(s);
         QCOMPARE(edit->lineWrapMode(), QTextEdit::WidgetWidth);
+    }
+
+    // ── program lookup ──────────────────────────────────────────────────────
+    // Windows starts a bare "adb" from the current folder before PATH, so the lookup must never
+    // answer with one: a program lying in the folder the app was launched from would run.
+    void programs_come_from_path_not_the_current_folder()
+    {
+        namespace paths = sp::ui::paths;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QDir dir(QFileInfo(root.path()).canonicalFilePath());
+        QVERIFY(dir.mkpath("onpath") && dir.mkpath("cwd"));
+        const auto makeExe = [&dir](const QString& relative) {
+            QFile f(dir.filePath(relative));
+            return f.open(QIODevice::WriteOnly) && f.write("x") == 1
+                   && f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        const QString adb = paths::exeName("adb"), scrcpy = paths::exeName("scrcpy");
+        QVERIFY(makeExe("cwd/" + adb) && makeExe("cwd/" + scrcpy));
+
+        const QByteArray savedPath = qgetenv("PATH");
+        const QString savedCwd = QDir::currentPath();
+        sp::Settings::setLegacyPathForTests(QString());
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", savedPath);
+            QDir::setCurrent(savedCwd);
+        });
+        qputenv("PATH", QDir::toNativeSeparators(dir.filePath("onpath")).toLocal8Bit());
+        QVERIFY(QDir::setCurrent(dir.filePath("cwd")));
+
+#ifdef Q_OS_WIN   // elsewhere a bare name is looked up on PATH only
+        for (const QString& program : {paths::scrcpyProgram({}), paths::adbProgram({}, paths::scrcpyProgram({}))}) {
+            QVERIFY2(QFileInfo(program).isAbsolute() && !QFileInfo::exists(program), qPrintable(program));
+            QVERIFY(paths::describeProgram(program).endsWith(QStringLiteral(" (missing)")));
+        }
+#endif
+        QVERIFY(makeExe("onpath/" + adb) && makeExe("onpath/" + scrcpy));
+        QCOMPARE(paths::scrcpyProgram({}), dir.filePath("onpath/" + scrcpy));
+        QCOMPARE(paths::adbProgram({}, paths::scrcpyProgram({})), dir.filePath("onpath/" + adb));
+        QCOMPARE(paths::scrcpyProgram(QStringLiteral(" scrcpy ")), dir.filePath("onpath/" + scrcpy));
+        QCOMPARE(paths::adbProgram(QStringLiteral("C:/tools/adb.exe"), {}), QStringLiteral("C:/tools/adb.exe"));
     }
 
     // ── toast ───────────────────────────────────────────────────────────────

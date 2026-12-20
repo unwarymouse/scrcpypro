@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QStringList>
+#include <QTextDocument>
 #include <QVBoxLayout>
 
 namespace sp::ui {
@@ -46,7 +47,7 @@ DeviceRow::DeviceRow(const SidebarDevice& device, Fonts* fonts, QWidget* parent)
     if (!device.subtitle.isEmpty())
         tip << device.subtitle;
     tip << (device.online ? QStringLiteral("online") : QStringLiteral("offline"));
-    setToolTip(tip.join(QLatin1Char('\n')));
+    setToolTip(Qt::convertFromPlainText(tip.join(QLatin1Char('\n'))));   // a model or nickname is never markup
 
     auto* h = new QHBoxLayout(this);
     h->setContentsMargins(8, 6, 8, 6);

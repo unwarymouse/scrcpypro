@@ -769,6 +769,27 @@ private slots:
         QVERIFY(h.errors.isEmpty());
     }
 
+    // An idle view-only stream sends no packet after the start: the file never opens. The user is
+    // told on stop, as when no key frame arrived.
+    void record_on_an_idle_view_only_stream_reports_nothing_recorded()
+    {
+        qputenv("FAKE_SCRCPY_FLAGS", "--rate 200");
+        SessionOptions options;
+        options.viewOnly = true;
+        Harness h(options, m_port);
+        h.session->start();
+        QTRY_VERIFY2_WITH_TIMEOUT(h.count(State::Streaming) == 1, qPrintable(h.trace()), 8000);
+        QTest::qWait(1500);   // the 85-packet fixture is over: idle
+        const QString path = m_dir.filePath(QStringLiteral("idle-%1.mkv").arg(m_counter));
+        h.session->startRecording(path, Recorder::Container::Mkv);
+        QTest::qWait(200);
+        h.session->stopRecording();
+        QVERIFY(!QFile::exists(path));
+        QCOMPARE(h.recordFailures.size(), 1);
+        QVERIFY2(h.recordFailures.first().contains(QStringLiteral("nothing was recorded")), qPrintable(h.recordFailures.first()));
+        QCOMPARE(h.recordChanges, (QList<QPair<bool, QString>>{qMakePair(false, path)}));
+    }
+
     void reconnect_rolls_record_file()
     {
         qputenv("FAKE_SCRCPY_FLAGS", "--rate 10 --exit-after 20");

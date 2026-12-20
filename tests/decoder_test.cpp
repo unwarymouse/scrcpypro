@@ -233,6 +233,40 @@ private slots:
         }
     }
 
+    // A GPU that stops working mid-stream (device lost) must not end the picture for good.
+    void lost_gpu_falls_back_to_software()
+    {
+        for (const char* name : {"scrcpy-3.3.4-h264-480p.bin", "scrcpy-3.3.4-h265-480p.bin"}) {
+            Capture capture;
+            QString error;
+            QVERIFY2(loadCapture(name, &capture, &error), qPrintable(error));
+            Decoder decoder;
+            qputenv("SP_DECODER_HW_FAIL_AFTER", "2");
+            const bool open = decoder.open(capture.meta.codecId, QSize(216, 480), &error, true);
+            qunsetenv("SP_DECODER_HW_FAIL_AFTER");
+            QVERIFY2(open, qPrintable(error));
+            if (decoder.hardwareName().isEmpty())
+                QSKIP("no GPU decoder on this machine");
+            proto::PacketMerger merger;
+            int frames = 0, errors = 0;
+            const auto count = [&](const VideoFrame&) { ++frames; };
+            for (proto::Packet packet : capture.packets.mid(0, 9)) {   // config, key frame, 7 others
+                if (merger.merge(packet) && !decoder.decode(packet, count, &error))
+                    ++errors;
+            }
+            if (decoder.hardwareFrames() == 0 && frames == 8)
+                QSKIP("the GPU decoder does not take this stream");
+            QCOMPARE(errors, Decoder::kMaxHwErrors);
+            QCOMPARE(frames, 2);
+            QVERIFY(decoder.hardwareName().isEmpty());
+            // The next key frame decodes, also without its parameter sets in front.
+            QVERIFY(capture.packets.at(1).header.keyFrame);
+            QVERIFY2(decoder.decode(capture.packets.at(1), count, &error), qPrintable(error));
+            QCOMPARE(frames, 3);
+            QCOMPARE(decoder.hardwareFrames(), quint64(0));
+        }
+    }
+
     // The Opus fixture is a 1 s tone, 440 Hz on the left and 660 Hz on the right.
     void opus_fixture_decodes_to_the_tone()
     {

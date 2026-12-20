@@ -392,6 +392,32 @@ private slots:
         QVERIFY2(qAbs(p.lastAudioS - 0.96) < 0.012, qPrintable(QString::number(p.lastAudioS)));
     }
 
+    // The file begins with the first key frame: a rotation while the recorder still waits for the
+    // audio parameters must not replace that key frame's parameter sets in the header.
+    void rotation_while_waiting_for_audio_keeps_the_first_config()
+    {
+        const QString path = m_dir.filePath(QStringLiteral("audio-late-rotation.mkv"));
+        Recorder rec;
+        QString error;
+        QVERIFY2(rec.open(path, m_h264.meta.codecId, kPortrait, Container::Mkv, &error, true), qPrintable(error));
+        // Config, a P frame (dropped, and the in-band copy of the config with it), key frame, ...
+        QList<int> order{0, 2, 1};
+        for (int i = 2; i < m_h264.packets.size(); ++i)   // ... 13 is the landscape config
+            order << i;
+        for (int i : std::as_const(order)) {
+            if (i == 20)
+                QVERIFY2(rec.setAudio(0, {}, &error), qPrintable(error));
+            QVERIFY2(rec.write(m_h264.packets.at(i), &error), qPrintable(error));
+        }
+        QVERIFY2(rec.close(&error), qPrintable(error));
+        QCOMPARE(rec.droppedPackets(), 1);
+        const Probe p = probe(path);
+        QVERIFY2(p.error.isEmpty(), qPrintable(p.error));
+        QCOMPARE(p.packets, 82);
+        QCOMPARE(p.frameSizes.first(), kPortrait);
+        QVERIFY2(p.frameSizes.size() >= 80, qPrintable(QString::number(p.frameSizes.size())));
+    }
+
     // No sound in the file, and the reason, when the container cannot hold it or audio never came.
     void audio_that_cannot_be_recorded_leaves_the_video()
     {

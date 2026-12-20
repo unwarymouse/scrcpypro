@@ -71,6 +71,7 @@ void OptionsPanel::build()
 
     // SCRCPY OPTIONS
     sec(QStringLiteral("SCRCPY OPTIONS"));
+    m_scrcpyTopIndex = m_col->count();
     m_stayAwake = addCheck(QStringLiteral("stayAwake"), QStringLiteral("Stay Awake"));
     m_showTouches = addCheck(QStringLiteral("showTouches"), QStringLiteral("Show Touches"));
     m_turnScreenOff = addCheck(QStringLiteral("turnScreenOff"), QStringLiteral("Turn Screen Off"));
@@ -217,6 +218,12 @@ void OptionsPanel::addFieldRow(const QString& label, QWidget* field)
 void OptionsPanel::addScrcpyOptionWidget(QWidget* widget)
 {
     m_col->insertWidget(m_scrcpyExtraIndex++, widget);
+}
+
+void OptionsPanel::addScrcpyTopWidget(QWidget* widget)
+{
+    m_col->insertWidget(m_scrcpyTopIndex++, widget);
+    ++m_scrcpyExtraIndex;
 }
 
 SessionOptions OptionsPanel::options() const

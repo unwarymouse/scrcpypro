@@ -17,7 +17,6 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPointer>
-#include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
 #include <QTabBar>
@@ -51,6 +50,27 @@ QIcon dotIcon(const QColor& color)
     return QIcon(pm);
 }
 
+// Two smaller dots side by side, within the tab bar's 16 px icon width.
+QIcon twoDotIcon(const QColor& left, const QColor& right)
+{
+    QPixmap pm(16, 12);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(left);
+    p.drawEllipse(QRectF(0.5, 2.5, 7, 7));
+    p.setBrush(right);
+    p.drawEllipse(QRectF(8.5, 2.5, 7, 7));
+    return QIcon(pm);
+}
+
+// The tab bar takes a single "&" (a nickname's) for a mnemonic marker: not shown, and a shortcut.
+QString tabLabel(QString title)
+{
+    return title.replace(QLatin1Char('&'), QLatin1String("&&"));
+}
+
 } // namespace
 
 MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
@@ -79,9 +99,6 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
     auto* rv = new QVBoxLayout(right);
     rv->setContentsMargins(0, 0, 0, 0);
     rv->setSpacing(0);
-    m_header = buildHeader(fonts);
-    rv->addWidget(m_header);
-
     m_tabs = new QTabWidget(right);
     m_tabs->setObjectName(QStringLiteral("sessionTabs"));
     m_tabs->setDocumentMode(true);
@@ -136,47 +153,6 @@ MainWindow::MainWindow(Settings* settings, Fonts* fonts, QWidget* parent)
     }
 }
 
-QWidget* MainWindow::buildHeader(Fonts* fonts)
-{
-    auto* header = new QFrame(this);
-    header->setObjectName(QStringLiteral("header"));
-    header->setFixedHeight(54);
-    auto* h = new QHBoxLayout(header);
-    h->setContentsMargins(18, 0, 16, 0);
-    h->setSpacing(10);
-
-    m_statusDot = new QLabel(QStringLiteral("●"), header);
-    m_statusDot->setObjectName(QStringLiteral("statusDot"));
-    m_statusDot->setStyleSheet(dotStyle(QColor(theme::kMuted)));
-    h->addWidget(m_statusDot);
-
-    m_titleLabel = new QLabel(kAppTitle, header);
-    m_titleLabel->setObjectName(QStringLiteral("titleLabel"));
-    if (fonts)
-        fonts->reg(m_titleLabel, QStringLiteral("title"));
-    if (m_settings)
-        setTitleColor(m_settings->uiFontColor);
-    h->addWidget(m_titleLabel);
-    h->addStretch(1);
-
-    m_statusLabel = new QLabel(QStringLiteral("idle"), header);
-    m_statusLabel->setObjectName(QStringLiteral("statusLabel"));
-    m_statusLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(QLatin1String(theme::kTextSec)));
-    if (fonts)
-        fonts->reg(m_statusLabel, QStringLiteral("status"));
-    h->addWidget(m_statusLabel);
-
-    auto* settingsButton = new QPushButton(QStringLiteral("⚙  Settings"), header);
-    settingsButton->setObjectName(QStringLiteral("settingsButton"));
-    settingsButton->setStyleSheet(QStringLiteral("QPushButton { color: %1; }").arg(QLatin1String(theme::kTextSec)));
-    if (fonts)
-        fonts->reg(settingsButton, QStringLiteral("label_sm"));
-    connect(settingsButton, &QPushButton::clicked, this, &MainWindow::settingsRequested);
-    h->addSpacing(8);
-    h->addWidget(settingsButton);
-    return header;
-}
-
 QWidget* MainWindow::buildStatusBar(Fonts* fonts)
 {
     auto* bar = new QFrame(this);
@@ -184,6 +160,11 @@ QWidget* MainWindow::buildStatusBar(Fonts* fonts)
     bar->setFixedHeight(26);
     auto* h = new QHBoxLayout(bar);
     h->setContentsMargins(12, 0, 12, 0);
+    h->setSpacing(8);
+    m_statusDot = new QLabel(QStringLiteral("●"), bar);
+    m_statusDot->setObjectName(QStringLiteral("statusDot"));
+    m_statusDot->setStyleSheet(dotStyle(QColor(theme::kMuted)));
+    h->addWidget(m_statusDot);
     m_barLabel = new QLabel(QStringLiteral("Ready — detect devices or enter an IP to connect manually."), bar);
     m_barLabel->setObjectName(QStringLiteral("statusBarLabel"));
     m_barLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(QLatin1String(theme::kTextSec)));
@@ -196,14 +177,14 @@ QWidget* MainWindow::buildStatusBar(Fonts* fonts)
 
 int MainWindow::addSessionTab(QWidget* page, const QString& title, const QColor& dot)
 {
-    const int index = m_tabs->addTab(page, dotIcon(dot), title);
+    const int index = m_tabs->addTab(page, dotIcon(dot), tabLabel(title));
     m_tabs->setCurrentIndex(index);
     return index;
 }
 
 int MainWindow::insertSessionTab(int index, QWidget* page, const QString& title, const QColor& dot)
 {
-    const int at = m_tabs->insertTab(std::max(1, index), page, dotIcon(dot), title);
+    const int at = m_tabs->insertTab(std::max(1, index), page, dotIcon(dot), tabLabel(title));
     m_tabs->setCurrentIndex(at);
     return at;
 }
@@ -215,15 +196,16 @@ void MainWindow::setSessionTabDot(QWidget* page, const QColor& dot)
         m_tabs->setTabIcon(index, dotIcon(dot));
 }
 
-void MainWindow::setTitleColor(const QString& color)
+void MainWindow::setSessionTabDots(QWidget* page, const QColor& left, const QColor& right)
 {
-    m_titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(color));
+    const int index = m_tabs->indexOf(page);
+    if (index > 0)
+        m_tabs->setTabIcon(index, twoDotIcon(left, right));
 }
 
 void MainWindow::setStatus(const QString& text, const QColor& dot)
 {
     m_statusDot->setStyleSheet(dotStyle(dot));
-    m_statusLabel->setText(text);
     m_barLabel->setText(text);
 }
 
@@ -275,7 +257,6 @@ void MainWindow::updateChrome()
         return;   // still constructing
     const bool chrome = !(m_fullscreen && m_tabs->currentIndex() > 0);
     m_sidebar->setVisible(chrome);
-    m_header->setVisible(chrome);
     m_tabs->tabBar()->setVisible(chrome);
     m_statusBar->setVisible(chrome);
 }

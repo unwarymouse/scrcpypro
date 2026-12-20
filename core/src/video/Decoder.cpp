@@ -84,6 +84,16 @@ AVPixelFormat hwPixelFormat(const AVCodec* codec, AVHWDeviceType type)
     }
 }
 
+// Whether an Annex B packet begins with the stream's parameter sets (H.264 SPS, H.265 VPS).
+bool beginsWithParameterSets(quint32 codecId, const QByteArray& data)
+{
+    const qsizetype nal = data.startsWith(QByteArray("\0\0\0\1", 4)) ? 4 : data.startsWith(QByteArray("\0\0\1", 3)) ? 3 : -1;
+    if (nal < 0 || nal >= data.size())
+        return false;
+    const int header = uchar(data.at(nal));
+    return codecId == proto::kCodecH265 ? ((header >> 1) & 0x3F) == 32 : (header & 0x1F) == 7;
+}
+
 // get_format: the GPU format when the codec offers it for this stream, else its first software
 // format (the list is in the codec's order of preference, software ones last).
 AVPixelFormat chooseFormat(AVCodecContext* ctx, const AVPixelFormat* formats)
@@ -169,6 +179,8 @@ bool Decoder::open(quint32 codecId, QSize initialSize, QString* error, bool hard
         setError(error, QStringLiteral("out of memory"));
         return false;
     }
+    m_codecId = codecId;
+    m_hwFailAfter = qEnvironmentVariableIntValue("SP_DECODER_HW_FAIL_AFTER");
     m_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;   // as scrcpy (demuxer.c:188)
     m_ctx->thread_count = 1;                   // frame threading adds a frame of delay per thread
     m_ctx->width = initialSize.width();        // initial size only; every frame carries its own
@@ -205,6 +217,29 @@ bool Decoder::decode(const proto::Packet& merged, const std::function<void(const
         setError(error, QStringLiteral("decoder not open"));
         return false;
     }
+    if (m_hwFormat != -1 && beginsWithParameterSets(m_codecId, merged.data))
+        m_headerPacket = merged.data;
+    if (decodePacket(merged, onFrame, error))
+        return true;
+    if (m_hwFormat != -1 && ++m_hwErrors >= kMaxHwErrors)
+        fallBackToSoftware();
+    return false;
+}
+
+// The pictures so far are lost with the GPU: the software decoder gets the parameter sets (the
+// device sends them only once) and starts at the next key frame.
+void Decoder::fallBackToSoftware()
+{
+    proto::Packet headers;
+    headers.data = m_headerPacket;
+    if (!open(m_codecId, QSize(m_ctx->width, m_ctx->height), nullptr, false))
+        return;
+    decodePacket(headers, [](const VideoFrame&) {}, nullptr);
+    flush();   // keeps the parameter sets
+}
+
+bool Decoder::decodePacket(const proto::Packet& merged, const std::function<void(const VideoFrame&)>& onFrame, QString* error)
+{
     // A config-only packet must never reach libavcodec (scrcpy decoder.c:36-42); the merger
     // prepends it to the next frame instead. An empty packet would put the codec into drain mode.
     if (merged.header.config || merged.data.isEmpty())
@@ -236,6 +271,8 @@ bool Decoder::decode(const proto::Packet& merged, const std::function<void(const
                 if (!m_downloaded)
                     m_downloaded = av_frame_alloc();
                 int tr = m_downloaded ? 0 : AVERROR(ENOMEM);
+                if (m_hwFailAfter > 0 && m_hwFrames >= quint64(m_hwFailAfter))
+                    tr = AVERROR_UNKNOWN;
                 if (tr >= 0) {
                     av_frame_unref(m_downloaded);
                     tr = av_hwframe_transfer_data(m_downloaded, m_frame, 0);
@@ -251,6 +288,8 @@ bool Decoder::decode(const proto::Packet& merged, const std::function<void(const
                 ++m_hwFrames;
             }
             const bool ok = emitFrame(picture, onFrame, error);
+            if (ok)
+                m_hwErrors = 0;
             av_frame_unref(m_frame);
             if (m_downloaded)
                 av_frame_unref(m_downloaded);
@@ -373,6 +412,8 @@ void Decoder::close()
     m_hwFormat = -1;
     m_hwName.clear();
     m_hwFrames = 0;
+    m_hwErrors = 0;
+    m_headerPacket.clear();
     sws_freeContext(m_sws);
     m_sws = nullptr;
 }

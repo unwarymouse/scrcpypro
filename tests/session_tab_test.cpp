@@ -9,9 +9,11 @@
 #include "sp/ui/AudioOutput.h"
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceRow.h"
+#include "sp/ui/DualSessionPage.h"
 #include "sp/ui/ExternalSessionManager.h"
 #include "sp/ui/FloatingSessionWindow.h"
 #include "sp/ui/HidKeyMap.h"
+#include "sp/ui/LayoutDialog.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/NativeSessionManager.h"
 #include "sp/ui/Fonts.h"
@@ -35,6 +37,7 @@ extern "C" {
 #include <QHostAddress>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QProcess>
 #include <QPushButton>
@@ -57,6 +60,7 @@ extern "C" {
 
 using sp::ScrcpySession;
 using sp::ui::AppController;
+using sp::ui::DualSessionPage;
 using sp::ui::FloatingSessionWindow;
 using sp::ui::SessionTab;
 using State = ScrcpySession::State;
@@ -66,6 +70,8 @@ namespace {
 const QString kFakeAdb = QStringLiteral(TESTS_DIR "/fake_adb.py");
 const QString kSerial = QStringLiteral("192.168.1.190:5555");
 const QString kPixelSerial = QStringLiteral("2B141FDH2004G3");
+const QString kSecondEndpoint = QStringLiteral("192.168.1.191:5555");   // FAKE_ADB_DEVICES=two: a Pixel 7
+const QString kSecondSerial = QStringLiteral("37011FDJH000A7");
 const QString kJar = QStringLiteral("C:/fake/scrcpy-server-v3.3.4");
 
 // The offscreen QPA leaves some QPlatformWindow hooks at their defaults ("This plugin does not
@@ -275,6 +281,66 @@ double litShare(const QImage& source)
         }
     return total ? double(lit) / double(total) : 0;
 }
+
+// Two phones, each on a fake server of its own (the port goes by environment, so one at a time).
+struct DualRig : AppRig {
+    explicit DualRig(const QString& dir)
+        : AppRig(dir, 0)
+    {
+        sp::SessionOptions options = controller->window()->sidebar()->options();
+        options.turnScreenOff = false;   // no SET_DISPLAY_POWER in the control dumps
+        controller->window()->sidebar()->setOptions(options);
+        controller->window()->resize(1400, 800);
+    }
+
+    // The next connect's server: a fresh port, its control bytes in `dump`.
+    void nextServer(const QString& dump = {})
+    {
+        const quint16 port = freePort();
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(port));
+        qputenv("FAKE_SCRCPY_FLAGS", dump.isEmpty() ? QByteArray() : QStringLiteral("--dump-control \"%1\"").arg(dump).toLocal8Bit());
+        controller->setNativePortRangeForTests(port, port);
+    }
+
+    bool streaming(const QString& serial)
+    {
+        QDeadlineTimer deadline(8000);
+        while (!deadline.hasExpired()) {
+            SessionTab* t = tabOf(serial);
+            if (t && t->session()->state() == State::Streaming && t->view()->hasFrame())
+                return true;
+            QTest::qWait(20);
+        }
+        return false;
+    }
+
+    bool connectPhone(const QString& serial, const QString& dump = {})
+    {
+        nextServer(dump);
+        controller->connectTo(serial, false);
+        return streaming(serial);
+    }
+
+    // Docked, paired or floating.
+    SessionTab* tabOf(const QString& serial) const
+    {
+        for (QWidget* top : QApplication::topLevelWidgets()) {
+            QList<SessionTab*> found = top->findChildren<SessionTab*>();
+            for (SessionTab* t : found)
+                if (t->session() && t->session()->serial() == serial)
+                    return t;
+        }
+        return nullptr;
+    }
+
+    DualSessionPage* page() const
+    {
+        for (int i = 1; i < tabs()->count(); ++i)
+            if (auto* p = qobject_cast<DualSessionPage*>(tabs()->widget(i)))
+                return p;
+        return nullptr;
+    }
+};
 
 FloatingSessionWindow* floatingOf(SessionTab* tab)
 {
@@ -1037,23 +1103,49 @@ private slots:
         QCOMPARE(tab->session()->state(), State::Streaming);
     }
 
-    void toolbar_is_compact_with_overflow()
+    // The buttons are a column left of the video, every one the column's width; a short tab puts
+    // the last ones behind the » button instead of setting the window's minimum height.
+    void toolbar_is_a_column_with_overflow()
     {
         TabRig rig(quietOptions(), m_port);   // not started: only the layout matters
         SessionTab* tab = rig.tab.get();
-        // The toolbar does not set the window's minimum width any more.
-        QVERIFY2(tab->minimumSizeHint().width() <= 420, qPrintable(QString::number(tab->minimumSizeHint().width())));
-        tab->resize(360, 640);
+        tab->resize(800, 2400);
+        tab->show();
+        QVERIFY(QTest::qWaitForWindowExposed(tab));
+        auto* column = child<QWidget>(tab, "sessionToolbar");
+        auto* view = child<QWidget>(tab, "videoView");
+        QVERIFY(column && view);
+        QTRY_VERIFY(view->width() > 0);
+        QVERIFY(column->geometry().right() < view->mapTo(tab, QPoint(0, 0)).x());   // left of the video
+        QCOMPARE(view->height(), tab->height());                         // the video gets the full height
         auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
         QVERIFY(ext);
+        QTRY_VERIFY(!ext->isVisible());   // everything fits: no »
+
+        auto* detach = child<QToolButton>(tab, "detachButton");
+        auto* home = child<QToolButton>(tab, "homeButton");
+        auto* back = child<QToolButton>(tab, "backButton");
+        QCOMPARE(detach->x(), home->x());
+        QVERIFY(detach->y() < home->y() && home->y() < back->y());   // stacked, Detach on top
+        QVERIFY(child<QToolButton>(tab, "volumeUpButton")->y() < child<QToolButton>(tab, "volumeDownButton")->y());
+        for (const char* name : {"backButton", "recentsButton", "powerButton", "screenButton", "rotateButton"})
+            QVERIFY2(child<QToolButton>(tab, name)->width() == home->width(), name);
+        QVERIFY2(column->width() <= 140, qPrintable(QString::number(column->width())));   // a narrow column
+        QFont bigger = detach->font();   // what Fonts::apply does: the column widens with the font
+        bigger.setPointSize(bigger.pointSize() * 2);
+        const int before = home->minimumWidth();
+        detach->setFont(bigger);
+        QTRY_VERIFY(home->minimumWidth() > before);
+        QCOMPARE(home->minimumWidth(), detach->sizeHint().width());
+
+        QVERIFY2(tab->minimumSizeHint().height() <= 360, qPrintable(QString::number(tab->minimumSizeHint().height())));
+        tab->resize(800, 300);
         QTRY_VERIFY(ext->isVisible());   // the last buttons are behind »
         QCOMPARE(ext->focusPolicy(), Qt::NoFocus);
-        QVERIFY(child<QToolButton>(tab, "homeButton")->isVisible());
-        QVERIFY(tab->width() <= 360);
-        tab->resize(2400, 640);   // everything fits: no »
-        QTRY_VERIFY(!ext->isVisible());
-        QVERIFY(child<QToolButton>(tab, "detachButton")->isVisible());
-        QVERIFY(child<QLabel>(tab, "recordLabel")->maximumWidth() <= 220);   // a long file name stays short
+        QVERIFY(detach->isVisible());
+        QVERIFY(home->isVisible());
+        QVERIFY(!child<QToolButton>(tab, "statsButton")->isVisible());
+        QVERIFY(tab->height() <= 300);
     }
 
     // Found by review: buttons added with QToolBar::addWidget() never show up in the » menu, so the
@@ -1072,7 +1164,7 @@ private slots:
         child<QToolButton>(tab, "detachButton")->click();
         QPointer<FloatingSessionWindow> win(floatingOf(tab));
         QVERIFY(win);
-        win->resize(360, 640);   // a narrow floating window
+        win->resize(640, 320);   // a short floating window
         auto* ext = tab->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"));
         QVERIFY(ext);
         QTRY_VERIFY(ext->isVisible());
@@ -1904,6 +1996,265 @@ private slots:
                          && !l.startsWith(QStringLiteral("connect ")),
                      qPrintable(lines.join(QLatin1Char('\n'))));
         QVERIFY(!rig.console().contains(QStringLiteral("Force Wireless")));
+    }
+
+    // ── dual pane ───────────────────────────────────────────────────────────
+    void dual_pane_shows_two_phones_in_one_tab()
+    {
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        sp::ui::MainWindow* w = c.window();
+        const QString dumpA = m_dir.filePath(QStringLiteral("dual-a-%1.bin").arg(m_counter));
+        const QString dumpB = m_dir.filePath(QStringLiteral("dual-b-%1.bin").arg(m_counter));
+        QVERIFY2(rig.connectPhone(kSerial, dumpA), qPrintable(rig.console()));
+        QCOMPARE(rig.tabs()->count(), 2);
+
+        // The popup: both phones listed, the second one not mirrored yet; Apply connects it.
+        child<QPushButton>(w->sidebar(), "layoutButton")->click();
+        auto* dialog = w->findChild<sp::ui::LayoutDialog*>();
+        QVERIFY(dialog);
+        QVERIFY(!dialog->dualPane());
+        child<QWidget>(dialog, "dualPane")->setFocus();
+        QTest::keyClick(child<QWidget>(dialog, "dualPane"), Qt::Key_Space);
+        QVERIFY(dialog->dualPane());
+        rig.nextServer(dumpB);
+        child<QPushButton>(dialog, "primary")->click();
+        QVERIFY(c.settings()->dualPane);
+        QVERIFY2(rig.streaming(kSecondEndpoint), qPrintable(rig.console()));
+
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(rig.tabs()->tabText(1), QStringLiteral("Pixel 8 Pro / Pixel 7"));
+        QCOMPARE(rig.tabs()->currentIndex(), 1);
+        DualSessionPage* page = rig.page();
+        QVERIFY(page);
+        SessionTab* a = page->left();
+        SessionTab* b = page->right();
+        QCOMPARE(a->session()->serial(), kSerial);
+        QCOMPARE(b->session()->serial(), kSecondEndpoint);
+        QTRY_COMPARE(c.settings()->dualRightId, kSecondSerial);   // its id since it is remembered
+
+        // [buttons | video][video | buttons], the videos touching, equal halves.
+        const auto x = [page](QWidget* child, int at) { return child->mapTo(page, QPoint(at, 0)).x(); };
+        QTRY_VERIFY(std::abs(a->width() - b->width()) <= 1);
+        auto* barA = child<QWidget>(a, "sessionToolbar");
+        auto* barB = child<QWidget>(b, "sessionToolbar");
+        QCOMPARE(x(barA, 0), 0);
+        QCOMPARE(x(barB, barB->width()), page->width());
+        // The fixture rotates on its way: the rest is about portrait frames.
+        const auto portrait = [](SessionTab* t) { return t->view()->presentedFrameSize().height() > t->view()->presentedFrameSize().width(); };
+        QTRY_VERIFY(portrait(a) && portrait(b));
+        const QRect videoA = a->view()->displayedVideoRect();
+        const QRect videoB = b->view()->displayedVideoRect();
+        QVERIFY(videoA.width() < a->view()->width());   // there are bars, all on the outer side
+        QVERIFY(std::abs(x(a->view(), videoA.right() + 1) - x(b->view(), videoB.left())) <= 1);
+
+        // Each phone gets its own input only.
+        child<QToolButton>(b, "homeButton")->click();
+        const QByteArray home = sp::proto::injectKeycode(sp::proto::KeyAction::Down, sp::proto::akey::Home, 0, 0)
+                                + sp::proto::injectKeycode(sp::proto::KeyAction::Up, sp::proto::akey::Home, 0, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dumpB), home, 3000);
+        QCOMPARE(readBytes(dumpA), QByteArray());
+        QTest::mouseClick(a->view(), Qt::LeftButton, {}, videoA.center());
+        QTRY_COMPARE_WITH_TIMEOUT(readBytes(dumpA).size(), 64, 3000);
+        const QByteArray touch = readBytes(dumpA);
+        QVERIFY(std::abs(qFromBigEndian<qint32>(touch.constData() + 10) - a->view()->presentedFrameSize().width() / 2) <= 2);
+        QCOMPARE(readBytes(dumpB), home);
+
+        // The status bar follows the phone with the keyboard.
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        auto* status = child<QLabel>(w, "statusBarLabel");
+        b->view()->setFocus();
+        QTRY_COMPARE(status->text(), b->statusText());
+        a->view()->setFocus();
+        QTRY_COMPARE(status->text(), a->statusText());
+
+        // Full screen: both phones, no columns, the keyboard stays where it was.
+        w->setFullscreenMode(true);
+        QVERIFY(a->isFullscreen() && b->isFullscreen());
+        QVERIFY(a->view()->isVisible() && b->view()->isVisible());
+        QVERIFY(!barA->isVisible() && !barB->isVisible());
+        QCOMPARE(page->activeTab(), a);
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(a->view()));
+        w->setFullscreenMode(false);
+        QVERIFY(barA->isVisible() && barB->isVisible());
+
+        // × closes both.
+        emit rig.tabs()->tabCloseRequested(1);
+        QTRY_COMPARE_WITH_TIMEOUT(rig.tabs()->count(), 1, 5000);
+        QCOMPARE(c.sessionCount(), 0);
+        QVERIFY(!rig.console().contains(QStringLiteral("Reconnecting")));
+    }
+
+    void dual_pane_splits_and_forms_again()
+    {
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        AppController& c = *rig.controller;
+        const QString third = QStringLiteral("10.0.0.3:5555");
+        QVERIFY2(rig.connectPhone(kSerial), qPrintable(rig.console()));
+        QVERIFY2(rig.connectPhone(third), qPrintable(rig.console()));
+        QVERIFY2(rig.connectPhone(kSecondEndpoint), qPrintable(rig.console()));
+        QPointer<SessionTab> a(rig.tabOf(kSerial));
+        QPointer<SessionTab> b(rig.tabOf(kSecondEndpoint));
+        SessionTab* other = rig.tabOf(third);
+        QCOMPARE(rig.tabs()->count(), 4);
+
+        rig.tabs()->setCurrentIndex(0);
+        c.applyLayout(true, kSecondSerial, kPixelSerial);
+        QCOMPARE(rig.tabs()->count(), 3);   // the third phone keeps its tab
+        QVERIFY(rig.page());
+        QCOMPARE(rig.page()->left(), b.data());
+        QCOMPARE(rig.tabs()->currentWidget(), static_cast<QWidget*>(rig.page()));
+        QCOMPARE(rig.tabs()->widget(1), static_cast<QWidget*>(rig.page()));
+        QCOMPARE(rig.tabs()->widget(2), static_cast<QWidget*>(other));
+        QCOMPARE(rig.tabs()->tabText(1), QStringLiteral("Pixel 7 / Pixel 8 Pro"));
+
+        // Detach one: the other stays on screen as a single tab; Dock pairs them up again.
+        child<QToolButton>(a, "detachButton")->click();
+        QVERIFY(floatingOf(a));
+        QVERIFY(!rig.page());
+        QCOMPARE(a->pane(), SessionTab::Pane::Single);
+        QCOMPARE(b->pane(), SessionTab::Pane::Single);
+        QCOMPARE(rig.tabs()->count(), 3);
+        QCOMPARE(rig.tabs()->currentWidget(), static_cast<QWidget*>(b));
+        QCOMPARE(rig.tabs()->tabText(rig.tabs()->currentIndex()), QStringLiteral("Pixel 7"));
+        child<QToolButton>(a, "detachButton")->click();
+        QVERIFY(rig.page());
+        QCOMPARE(rig.page()->left(), b.data());
+        QCOMPARE(rig.page()->right(), a.data());
+        QVERIFY(a->isVisible() && b->isVisible());
+
+        // Double-click detaches the active phone.
+        rig.page()->setActiveTab(b);
+        emit c.window()->detachRequested(1);
+        QVERIFY(floatingOf(b));
+        QCOMPARE(rig.tabs()->currentWidget(), static_cast<QWidget*>(a));
+        c.applyLayout(true, kSecondSerial, kPixelSerial);   // Apply brings a detached phone back in
+        QVERIFY(rig.page() && rig.page()->contains(b));
+
+        // Single pane and back.
+        c.applyLayout(false, {}, {});
+        QVERIFY(!rig.page());
+        QCOMPARE(rig.tabs()->count(), 4);
+        QCOMPARE(c.settings()->dualLeftId, kSecondSerial);   // remembered for the next time
+        c.applyLayout(true, kPixelSerial, kSecondSerial);
+        QCOMPARE(rig.page()->left(), a.data());
+
+        // One phone ends: the other goes on in a tab of its own, still streaming.
+        c.disconnectSession(kSerial);
+        QTRY_VERIFY_WITH_TIMEOUT(a.isNull(), 5000);
+        QVERIFY(!rig.page());
+        QCOMPARE(rig.tabs()->count(), 3);
+        QCOMPARE(rig.tabs()->currentWidget(), static_cast<QWidget*>(b));
+        QCOMPARE(b->session()->state(), State::Streaming);
+        const qint64 pts = b->view()->lastFrame().ptsUs;
+        QTRY_VERIFY_WITH_TIMEOUT(b->view()->lastFrame().ptsUs != pts, 3000);
+        // Connected again: side by side again.
+        QVERIFY2(rig.connectPhone(kSerial), qPrintable(rig.console()));
+        QVERIFY(rig.page());
+        QCOMPARE(rig.page()->left(), rig.tabOf(kSerial));
+        QCOMPARE(rig.page()->right(), b.data());
+
+        // Quit while paired.
+        QSignalSpy done(&c, &AppController::shutdownFinished);
+        QVERIFY(c.window()->close());
+        QVERIFY(done.wait(6000));
+        QCOMPARE(c.sessionCount(), 0);
+    }
+
+    // Both phones end in an error: their panes stay, each with its Retry; and the controller may go
+    // away while they are paired.
+    void dual_pane_keeps_failed_phones()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,pushfail");
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        rig.nextServer();
+        rig.controller->applyLayout(true, kSerial, kSecondEndpoint);
+        DualSessionPage* page = rig.page();
+        QVERIFY(page);
+        QTRY_VERIFY_WITH_TIMEOUT(page->left()->session()->state() == State::Stopped, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(page->right()->session()->state() == State::Stopped, 5000);
+        QCOMPARE(rig.page(), page);
+        QVERIFY(child<QPushButton>(page->left(), "retryButton")->isVisible());
+        QVERIFY(child<QPushButton>(page->right(), "retryButton")->isVisible());
+        child<QPushButton>(page->left(), "overlayCloseButton")->click();
+        QTRY_VERIFY(!rig.page());
+        QCOMPARE(rig.tabs()->count(), 2);
+        rig.controller->applyLayout(true, kSerial, kSecondEndpoint);
+        QVERIFY(rig.page());
+    }
+
+    // The status bar, full screen and a double-click on the tab all act on the active phone: it must
+    // be the one with the keyboard, also after a Retry of the other one.
+    void dual_pane_focus_follows_retry_and_stays_in_the_sidebar()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,pushfail");
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        sp::ui::MainWindow* w = rig.controller->window();
+        rig.nextServer();
+        rig.controller->applyLayout(true, kSerial, kSecondEndpoint);
+        QPointer<DualSessionPage> page = rig.page();
+        QVERIFY(page);
+        SessionTab* a = page->left();
+        SessionTab* b = page->right();
+        QTRY_VERIFY_WITH_TIMEOUT(a->session()->state() == State::Stopped, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(b->session()->state() == State::Stopped, 5000);
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        a->view()->setFocus();
+        QTRY_COMPARE(page->activeTab(), a);
+        child<QPushButton>(b, "retryButton")->click();
+        QCOMPARE(page->activeTab(), b);
+        QCOMPARE(w->focusWidget(), static_cast<QWidget*>(b->view()));
+        QTest::qWait(50);
+        QTRY_VERIFY_WITH_TIMEOUT(b->session()->state() == State::Stopped, 5000);
+
+        // One phone ends while the user types in the sidebar: the rest of the text must not go to
+        // the other phone.
+        auto* ip = child<QLineEdit>(w->sidebar(), "ipEdit");
+        ip->setFocus();
+        rig.controller->disconnectSession(kSerial);
+        QTRY_VERIFY(!page);
+        QCOMPARE(rig.tabs()->count(), 2);
+        QCOMPARE(w->focusWidget(), static_cast<QWidget*>(ip));
+    }
+
+    // The pair is saved as "ep:" ids (phones known by address only) and Detect merges the records
+    // into the hardware serials': the same phones, and the saved ids follow.
+    void dual_pane_follows_merged_records()
+    {
+        qputenv("FAKE_ADB_SCENARIO", "noreverse,pushfail");
+        qputenv("FAKE_ADB_DEVICES", "two");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DualRig rig(dir.path());
+        QVERIFY(rig.startAndDetect());
+        rig.nextServer();
+        AppController& c = *rig.controller;
+        c.store()->remember(kSerial, kPixelSerial, QStringLiteral("Pixel 8 Pro"));
+        c.store()->remember(kSecondEndpoint, kSecondSerial, QStringLiteral("Pixel 7"));
+        c.applyLayout(true, QStringLiteral("ep:") + kSerial, QStringLiteral("ep:") + kSecondEndpoint);
+        QVERIFY2(rig.page(), qPrintable(rig.console()));
+        QCOMPARE(rig.page()->left()->session()->serial(), kSerial);
+        QCOMPARE(rig.page()->right()->session()->serial(), kSecondEndpoint);
+        QCOMPARE(c.settings()->dualLeftId, kPixelSerial);
+        QCOMPARE(c.settings()->dualRightId, kSecondSerial);
     }
 };
 

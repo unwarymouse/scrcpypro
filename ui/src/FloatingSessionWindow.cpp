@@ -16,18 +16,21 @@ namespace sp::ui {
 namespace {
 
 const QSize kMinimumSize(320, 360);
-constexpr int kMinInitialWidth = 560;   // room for the first toolbar buttons
+constexpr int kMinInitialViewWidth = 280;   // a window for a landscape-less video still has room
 constexpr int kMaxInitialWidthNoVideo = 900;
 
-// The tab's height; the width the video needs at the view's height, within the limits above.
+// The tab's height; the button column plus the width the video needs at the view's height, within
+// the limits above.
 QSize initialSize(SessionTab* tab)
 {
     QSize size = tab->size();
     const QSize video = tab->view()->presentedFrameSize();
     const int viewHeight = tab->view()->height();
+    const int column = std::max(0, size.width() - tab->view()->width());
     int width = std::min(size.width(), kMaxInitialWidthNoVideo);
     if (video.width() > 0 && video.height() > 0 && viewHeight > 0)
-        width = std::min(size.width(), std::max(kMinInitialWidth, viewHeight * video.width() / video.height()));
+        width = std::min(size.width(),
+                         column + std::max(kMinInitialViewWidth, viewHeight * video.width() / video.height()));
     size.setWidth(width);
     return size.expandedTo(kMinimumSize);
 }

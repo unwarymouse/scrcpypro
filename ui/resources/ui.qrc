@@ -5,5 +5,12 @@
         <file>shaders/yuv.frag</file>
         <file>shaders/yuv_120.vert</file>
         <file>shaders/yuv_120.frag</file>
+        <file>icons/scrcpy_pro_16.png</file>
+        <file>icons/scrcpy_pro_24.png</file>
+        <file>icons/scrcpy_pro_32.png</file>
+        <file>icons/scrcpy_pro_48.png</file>
+        <file>icons/scrcpy_pro_64.png</file>
+        <file>icons/scrcpy_pro_128.png</file>
+        <file>icons/scrcpy_pro_256.png</file>
     </qresource>
 </RCC>

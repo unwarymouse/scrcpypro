@@ -310,6 +310,11 @@ private slots:
         o.recordEnabled = true;
         o.recordPath = QStringLiteral("C:/x.mkv");
         QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--record=C:/x.mkv")));
+        QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).join(' ').contains(QStringLiteral("--record-format")));
+        o.recordPath = QStringLiteral("C:/Clip.MP4");
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--record-format=mp4")));
+        o.recordPath = QStringLiteral("C:/clip");
+        QVERIFY(o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).contains(QStringLiteral("--record-format=mkv")));
         o.recordEnabled = false;
         QVERIFY(!o.toScrcpyCliArgs(QStringLiteral("ABC123"), false).join(' ').contains(QStringLiteral("--record")));
     }

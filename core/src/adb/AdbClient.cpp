@@ -19,6 +19,7 @@ namespace sp {
 namespace {
 
 constexpr int kReapAfterKillMs = 2000;
+constexpr int kTunnelRemovalGraceMs = 2000;
 
 // Shared setup for every child: never let a console window flash on Windows.
 void prepareProcess(QProcess* proc, const QString& program, const QStringList& args)
@@ -92,6 +93,10 @@ AdbClient::~AdbClient()
     const QList<QProcess*> procs = findChildren<QProcess*>(Qt::FindDirectChildrenOnly);
     for (QProcess* proc : procs) {
         disconnect(proc, nullptr, this, nullptr);
+        // A tunnel removal started on the way out (quit while connecting) must get through: the adb
+        // server outlives us and would keep the forwarded port taken.
+        if (proc->state() != QProcess::NotRunning && proc->arguments().contains(QLatin1String("--remove")))
+            proc->waitForFinished(kTunnelRemovalGraceMs);
         if (proc->state() != QProcess::NotRunning) {
             proc->kill();
             proc->waitForFinished(kReapAfterKillMs);

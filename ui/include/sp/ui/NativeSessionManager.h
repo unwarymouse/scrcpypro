@@ -20,6 +20,7 @@ class ScrcpySession;
 
 namespace sp::ui {
 
+class DualSessionPage;
 class Fonts;
 class MainWindow;
 class SessionTab;
@@ -55,6 +56,11 @@ class WirelessSwitcher;
 // the tab goes back right after the Console, made current. A floating tab's full screen is its
 // window's own. Shutdown (stopAll) closes the floating windows after stopping the sessions; a
 // removed session takes its floating window with it.
+//
+// Dual pane (setPair): while both sessions of the pair have a docked tab, the two SessionTabs share
+// one DualSessionPage, titled "<left> / <right>". It splits back into single tabs when one of them
+// ends or is detached, and forms again when it docks or is opened again (the controller calls
+// setPair() on changed()).
 class NativeSessionManager : public QObject {
     Q_OBJECT
 public:
@@ -83,7 +89,13 @@ public:
     bool isStreaming(const QString& serial) const;
     ScrcpySession* session(const QString& serial) const;
     SessionTab* tab(const QString& serial) const;
-    QString serialOfTab(const QWidget* page) const;   // "" if `page` is not one of ours
+    // The serial behind a tab page ("" if it is not one of ours); of a dual pane page the active phone's.
+    QString serialOfTab(const QWidget* page) const;
+    QStringList serialsOfPage(const QWidget* page) const;   // one, a dual pane page's two, or none
+
+    // The two sessions that share one tab; "" for either = single pane.
+    void setPair(const QString& leftSerial, const QString& rightSerial);
+    DualSessionPage* dualPage() const { return m_dual; }   // null while nothing is paired up
 
     // Force Wireless for a USB serial (see above). One switch per serial at a time: the caller checks
     // isSwitching() first (a second call while one runs is ignored). `done` runs on this thread,
@@ -118,6 +130,13 @@ private:
     void onStateChanged(const QString& serial);
     void remove(const QString& serial);
     void syncFullscreen();
+    void updatePair();   // form or split the dual page as m_pairLeft / m_pairRight and their tabs allow
+    void splitPair();
+    QWidget* pageOf(SessionTab* tab) const;            // the dual page if it holds `tab`, else `tab`
+    SessionTab* activeTabOf(QWidget* page) const;      // null for the Console
+    SessionTab* currentPartner(const SessionTab* tab) const;   // the other phone if the dual page is current
+    void updateDots(SessionTab* tab);
+    void showStatusOf(QWidget* page);
 
     MainWindow* m_window;
     Fonts* m_fonts;
@@ -128,6 +147,8 @@ private:
     bool m_showStats = false;
     quint64 m_nextToken = 1;
     std::map<QString, std::unique_ptr<Entry>> m_entries;   // by adb serial
+    QString m_pairLeft, m_pairRight;
+    QPointer<DualSessionPage> m_dual;
     WirelessSwitcher* m_switcher;   // Force Wireless; owned (child)
 };
 

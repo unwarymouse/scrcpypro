@@ -66,13 +66,31 @@ if ($env:SCRCPY_PRO_THIRD_PARTY) {
     $thirdParty = $env:SCRCPY_PRO_THIRD_PARTY.Replace('\', '/').TrimEnd('/')
     $thirdPartyArg = " `"-DSP_THIRD_PARTY_DIR=$thirdParty`""
     Write-Host "third_party: $thirdParty (from `$env:SCRCPY_PRO_THIRD_PARTY)"
-} elseif (Test-Path (Join-Path $PSScriptRoot 'third_party/ffmpeg')) {
+} elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'third_party/ffmpeg')) {
     Write-Host "third_party: $((Join-Path $PSScriptRoot 'third_party').Replace('\', '/')) (source tree)"
 } else {
     Write-Host "third_party: not found (no ./third_party/ffmpeg and `$env:SCRCPY_PRO_THIRD_PARTY unset)"
 }
 
-$cmd = "set `"PATH=$vsInstaller;%PATH%`" && call `"$vcvars`" >nul &&`"$cmake`" --preset $preset$thirdPartyArg$qtArg && `"$cmake`" --build $build"
+# CMake keeps the packages it found in its cache whatever prefix it is given next, so a build tree
+# made with another Qt or third_party went on using the old one: forget them when the choice changed.
+$forget = ""
+$cacheFile = Join-Path $PSScriptRoot "$build/CMakeCache.txt"
+if (Test-Path -LiteralPath $cacheFile) {
+    $cached = @{}
+    foreach ($line in Get-Content -LiteralPath $cacheFile) {
+        if ($line -match '^(Qt6_DIR|SP_THIRD_PARTY_DIR):[A-Z]+=(.+)$') { $cached[$Matches[1]] = $Matches[2] }
+    }
+    $wantedQt = if ($QtDir) { $QtDir } else { 'C:/Qt/6.10.3/msvc2022_64' }   # the preset's
+    if ($cached['Qt6_DIR'] -and -not "$($cached['Qt6_DIR'])/".StartsWith("$wantedQt/", [StringComparison]::OrdinalIgnoreCase)) {
+        $forget += ' -U "Qt6*_DIR"'
+    }
+    if ($thirdPartyArg -and $cached['SP_THIRD_PARTY_DIR'] -and $cached['SP_THIRD_PARTY_DIR'] -ne $thirdParty) {
+        $forget += ' -U "FFMPEG_*"'
+    }
+}
+
+$cmd = "set `"PATH=$vsInstaller;%PATH%`" && call `"$vcvars`" >nul &&`"$cmake`" --preset $preset$forget$thirdPartyArg$qtArg && `"$cmake`" --build $build"
 if (-not $NoTest) {
     if ($TestFilter) {
         $cmd += " && `"$ctest`" --test-dir $build --output-on-failure --timeout 180 --no-tests=error -R `"$TestFilter`""
@@ -81,7 +99,7 @@ if (-not $NoTest) {
     }
 }
 
-Push-Location $PSScriptRoot
+Push-Location -LiteralPath $PSScriptRoot
 try {
     cmd /c $cmd
     if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }

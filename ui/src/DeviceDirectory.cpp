@@ -17,6 +17,14 @@ bool sameDevice(const DeviceRecord& r, const DiscoveredDevice& d)
         || (!r.usbSerial.isEmpty() && r.usbSerial == d.entry.serial);
 }
 
+// The trimmed id or serial. An "ep:<endpoint>" id no record has any more (Detect merged the record
+// into its hardware serial's, or it was forgotten) is that endpoint, never an adb serial "ep:...".
+QString currentKey(const DeviceStore& store, const QString& idOrSerial)
+{
+    const QString key = idOrSerial.trimmed();
+    return key.startsWith(QLatin1String("ep:")) && !store.byId(key) ? key.mid(3) : key;
+}
+
 // "Android 16 · 87%"-style details of an online device.
 QStringList detailParts(const DiscoveredDevice& d)
 {
@@ -57,7 +65,7 @@ bool DeviceDirectory::isOnline(const DeviceRecord& record) const
 
 QString DeviceDirectory::serialFor(const QString& idOrSerial) const
 {
-    const QString key = idOrSerial.trimmed();
+    const QString key = currentKey(*m_store, idOrSerial);
     if (const std::optional<DeviceRecord> r = m_store->byId(key)) {
         const DiscoveredDevice* best = nullptr;
         for (const DiscoveredDevice& d : m_online) {
@@ -71,7 +79,7 @@ QString DeviceDirectory::serialFor(const QString& idOrSerial) const
 
 QStringList DeviceDirectory::sessionKeys(const QString& idOrSerial) const
 {
-    const QString key = idOrSerial.trimmed();
+    const QString key = currentKey(*m_store, idOrSerial);
     QStringList keys{key, serialFor(key)};
     std::optional<DeviceRecord> r = remembered(key);
     if (!r) {
@@ -100,8 +108,9 @@ QStringList DeviceDirectory::sessionKeys(const QString& idOrSerial) const
 
 std::optional<DeviceRecord> DeviceDirectory::remembered(const QString& idOrEndpoint) const
 {
-    std::optional<DeviceRecord> r = m_store->byId(idOrEndpoint);
-    return r ? r : m_store->byEndpoint(idOrEndpoint);
+    const QString key = currentKey(*m_store, idOrEndpoint);
+    std::optional<DeviceRecord> r = m_store->byId(key);
+    return r ? r : m_store->byEndpoint(key);
 }
 
 std::optional<DeviceRecord> DeviceDirectory::recordFor(const QString& idOrSerial, const QString& serial) const
@@ -174,10 +183,12 @@ QList<SidebarDevice> DeviceDirectory::rows(const SessionLookup& sessionOf) const
         d.id = r.id;
         d.title = r.displayName();
         qsizetype match = -1;
+        QStringList onlineSerials;   // every transport it is online over: a session under any marks it
         for (qsizetype i = 0; i < m_online.size(); ++i) {
             if (claimed.at(i) || !sameDevice(r, m_online.at(i)))
                 continue;
             claimed[i] = true;   // a device online over USB and Wi-Fi is still one row
+            onlineSerials << m_online.at(i).entry.serial;
             if (match < 0 || (m_online.at(i).entry.isWireless() && !m_online.at(match).entry.isWireless()))
                 match = i;
         }
@@ -185,8 +196,10 @@ QList<SidebarDevice> DeviceDirectory::rows(const SessionLookup& sessionOf) const
             const DiscoveredDevice& o = m_online.at(match);
             const QString serial = o.entry.serial;
             QString where = serial;
-            if (!SessionOptions::isWirelessSerial(serial))
-                where = o.entry.isWireless() && !r.endpoints.isEmpty() ? r.endpoints.first() : QStringLiteral("USB %1").arg(serial);
+            if (!o.entry.isWireless())
+                where = QStringLiteral("USB %1").arg(serial);
+            else if (!SessionOptions::isWirelessSerial(serial) && !r.endpoints.isEmpty())
+                where = r.endpoints.first();   // shorter than the mDNS serial
             d.online = true;
             d.serialOrEndpoint = serial;
             d.subtitle = (QStringList{where} + detailParts(o)).join(QStringLiteral(" · "));
@@ -197,7 +210,7 @@ QList<SidebarDevice> DeviceDirectory::rows(const SessionLookup& sessionOf) const
             d.subtitle = QStringLiteral("%1 · %2").arg(d.serialOrEndpoint.isEmpty() ? r.id : d.serialOrEndpoint,
                                                        unreachable ? QStringLiteral("unreachable") : QStringLiteral("offline"));
         }
-        markSession(d, QStringList{d.serialOrEndpoint} + r.endpoints + QStringList{r.usbSerial});
+        markSession(d, QStringList{d.serialOrEndpoint} + onlineSerials + r.endpoints + QStringList{r.usbSerial});
         rows << d;
     }
 

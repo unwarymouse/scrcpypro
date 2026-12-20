@@ -123,7 +123,7 @@ bool Recorder::write(const proto::Packet& raw, QString* error)
     }
     proto::Packet p = raw;
     if (p.header.config) {
-        if (!m_headerWritten)
+        if (!m_headerWritten && m_pending.isEmpty())
             m_extradata = p.data;   // the latest config before the first key frame
         m_merger.merge(p);          // held back, prepended to the next packet (in-band SPS)
         return true;

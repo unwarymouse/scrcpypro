@@ -77,6 +77,40 @@ private slots:
         QVERIFY(sp::adbparse::parseDevicesL(QStringLiteral("* daemon started successfully\n")).isEmpty());
     }
 
+    // adb renames a duplicate mDNS service: "name (2)", so the serial itself holds a space.
+    void devices_l_mdns_serial_with_space()
+    {
+        const auto list = sp::adbparse::parseDevicesL(QStringLiteral(
+            "List of devices attached\n"
+            "adb-2B141FDH2004G3-AbCdEf (2)._adb-tls-connect._tcp device product:husky model:Pixel_8_Pro device:husky transport_id:6\n"
+            "adb-37011FDJH000A7-XyZ._adb-tls-connect._tcp offline transport_id:7\n"));
+        QCOMPARE(list.size(), 2);
+        QCOMPARE(list[0].serial, QStringLiteral("adb-2B141FDH2004G3-AbCdEf (2)._adb-tls-connect._tcp"));
+        QVERIFY(list[0].isOnline());
+        QVERIFY(list[0].isWireless());
+        QCOMPARE(list[0].model, QStringLiteral("Pixel_8_Pro"));
+        QCOMPARE(list[0].transportId, QStringLiteral("6"));
+        QCOMPARE(list[1].serial, QStringLiteral("adb-37011FDJH000A7-XyZ._adb-tls-connect._tcp"));
+        QCOMPARE(list[1].state, QStringLiteral("offline"));
+    }
+
+    // Quitting right after a tunnel removal was started: killing it would leave the port forwarded.
+    void destroying_the_client_lets_a_tunnel_removal_finish()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString log = dir.filePath(QStringLiteral("adb.log"));
+        qputenv("FAKE_ADB_LOG", log.toUtf8());
+        auto adb = std::unique_ptr<sp::AdbClient>(makeFake());
+        bool called = false;
+        adb->run({"-s", "X", "forward", "--remove", "tcp:27183"}, 5000, [&called](sp::AdbResult) { called = true; });
+        adb.reset();
+        QVERIFY(!called);
+        QFile f(log);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(f.readAll()).trimmed(), QStringLiteral("-s X forward --remove tcp:27183"));
+    }
+
     void devices_l_from_fake_adb()
     {
         auto adb = std::unique_ptr<sp::AdbClient>(makeFake());

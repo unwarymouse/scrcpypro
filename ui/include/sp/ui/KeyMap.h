@@ -13,7 +13,8 @@ struct KeyMapping {
 // Qt key -> scrcpy SDK injection in MIXED mode (RENDER §3.4): letters, space and the special
 // table (Enter, arrows, modifiers, ...) -> raw keycode; printable non-letters -> text, except
 // with Ctrl/Meta held (a chord), where digits and punctuation go raw. Windows AltGr (Ctrl+Alt
-// with printable text) is typing, so it is text. Unmapped -> {0, false}.
+// with printable text) is typing, so it is text, and so is an accented letter composed with a
+// dead key (Qt reports the base letter's key). Unmapped -> {0, false}.
 KeyMapping mapKey(int qtKey, Qt::KeyboardModifiers mods, const QString& text);
 
 // Android meta state: generic bits plus the Left variants (Qt does not tell left from right),

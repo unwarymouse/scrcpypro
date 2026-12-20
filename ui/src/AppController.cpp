@@ -10,8 +10,10 @@
 #include "sp/ui/ConsoleWidget.h"
 #include "sp/ui/DeviceDirectory.h"
 #include "sp/ui/DeviceOptionsDialog.h"
+#include "sp/ui/DualSessionPage.h"
 #include "sp/ui/ExternalSessionManager.h"
 #include "sp/ui/Fonts.h"
+#include "sp/ui/LayoutDialog.h"
 #include "sp/ui/MainWindow.h"
 #include "sp/ui/NativeSessionManager.h"
 #include "sp/ui/PairDialog.h"
@@ -133,6 +135,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
             [this](const QString& line, const QString& prefix, const QColor& color) { log(line, prefix, color); });
     connect(m_native.get(), &NativeSessionManager::firstStreaming, this, &AppController::onNativeStreaming);
     connect(m_native.get(), &NativeSessionManager::changed, this, [this] {
+        syncPair();
         updateTitle();
         rebuildRows();
     });
@@ -143,6 +146,7 @@ AppController::AppController(const QString& configDir, QObject* parent)
     Sidebar* sidebar = m_window->sidebar();
     sidebar->setOptions(m_settings->defaultOptions);
     sidebar->setForceWireless(m_settings->forceWirelessAdb);
+    sidebar->setDualPane(m_settings->dualPane);
     m_window->console()->applyLogStyle(*m_settings);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
 
@@ -151,6 +155,8 @@ AppController::AppController(const QString& configDir, QObject* parent)
     connect(sidebar, &Sidebar::deviceAction, this, &AppController::onDeviceAction);
     connect(sidebar, &Sidebar::screenshotRequested, this, &AppController::takeAdbScreenshot);
     connect(sidebar, &Sidebar::pairRequested, this, &AppController::openPairDialog);
+    connect(sidebar, &Sidebar::settingsRequested, this, &AppController::openSettings);
+    connect(sidebar, &Sidebar::layoutRequested, this, &AppController::openLayoutDialog);
     connect(sidebar, &Sidebar::optionsChanged, this, [this](const SessionOptions& options) {
         m_settings->defaultOptions = options;
         m_settings->save();
@@ -160,12 +166,12 @@ AppController::AppController(const QString& configDir, QObject* parent)
         m_settings->save();
     });
 
-    connect(m_window.get(), &MainWindow::settingsRequested, this, &AppController::openSettings);
     connect(m_window.get(), &MainWindow::quitRequested, this, &AppController::shutdown);
     connect(m_window.get(), &MainWindow::tabCloseRequested, this, [this](int index) {
         // The tab's close button and Ctrl+W: a user stop; the tab goes once the session has stopped.
-        const QString serial = m_native->serialOfTab(m_window->tabs()->widget(index));
-        if (!serial.isEmpty())
+        // A dual pane tab closes both phones.
+        const QStringList serials = m_native->serialsOfPage(m_window->tabs()->widget(index));
+        for (const QString& serial : serials)
             disconnectSession(serial);
     });
     connect(m_tray, &TrayController::quitRequested, m_window.get(), &QWidget::close);
@@ -364,6 +370,7 @@ void AppController::shutdown()
         return;
     m_shuttingDown = true;
     m_tray->hide();
+    delete m_pairDialog.data();   // it refuses to close while adb runs, which would veto the quit
 
     Sidebar* sidebar = m_window->sidebar();
     m_settings->defaultOptions = sidebar->options();
@@ -400,10 +407,7 @@ void AppController::openSettings()
     auto* dialog = new SettingsDialog(m_settings.get(), m_fonts.get(), m_window.get());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &SettingsDialog::previewChanged, this,
-            [this](const Settings& candidate) {
-                m_window->console()->applyLogStyle(candidate);
-                m_window->setTitleColor(candidate.uiFontColor);
-            });
+            [this](const Settings& candidate) { m_window->console()->applyLogStyle(candidate); });
     m_settingsDialog = dialog;
     dialog->show();
 }
@@ -412,7 +416,6 @@ void AppController::applySettings()
 {
     m_fonts->apply(*m_settings);
     m_window->console()->applyLogStyle(*m_settings);
-    m_window->setTitleColor(m_settings->uiFontColor);
     m_tray->setAutoMinimize(m_settings->minimizeToTray);
     m_native->setScreenshotDir(m_settings->screenshotDir);
     m_native->setRecordDir(recordDir());
@@ -505,7 +508,12 @@ void AppController::onDiscoveryFinished(const QList<DiscoveredDevice>& online, c
 
 void AppController::rebuildRows()
 {
-    m_window->sidebar()->setDevices(m_devices->rows([this](const QString& serial, bool* connected, QColor* color) {
+    m_window->sidebar()->setDevices(deviceRows());
+}
+
+QList<SidebarDevice> AppController::deviceRows() const
+{
+    return m_devices->rows([this](const QString& serial, bool* connected, QColor* color) {
         if (m_native->has(serial)) {
             // A tab that ended in an error stays open for Retry, but the device is not connected.
             *connected = m_native->session(serial)->state() != ScrcpySession::State::Stopped;
@@ -518,7 +526,7 @@ void AppController::rebuildRows()
             return true;
         }
         return false;
-    }));
+    });
 }
 
 QString AppController::existingSessionKey(const QString& idOrSerial) const
@@ -633,6 +641,97 @@ void AppController::applyDeviceOptions(const QString& id, const DeviceRecord& ed
     rebuildRows();
 }
 
+// ── layout (single / dual pane) ──────────────────────────────────────────────
+
+void AppController::openLayoutDialog()
+{
+    if (m_shuttingDown)
+        return;
+    if (m_layoutDialog) {
+        m_layoutDialog->raise();
+        m_layoutDialog->activateWindow();
+        return;
+    }
+    QList<LayoutDialog::Device> devices;
+    const QList<SidebarDevice> rows = deviceRows();
+    for (const SidebarDevice& d : rows) {
+        if (d.online || d.connected)
+            devices << LayoutDialog::Device{d.id, d.title, d.serialOrEndpoint, d.connected,
+                                            m_external->has(existingSessionKey(d.id))};
+    }
+    // The rows' ids: a phone's changes when it is remembered or its record merged.
+    const auto rowId = [this](const QString& id) {
+        const std::optional<DeviceRecord> r = m_devices->remembered(id);
+        return r ? r->id : id;
+    };
+    auto* dialog = new LayoutDialog(devices, m_settings->dualPane, rowId(m_settings->dualLeftId),
+                                    rowId(m_settings->dualRightId), m_fonts.get(), m_window.get());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &QDialog::accepted, this, [this, dialog] {
+        applyLayout(dialog->dualPane(), dialog->leftId(), dialog->rightId());
+    });
+    m_layoutDialog = dialog;
+    dialog->show();
+}
+
+void AppController::applyLayout(bool dual, const QString& leftId, const QString& rightId)
+{
+    if (m_shuttingDown)
+        return;
+    const QStringList ids{leftId, rightId};   // copies: syncPair() may rewrite the saved ones
+    m_settings->dualPane = dual;
+    if (dual) {
+        m_settings->dualLeftId = ids.at(0);
+        m_settings->dualRightId = ids.at(1);
+        for (int i = 0; i < 2; ++i)
+            m_pairSerials[i] = m_devices->serialFor(ids.at(i));
+    }
+    m_settings->save();
+    m_window->sidebar()->setDualPane(dual);
+    syncPair();
+    if (!dual)
+        return;
+    for (const QString& id : ids) {
+        if (m_shuttingDown)
+            return;   // the app was closed while connectTo() asked for a recording file
+        const QString key = existingSessionKey(id);
+        if (key.isEmpty() || (m_native->has(key) && m_native->session(key)->state() == ScrcpySession::State::Stopped))
+            connectTo(id, false);
+        if (m_native->has(key))
+            m_native->dock(key);   // picked for the shared tab: out of its own window, if it has one
+    }
+    if (DualSessionPage* page = m_native->dualPage())
+        m_window->tabs()->setCurrentWidget(page);
+}
+
+void AppController::syncPair()
+{
+    if (!m_settings->dualPane) {
+        m_native->setPair({}, {});
+        return;
+    }
+    QString* const ids[] = {&m_settings->dualLeftId, &m_settings->dualRightId};
+    QString keys[2];
+    bool renamed = false;
+    for (int i = 0; i < 2; ++i) {
+        QString key = existingSessionKey(*ids[i]);
+        if (key.isEmpty() && !m_pairSerials[i].isEmpty())
+            key = existingSessionKey(m_pairSerials[i]);
+        if (key.isEmpty())
+            continue;
+        m_pairSerials[i] = key;
+        if (const std::optional<DeviceRecord> r = m_devices->recordFor(key, key); r && r->id != *ids[i]) {
+            *ids[i] = r->id;
+            renamed = true;
+        }
+        if (m_native->has(key))
+            keys[i] = key;
+    }
+    if (renamed)
+        m_settings->save();
+    m_native->setPair(keys[0], keys[1]);
+}
+
 // ── sessions (external window) ───────────────────────────────────────────────
 
 void AppController::connectTo(const QString& idOrEndpoint, bool external)
@@ -682,6 +781,11 @@ void AppController::connectTo(const QString& idOrEndpoint, bool external)
             return;   // the app was closed while the dialog was open
         if (recordBase.isEmpty()) {
             log(QStringLiteral("Recording cancelled — connect aborted."));
+            return;
+        }
+        // Detect goes on behind the dialog and may have mirrored this very device meanwhile.
+        if (const QString key = existingSessionKey(idOrEndpoint); !key.isEmpty()) {
+            log(QStringLiteral("Already connected to %1.").arg(key));
             return;
         }
     }
@@ -738,6 +842,11 @@ void AppController::connectNative(const QString& idOrEndpoint, const QString& se
             return;   // the app was closed while the dialog was open
         if (recordPath.isEmpty()) {
             log(QStringLiteral("Recording cancelled — connect aborted."));
+            return;
+        }
+        // Detect goes on behind the dialog and may have mirrored this very device meanwhile.
+        if (const QString key = existingSessionKey(idOrEndpoint); !key.isEmpty()) {
+            log(QStringLiteral("Already connected to %1.").arg(key));
             return;
         }
     }

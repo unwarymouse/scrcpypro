@@ -1,5 +1,6 @@
 #include "sp/SessionOptions.h"
 
+#include <QFileInfo>
 #include <QJsonValue>
 #include <QRegularExpression>
 
@@ -150,8 +151,17 @@ QStringList SessionOptions::toScrcpyCliArgs(const QString& serial, bool forceWir
         args << QStringLiteral("--capture-orientation=%1").arg(orientation);
     if (isValidCrop(crop))
         args << QStringLiteral("--crop=") + crop;
-    if (recordEnabled && !recordPath.isEmpty())
+    if (recordEnabled && !recordPath.isEmpty()) {
         args << QStringLiteral("--record=") + recordPath;
+        // scrcpy tells the format from a lower-case extension only and quits without one.
+        static const QStringList known{QStringLiteral("mp4"), QStringLiteral("mkv"), QStringLiteral("m4a"),
+                                       QStringLiteral("mka"), QStringLiteral("opus"), QStringLiteral("aac"),
+                                       QStringLiteral("flac"), QStringLiteral("wav")};
+        const QString suffix = QFileInfo(recordPath).suffix();
+        if (!known.contains(suffix))
+            args << (suffix.compare(QLatin1String("mp4"), Qt::CaseInsensitive) == 0 ? QStringLiteral("--record-format=mp4")
+                                                                                   : QStringLiteral("--record-format=mkv"));
+    }
     return args;
 }
 

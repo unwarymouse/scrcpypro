@@ -842,12 +842,16 @@ void ScrcpySession::stopRecording()
     if (m_pipeline) {
         Pipeline& p = *m_pipeline;
         std::unique_ptr<Recorder> rec;
+        bool neverOpened = false;   // no packet came since the start (an idle view-only stream)
         {
             QMutexLocker lock(&p.recordMutex);
+            neverOpened = p.recordStart.has_value();
             p.recordStart.reset();
             rec = std::move(p.recorder);
         }
-        if (rec) {   // closed here, not on R: an idle stream would keep it open until its next packet
+        if (neverOpened) {
+            onRecordClosed(path, true, {}, 0, 0, true, {});   // "nothing was recorded"
+        } else if (rec) {   // closed here, not on R: an idle stream would keep it open until its next packet
             QString error;
             const bool ok = rec->close(&error);
             onRecordClosed(rec->path(), ok, error, rec->packetsWritten(), rec->bytesWritten(), true, audioText(*rec));

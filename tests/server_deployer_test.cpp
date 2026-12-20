@@ -28,7 +28,11 @@ const QString kSerial = QStringLiteral("192.168.1.190:5555");
 const QString kJar = QStringLiteral("C:/fake/scrcpy-server-v3.3.4");
 const QString kFixtureName = QStringLiteral("Pixel 8 Pro");  // first 64 bytes of the fixture
 
-// A loopback port that is free right now (bound by the OS, then released).
+// A loopback port that is free right now (bound by the OS, then released). Windows hands out
+// ephemeral ports in sequence: the port returned here is not given to anyone else for a long while,
+// but its upper neighbour is the very next one any bind or connect on the machine gets (a parallel
+// test run's probe, server or connection). A port that something must bind later is therefore
+// always one returned here, never port + 1.
 quint16 freePort()
 {
     QTcpServer probe;
@@ -108,22 +112,18 @@ struct Harness
 };
 
 // Two adjacent loopback ports: `first` held by a listener (so the deployer's bind fails there),
-// `first + 1` free.
+// `first + 1` free (a freePort(): the deployer binds it later).
 bool occupiedThenFree(net::Socket& holder, quint16& first)
 {
     for (int attempt = 0; attempt < 50; ++attempt) {
         const quint16 p = freePort();
-        if (p == 0 || p >= 65535)
+        if (p <= 1024)
             continue;
         net::Socket h;
-        if (!h.listen(QStringLiteral("127.0.0.1"), p, 1))
+        if (!h.listen(QStringLiteral("127.0.0.1"), quint16(p - 1), 1))
             continue;
-        net::Socket probe;
-        if (!probe.listen(QStringLiteral("127.0.0.1"), quint16(p + 1), 1))
-            continue;
-        probe.close();
         holder = std::move(h);
-        first = p;
+        first = quint16(p - 1);
         return true;
     }
     return false;
@@ -168,14 +168,11 @@ private slots:
     void forward_never_rebinds_a_taken_port()
     {
         qputenv("FAKE_ADB_SCENARIO", "noreverse");
-        quint16 busy = 0;
-        for (int i = 0; i < 50 && busy == 0; ++i) {
-            const quint16 p = freePort();
-            net::Socket probe;
-            if (p != 0 && p < 65535 && probe.listen(QStringLiteral("127.0.0.1"), quint16(p + 1), 1))
-                busy = p;
-        }
-        QVERIFY(busy != 0);
+        // Nothing binds `busy` (the fake adb only says it is forwarded); the fake server binds busy + 1,
+        // so that one is the freePort().
+        const quint16 serverPort = freePort();
+        QVERIFY(serverPort > 1024);
+        const quint16 busy = quint16(serverPort - 1);
         qputenv("FAKE_ADB_FORWARD_BUSY", QByteArray::number(busy));
         qputenv("FAKE_SCRCPY_PORT", QByteArray::number(busy + 1));
 
@@ -262,12 +259,13 @@ private slots:
     void reverse_mode_walks_ports_and_accepts_in_order()
     {
         qputenv("FAKE_ADB_SCENARIO", "basic");
-        const quint16 unusedServerPort = freePort();
-        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(unusedServerPort));
         net::Socket holder;
         quint16 first = 0;
         QVERIFY(occupiedThenFree(holder, first));
         const quint16 port = quint16(first + 1);
+        const quint16 unusedServerPort = freePort();   // after the pair: never `first`, which is held
+        QVERIFY(unusedServerPort != 0 && unusedServerPort != first && unusedServerPort != port);
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(unusedServerPort));
 
         Harness h;
         h.deployer->setPortRange(first, port);
@@ -421,7 +419,13 @@ private slots:
         qputenv("FAKE_ADB_SCENARIO", "basic");  // reverse mode: the worker blocks in accept()
         const quint16 port = freePort();
         QVERIFY(port > 1024 && port < 65535);
-        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(port + 1));  // never the tunnel port itself
+        // The fake server needs a port of its own, never the tunnel port, and not port + 1 (see
+        // freePort()): taken there by something else, it made the fake server exit at once.
+        quint16 serverPort = freePort();
+        for (int i = 0; i < 10 && serverPort == port; ++i)
+            serverPort = freePort();
+        QVERIFY(serverPort != 0 && serverPort != port);
+        qputenv("FAKE_SCRCPY_PORT", QByteArray::number(serverPort));
         Harness h;
         h.deployer->stop();  // before start: no-op
         h.deployer->setPortRange(port, port);
@@ -429,6 +433,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(h.deployer->serverProcess() != nullptr || !h.failures.isEmpty(), 5000);
         QVERIFY2(h.failures.isEmpty(), qPrintable(h.failures.join(QLatin1Char('|'))));
         QTRY_VERIFY_WITH_TIMEOUT(!h.output.isEmpty(), 5000);  // the fake server is up and waiting
+        QVERIFY2(h.failures.isEmpty(), qPrintable(h.failures.join(QLatin1Char('|')) + QLatin1Char('|') + h.output.join(QLatin1Char('|'))));
 
         QElapsedTimer timer;
         timer.start();
@@ -439,7 +444,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(
             countPrefix(readLog(m_log), QStringLiteral("-s %1 reverse --remove localabstract:scrcpy_").arg(kSerial)) == 1, 3000);
         QTest::qWait(300);  // nothing may arrive after stop()
-        QVERIFY(h.failures.isEmpty());
+        QVERIFY2(h.failures.isEmpty(), qPrintable(h.failures.join(QLatin1Char('|'))));
         QVERIFY(!h.sockets.has_value());
         QVERIFY(h.exits.isEmpty());
 

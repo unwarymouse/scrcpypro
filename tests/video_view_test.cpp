@@ -59,6 +59,21 @@ class VideoViewTest : public QObject
     static QPoint pos(const QList<QVariant>& a) { return a.at(2).toPoint(); }
     static QSize size(const QList<QVariant>& a) { return a.at(3).toSize(); }
 
+    using HidEvents = QList<QPair<int, bool>>;
+    static HidEvents hidEvents(const QSignalSpy& spy)
+    {
+        HidEvents events;
+        for (const QList<QVariant>& a : spy)
+            events.append({a.at(0).toInt(), a.at(1).toBool()});
+        return events;
+    }
+    void sendKey(QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers mods, quint32 scanCode = 0, quint64 timestamp = 0)
+    {
+        QKeyEvent e(type, key, mods, scanCode, 0, 0);
+        e.setTimestamp(timestamp);
+        QCoreApplication::sendEvent(m_view.get(), &e);
+    }
+
 private slots:
     void init()
     {
@@ -80,6 +95,21 @@ private slots:
     {
         const FrameMapper m{QSize(2400, 1080), QSizeF(1000, 1000)};
         QCOMPARE(m.videoRect(), QRectF(0, 275, 1000, 450));
+    }
+
+    void aligned_to_an_edge()
+    {
+        const FrameMapper left{QSize(1080, 2400), QSizeF(1000, 1000), Qt::AlignLeft};
+        QCOMPARE(left.videoRect(), QRectF(0, 0, 450, 1000));
+        QCOMPARE(left.toFrame(QPointF(225, 500), false), std::optional<QPoint>(QPoint(540, 1200)));
+        QVERIFY(!left.toFrame(QPointF(451, 500), false).has_value());
+        const FrameMapper right{QSize(1080, 2400), QSizeF(1000, 1000), Qt::AlignRight};
+        QCOMPARE(right.videoRect(), QRectF(550, 0, 450, 1000));
+        QCOMPARE(right.toFrame(QPointF(775, 500), false), std::optional<QPoint>(QPoint(540, 1200)));
+        QVERIFY(!right.toFrame(QPointF(549, 500), false).has_value());
+        // Bars above and below only: the alignment changes nothing.
+        const FrameMapper tall{QSize(2400, 1080), QSizeF(1000, 1000), Qt::AlignRight};
+        QCOMPARE(tall.videoRect(), QRectF(0, 275, 1000, 450));
     }
 
     void to_frame_center()
@@ -153,6 +183,16 @@ private slots:
         QVERIFY(!mapKey(Qt::Key_Z, Qt::ShiftModifier, QStringLiteral("Z")).isTextKey);
         QCOMPARE(mapKey(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" ")).keycode, akey::Space);
         QVERIFY(!mapKey(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" ")).isTextKey);
+    }
+
+    // Dead circumflex, then E: Qt reports Key_E with the composed text.
+    void composed_letter_is_text()
+    {
+        const QString composed(QChar(0x00EA));
+        QVERIFY(mapKey(Qt::Key_E, Qt::NoModifier, composed).isTextKey);
+        QVERIFY(mapKey(Qt::Key_E, Qt::ShiftModifier, composed.toUpper()).isTextKey);
+        QCOMPARE(mapKey(Qt::Key_E, Qt::ControlModifier, composed).keycode, akey::A + 4);   // a chord stays one
+        QCOMPARE(mapKey(Qt::Key_A, Qt::NoModifier, QString(QChar(0x0444))).keycode, akey::A);   // Cyrillic ef: no A in it
     }
 
     void digit_is_text()
@@ -709,6 +749,60 @@ private slots:
         QCOMPARE(hid.count(), 4);
         QCOMPARE(hid.at(3).at(1).toBool(), false);
     }
+
+    // Ctrl went down while another widget had the focus (Ctrl+Tab to this tab), then C.
+    void hid_mode_presses_a_modifier_held_before_the_focus()
+    {
+        showView();
+        m_view->setHidKeyboard(true);
+        QSignalSpy hid(m_view.get(), &VideoView::hidKey);
+        sendKey(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        sendKey(QEvent::KeyRelease, Qt::Key_C, Qt::ControlModifier);
+        sendKey(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier);
+        QCOMPARE(hidEvents(hid), (HidEvents{{0xE0, true}, {0x06, true}, {0x06, false}, {0xE0, false}}));
+
+        // Its release went to another window: the next key must not be a chord.
+        hid.clear();
+        sendKey(QEvent::KeyPress, Qt::Key_C, Qt::ShiftModifier);
+        sendKey(QEvent::KeyRelease, Qt::Key_C, Qt::ShiftModifier);
+        sendKey(QEvent::KeyPress, Qt::Key_D, Qt::NoModifier);
+        QCOMPARE(hidEvents(hid), (HidEvents{{0xE1, true}, {0x06, true}, {0x06, false}, {0xE1, false}, {0x07, true}}));
+    }
+
+#ifdef Q_OS_WIN
+    void hid_mode_altgr_is_not_ctrl_altgr()
+    {
+        showView();
+        m_view->setHidKeyboard(true);
+        QSignalSpy hid(m_view.get(), &VideoView::hidKey);
+        const Qt::KeyboardModifiers altGr = Qt::ControlModifier | Qt::AltModifier;
+        sendKey(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, 0x1D, 1000);
+        sendKey(QEvent::KeyPress, Qt::Key_Alt, altGr, 0x138, 1000);
+        sendKey(QEvent::KeyPress, Qt::Key_Q, altGr, 0x10, 1100);
+        sendKey(QEvent::KeyRelease, Qt::Key_Q, altGr, 0x10, 1150);
+        sendKey(QEvent::KeyRelease, Qt::Key_Control, Qt::AltModifier, 0x1D, 1200);
+        sendKey(QEvent::KeyRelease, Qt::Key_Alt, Qt::NoModifier, 0x138, 1200);
+        QCOMPARE(hidEvents(hid), (HidEvents{{0xE0, true}, {0xE0, false}, {0xE6, true}, {0x14, true}, {0x14, false}, {0xE6, false}}));
+
+        // Ctrl and right Alt pressed one after the other by hand stay a chord.
+        hid.clear();
+        sendKey(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, 0x1D, 2000);
+        sendKey(QEvent::KeyPress, Qt::Key_Alt, altGr, 0x138, 2080);
+        QCOMPARE(hidEvents(hid), (HidEvents{{0xE0, true}, {0xE6, true}}));
+    }
+
+    // Windows reports no release for the first of two Shift keys.
+    void hid_mode_last_shift_release_releases_both()
+    {
+        showView();
+        m_view->setHidKeyboard(true);
+        QSignalSpy hid(m_view.get(), &VideoView::hidKey);
+        sendKey(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier, 0x2A);
+        sendKey(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier, 0x36);
+        sendKey(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier, 0x36);
+        QCOMPARE(hidEvents(hid), (HidEvents{{0xE1, true}, {0xE5, true}, {0xE1, false}, {0xE5, false}}));
+    }
+#endif
 
     void hid_mode_ctrl_v_still_requests_a_paste()
     {

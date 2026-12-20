@@ -29,7 +29,8 @@ class AdbClient : public QObject
 
 public:
     explicit AdbClient(QString program, QStringList prefixArgs = {}, QObject* parent = nullptr);
-    // Kills and reaps every run() still in flight; their `done` callbacks are never called.
+    // Kills and reaps every run() still in flight (a tunnel "--remove" first gets 2 s to finish);
+    // their `done` callbacks are never called.
     ~AdbClient() override;
 
     // <exe dir>/adb/adb(.exe) -> <exe dir>/adb(.exe) -> "adb" (resolved through PATH).

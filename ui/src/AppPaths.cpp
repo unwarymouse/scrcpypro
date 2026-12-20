@@ -13,6 +13,32 @@
 
 namespace sp::ui::paths {
 
+namespace {
+
+// A bare program name as the full path PATH gives it. Windows starts a bare name from the exe's and
+// the current folder before it looks at PATH, so an adb.exe or scrcpy.exe lying in the folder the app
+// was launched from would run instead of the one describeProgram() reports.
+QString throughPath(const QString& program)
+{
+    if (program.contains(QLatin1Char('/')) || program.contains(QLatin1Char('\\')))
+        return program;
+    const QString found = QStandardPaths::findExecutable(QFileInfo(program).suffix().isEmpty() ? exeName(program) : program);
+    return found.isEmpty() ? program : found;
+}
+
+// What to start when nothing was found: on Windows the place beside the exe where it would belong
+// (a bare name would still run one from the current folder), elsewhere the bare name (PATH only).
+QString missingProgram(const QString& base)
+{
+#ifdef Q_OS_WIN
+    return QDir(QCoreApplication::applicationDirPath()).filePath(exeName(base));
+#else
+    return base;
+#endif
+}
+
+} // namespace
+
 QString native(const QString& path)
 {
     return QDir::toNativeSeparators(path);
@@ -68,23 +94,24 @@ QString bundledServerPath()
 QString scrcpyProgram(const QString& override)
 {
     if (!override.trimmed().isEmpty())
-        return override.trimmed();
+        return throughPath(override.trimmed());
     for (const QString& dir : {QCoreApplication::applicationDirPath(), legacyDir()}) {
         const QString found = existingIn(dir, exeName(QStringLiteral("scrcpy")));
         if (!found.isEmpty())
             return found;
     }
-    return QStringLiteral("scrcpy");
+    const QString onPath = throughPath(QStringLiteral("scrcpy"));
+    return onPath == QLatin1String("scrcpy") ? missingProgram(onPath) : onPath;
 }
 
 QString adbProgram(const QString& override, const QString& scrcpyProgram)
 {
     if (!override.trimmed().isEmpty())
-        return override.trimmed();
-    const QString program = AdbClient::locateBundledAdb();
+        return throughPath(override.trimmed());
+    const QString program = throughPath(AdbClient::locateBundledAdb());
     // Not bundled and not on PATH: the Python launcher's rule, adb next to scrcpy (or in the
-    // legacy launcher's D:\apps\scrcpy folder).
-    if (program == QLatin1String("adb") && QStandardPaths::findExecutable(program).isEmpty()) {
+    // legacy launcher's folder).
+    if (program == QLatin1String("adb")) {
         const QFileInfo scrcpy(scrcpyProgram);
         const QString scrcpyDir = scrcpy.isAbsolute() ? scrcpy.absolutePath() : QString();
         for (const QString& dir : {scrcpyDir, legacyDir()}) {
@@ -92,6 +119,7 @@ QString adbProgram(const QString& override, const QString& scrcpyProgram)
             if (!found.isEmpty())
                 return found;
         }
+        return missingProgram(program);
     }
     return program;
 }

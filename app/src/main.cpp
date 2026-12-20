@@ -41,6 +41,9 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("scrcpy pro"));
     QApplication::setOrganizationName(QStringLiteral("scrcpy_pro"));
+    // Wayland compositors find the window's icon through the desktop entry of this name
+    // (written by tools/linux/install_launcher.sh); it has no effect on Windows.
+    QGuiApplication::setDesktopFileName(QStringLiteral("scrcpy_pro"));
     QApplication::setWindowIcon(sp::ui::theme::appIcon());
     // Closing the window starts AppController::shutdown(), which lets running scrcpy windows close
     // gracefully (finalising recordings) before it reports shutdownFinished; the tray also hides

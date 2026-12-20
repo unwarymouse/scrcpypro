@@ -12,6 +12,8 @@ Scenario via env FAKE_ADB_SCENARIO (default "basic"; several combine with commas
   slowtunnel   `reverse X Y` / `forward X Y` (not --remove) take 1 s, then succeed
   connectfail  `connect X` prints "failed to connect to 'X': Connection refused" at once, exit 1
   slowscreencap  `exec-out screencap -p` sleeps 10 s first (exercises reaping a running screencap)
+  multidisplay   `exec-out screencap -p` prints a warning line before the image (foldables)
+  cutscreencap   `exec-out screencap -p` ends midway, with exit code 0
 
 `pair <ip:port> <code>` (any scenario): "Successfully paired to <ip:port> [guid=...]"; code 000000
 prints "Failed: Wrong password or connection was dropped." and exits 1 (like the real adb).
@@ -64,7 +66,7 @@ IP_ADDR_WLAN0 = (
 IP_ROUTE = "192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.190\n"
 
 # Not a real image: the PNG signature plus every byte value (CR/LF included) four times.
-SCREENCAP_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+SCREENCAP_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4 + b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
 
 GETPROP = {
     "ro.product.manufacturer": "Google",
@@ -231,7 +233,10 @@ def main(argv):
     if args == ["exec-out", "screencap", "-p"]:
         if "slowscreencap" in scenarios:
             time.sleep(10)
-        sys.stdout.buffer.write(SCREENCAP_PNG)  # binary: CR/LF bytes must arrive untouched
+        if "multidisplay" in scenarios:
+            sys.stdout.buffer.write(b"[Warning] Multiple displays were found\n")
+        png = SCREENCAP_PNG[:500] if "cutscreencap" in scenarios else SCREENCAP_PNG
+        sys.stdout.buffer.write(png)  # binary: CR/LF bytes must arrive untouched
         sys.stdout.buffer.flush()
         return 0
     if cmd == "shell" and len(args) >= 3 and args[1].startswith("CLASSPATH=") and args[2] == "app_process":

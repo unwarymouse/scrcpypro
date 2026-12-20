@@ -13,7 +13,7 @@ param(
     [string]$TestFilter
 )
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 $drive = $root.Substring(0, 1).ToLower()
 $linux = "/mnt/$drive" + $root.Substring(2).Replace('\', '/') + '/tools/linux'
 
@@ -22,6 +22,10 @@ $linux = "/mnt/$drive" + $root.Substring(2).Replace('\', '/') + '/tools/linux'
 if ($Setup -ne 'none') {
     wsl.exe -d $Distro --exec bash "$linux/setup_$Setup.sh"
     if ($LASTEXITCODE -ne 0) { throw "setup_$Setup.sh failed ($LASTEXITCODE)" }
+}
+# In a git worktree the SDK downloads are named by this variable; /p hands it over as a /mnt/... path.
+if ($env:SCRCPY_PRO_THIRD_PARTY) {
+    $env:WSLENV = (@($env:WSLENV, 'SCRCPY_PRO_THIRD_PARTY/p') | Where-Object { $_ }) -join ':'
 }
 $buildArgs = @()
 if ($NoTest) { $buildArgs += '--no-test' }

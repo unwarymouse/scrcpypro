@@ -113,12 +113,19 @@ void AdbTasks::saveScreenshot(const QString& serial, const QString& path)
     QTimer::singleShot(kScreencapTimeoutMs, proc, [proc] { proc->kill(); });
 
     connect(proc, &QProcess::finished, this, [this, proc, path](int code, QProcess::ExitStatus status) {
-        const QByteArray png = proc->readAllStandardOutput();
+        QByteArray png = proc->readAllStandardOutput();
+        // exec-out carries the device's stderr in the same stream: with several displays (foldables)
+        // screencap writes a warning line before the image.
+        png.remove(0, qMax<qsizetype>(png.indexOf("\x89PNG"), 0));
         const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
         proc->deleteLater();
         if (status != QProcess::NormalExit || code != 0 || !png.startsWith("\x89PNG")) {
             emit log(QStringLiteral("ERROR: screencap failed: %1")
                          .arg(!err.isEmpty() ? err : status != QProcess::NormalExit ? QStringLiteral("timed out") : QStringLiteral("no image data")));
+            return;
+        }
+        if (!png.contains("IEND\xAE\x42\x60\x82")) {   // adb exits with 0 when the device goes away midway
+            emit log(QStringLiteral("ERROR: screencap failed: incomplete image"));
             return;
         }
         QSaveFile file(path);

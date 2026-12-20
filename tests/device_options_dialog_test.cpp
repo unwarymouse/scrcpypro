@@ -242,6 +242,7 @@ private slots:
         // The sidebar-only controls stay in the sidebar.
         QVERIFY(!panel.findChild<QCheckBox*>(QStringLiteral("forceWireless")));
         QVERIFY(!panel.findChild<QCheckBox*>(QStringLiteral("externalMode")));
+        QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("layoutButton")));
 
         const SessionOptions o = nonDefaultOptions();
         panel.setOptions(o);
@@ -446,14 +447,12 @@ private slots:
         QCOMPARE(rig.tabs()->currentWidget(), second);   // the last one opened is current
 
         QLabel* bar = c.window()->findChild<QLabel*>(QStringLiteral("statusBarLabel"));
-        QLabel* header = c.window()->findChild<QLabel*>(QStringLiteral("statusLabel"));
-        QVERIFY(bar && header);
+        QVERIFY(bar);
         QCOMPARE(bar->text(), second->statusText());
 
         // A background tab's status change keeps its dot but not the status bar.
         emit first->statusChanged(QStringLiteral("probe from the background tab"), QColor(Qt::red));
         QCOMPARE(bar->text(), second->statusText());
-        QCOMPARE(header->text(), second->statusText());
 
         // Making a tab current shows its status.
         rig.tabs()->setCurrentWidget(first);
