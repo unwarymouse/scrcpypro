@@ -10,7 +10,7 @@ device. H.264 has been tested on a real phone and H.265 with captured fixtures. 
 external windows and is untested; in-app tabs refuse it. A device can also be opened in an external
 scrcpy window, like the Python launcher this app replaces.
 
-Version 0.3.2 (phases 1–4 of the plan, plus the UHID keyboard, audio and hardware decoding in tabs). Windows 10 x64 is the main platform. The Linux build
+Version 0.3.3 (phases 1–4 of the plan, plus the UHID keyboard, audio and hardware decoding in tabs). Windows 10 x64 is the main platform. The Linux build
 compiles and passes its tests in WSL (Ubuntu 24.04); see below.
 
 ## Features
@@ -216,7 +216,7 @@ silence and prints how it went. The exe is a GUI-subsystem program, so capture i
 
 ```powershell
 $env:PATH = "C:\Qt\6.10.3\msvc2022_64\bin;$PWD\third_party\ffmpeg\bin;$env:PATH"
-.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.3.2
+.\build\win-release\app\scrcpy_pro.exe --self-test | Out-String    # 0.3.3
 ```
 
 ## Deploy (Windows)
@@ -234,7 +234,7 @@ zips. It refuses to overwrite a bundle whose adb server is still running. If tha
 
 ## Linux
 
-Built and tested in WSL on Ubuntu 24.04 (GCC 13.3, Qt 6.4.2, FFmpeg 6.1.1): all 23 test suites
+Built and tested in WSL on Ubuntu 24.04 (GCC 13.3, Qt 6.4.2, FFmpeg 6.1.1): all 25 test suites
 pass and the installed app answers `--self-test`. The GUI has not been used against a phone on
 Linux yet.
 

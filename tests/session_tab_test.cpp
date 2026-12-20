@@ -2044,9 +2044,13 @@ private slots:
         auto* barB = child<QWidget>(b, "sessionToolbar");
         QCOMPARE(x(barA, 0), 0);
         QCOMPARE(x(barB, barB->width()), page->width());
-        // The fixture rotates on its way: the rest is about portrait frames.
-        const auto portrait = [](SessionTab* t) { return t->view()->presentedFrameSize().height() > t->view()->presentedFrameSize().width(); };
-        QTRY_VERIFY(portrait(a) && portrait(b));
+        // The fixture is portrait, landscape, then portrait again: wait for the last part (its key
+        // frame's pts), because the first one can turn landscape between the checks below.
+        constexpr qint64 kLastRotationPtsUs = 1344041954543;
+        const auto settled = [](SessionTab* t) { return t->view()->lastFrame().ptsUs >= kLastRotationPtsUs; };
+        QTRY_VERIFY_WITH_TIMEOUT(settled(a) && settled(b), 15000);
+        QCOMPARE(a->view()->presentedFrameSize(), QSize(216, 480));
+        QCOMPARE(b->view()->presentedFrameSize(), QSize(216, 480));
         const QRect videoA = a->view()->displayedVideoRect();
         const QRect videoB = b->view()->displayedVideoRect();
         QVERIFY(videoA.width() < a->view()->width());   // there are bars, all on the outer side
